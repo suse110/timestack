@@ -1,0 +1,98 @@
+/** TimeStack 核心数据模型：桌面端、手机端、未来的硬件屏共用 */
+
+export interface SubItem {
+  id: string;
+  text: string;
+  /** 完成后从滚轮归档，不再显示 */
+  done: boolean;
+  source: "manual" | "import";
+  createdAt: number;
+  doneAt?: number;
+}
+
+export interface Slot {
+  id: string;
+  name: string;
+  accent: string;
+  accentBg: string;
+  /** 「大格混排」布局下占两行 */
+  isMajor: boolean;
+  /** 每周目标分钟数，null 表示不设目标 */
+  weeklyGoalMin: number | null;
+  /** 预留给 AI 模块（匹配规则、分类提示等），核心状态机不读不写 */
+  aiMeta?: Record<string, unknown>;
+  items: SubItem[];
+  index: number;
+}
+
+export interface Segment {
+  id: string;
+  startMs: number;
+  endMs: number;
+  slotId: string;
+  /** 名称快照：方块改名或删除后历史记录不乱 */
+  slotName: string;
+  itemName: string;
+  /** 被打断后恢复的片段共用同一个 session */
+  sessionId: string;
+  note: string;
+  /** 预留给 AI 模块（分类、扩写结果等），核心状态机不读不写 */
+  aiMeta?: Record<string, unknown>;
+}
+
+export interface ActiveTask {
+  slotId: string;
+  slotName: string;
+  itemName: string;
+  sessionId: string;
+  startMs: number;
+  /** 同一 session 之前片段的累计时长 */
+  accumulatedMs: number;
+  note: string;
+}
+
+export interface StackEntry {
+  slotId: string;
+  slotName: string;
+  itemName: string;
+  sessionId: string;
+  accumulatedMs: number;
+}
+
+export interface Snapshot {
+  slots: Slot[];
+  active: ActiveTask | null;
+  stack: StackEntry[];
+  segments: Segment[];
+  sessionSeq: number;
+}
+
+export type TapResult =
+  | { type: "noop" }
+  | { type: "start"; active: ActiveTask }
+  | { type: "interrupt"; interrupted: ActiveTask; active: ActiveTask }
+  | { type: "stop"; finished: Segment | null }
+  | { type: "stop_and_resume"; finished: Segment | null; resumed: ActiveTask }
+  | { type: "resume"; active: ActiveTask }
+  | { type: "amend"; oldName: string; newName: string }
+  | { type: "split"; oldName: string; newName: string; finished: Segment | null; active: ActiveTask };
+
+export interface BackfillPlan {
+  mode: "free" | "adjacent_split" | "fill_gap" | "gap_capped" | "gap_plus_borrow";
+  effectiveMin: number;
+  borrowMin: number;
+  prev: Segment | null;
+  gapMin: number;
+  maxBorrowMin: number;
+  canBorrowOverGap: boolean;
+  capped: boolean;
+  hint: string;
+}
+
+export interface Stats {
+  totalMs: number;
+  maxFocusMs: number;
+  interruptCount: number;
+  bySlot: Map<string, number>;
+  segmentCount: number;
+}

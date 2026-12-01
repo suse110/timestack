@@ -1,0 +1,227 @@
+//! TimeStack 桌面端后端。
+//! 只做一件事：把前端状态机的快照可靠地存进本地 SQLite。
+//! 不含任何业务规则 —— 规则全部在前端 `src/core` 的状态机里，手机端和硬件端以后共用。
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+struct Db(Mutex<Connection>);
+
+#[derive(Deserialize)]
+struct SaveArgs {
+    snapshot: Value,
+    deleted_segment_ids: Vec<String>,
+}
+
+struct SegRow {
+    id: String,
+    start_ms: i64,
+    end_ms: i64,
+    slot_id: String,
+    slot_name: String,
+    item_name: String,
+    session_id: String,
+    note: String,
+    ai_meta: Option<String>,
+}
+
+fn str(v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn num(v: &Value, key: &str) -> i64 {
+    v.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn init_db(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS slots(
+            id TEXT PRIMARY KEY,
+            sort INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS segments(
+            id TEXT PRIMARY KEY,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            slot_id TEXT NOT NULL,
+            slot_name TEXT NOT NULL,
+            item_name TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            note TEXT NOT NULL,
+            ai_meta TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_segments_start ON segments(start_ms);
+        CREATE TABLE IF NOT EXISTS runtime_state(
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            data TEXT NOT NULL
+        );
+        "#,
+    )
+}
+
+/// 前端启动时调用：把三张表拼回一份快照
+#[tauri::command]
+fn db_load(db: State<'_, Db>) -> Result<Value, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    init_db(&conn).map_err(|e| e.to_string())?;
+
+    let mut slots: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT data FROM slots ORDER BY sort")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            slots.push(serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?);
+        }
+    }
+
+    let mut segments: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta FROM segments ORDER BY start_ms")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SegRow {
+                    id: r.get(0)?,
+                    start_ms: r.get(1)?,
+                    end_ms: r.get(2)?,
+                    slot_id: r.get(3)?,
+                    slot_name: r.get(4)?,
+                    item_name: r.get(5)?,
+                    session_id: r.get(6)?,
+                    note: r.get(7)?,
+                    ai_meta: r.get(8)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let s = row.map_err(|e| e.to_string())?;
+            let ai_meta: Value = s
+                .ai_meta
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or(Value::Null);
+            segments.push(json!({
+                "id": s.id,
+                "startMs": s.start_ms,
+                "endMs": s.end_ms,
+                "slotId": s.slot_id,
+                "slotName": s.slot_name,
+                "itemName": s.item_name,
+                "sessionId": s.session_id,
+                "note": s.note,
+                "aiMeta": ai_meta,
+            }));
+        }
+    }
+
+    let runtime: Value = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| r.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "active": null, "stack": [], "sessionSeq": 0 }));
+
+    Ok(json!({
+        "slots": slots,
+        "segments": segments,
+        "active": runtime.get("active").cloned().unwrap_or(Value::Null),
+        "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
+        "sessionSeq": runtime.get("sessionSeq").cloned().unwrap_or(json!(0)),
+    }))
+}
+
+/// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行
+#[tauri::command]
+fn db_save(db: State<'_, Db>, args: SaveArgs) -> Result<(), String> {
+    let s = args.snapshot;
+    let mut conn = db.0.lock().map_err(|e| e.to_string())?;
+    init_db(&conn).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    tx.execute("DELETE FROM slots", []).map_err(|e| e.to_string())?;
+    if let Some(slots) = s.get("slots").and_then(Value::as_array) {
+        for (i, slot) in slots.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO slots (id, sort, data) VALUES (?1, ?2, ?3)",
+                params![str(slot, "id"), i as i64, slot.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    if let Some(segs) = s.get("segments").and_then(Value::as_array) {
+        for seg in segs {
+            let ai = seg.get("aiMeta").filter(|v| !v.is_null()).map(Value::to_string);
+            tx.execute(
+                "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                    start_ms = excluded.start_ms, end_ms = excluded.end_ms,
+                    slot_id = excluded.slot_id, slot_name = excluded.slot_name,
+                    item_name = excluded.item_name, session_id = excluded.session_id,
+                    note = excluded.note, ai_meta = excluded.ai_meta",
+                params![
+                    str(seg, "id"),
+                    num(seg, "startMs"),
+                    num(seg, "endMs"),
+                    str(seg, "slotId"),
+                    str(seg, "slotName"),
+                    str(seg, "itemName"),
+                    str(seg, "sessionId"),
+                    str(seg, "note"),
+                    ai
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    for id in &args.deleted_segment_ids {
+        tx.execute("DELETE FROM segments WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    }
+
+    let runtime = json!({
+        "active": s.get("active").cloned().unwrap_or(Value::Null),
+        "stack": s.get("stack").cloned().unwrap_or_else(|| json!([])),
+        "sessionSeq": s.get("sessionSeq").cloned().unwrap_or(json!(0)),
+    });
+    tx.execute(
+        "INSERT INTO runtime_state (id, data) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![runtime.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// 数据库文件位置，设置页展示用
+#[tauri::command]
+fn db_path(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join("time-stack.db").to_string_lossy().to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let conn = Connection::open(dir.join("time-stack.db"))?;
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+            app.manage(Db(Mutex::new(conn)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![db_load, db_save, db_path])
+        .run(tauri::generate_context!())
+        .expect("error while running TimeStack");
+}

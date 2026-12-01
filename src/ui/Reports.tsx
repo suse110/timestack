@@ -1,0 +1,275 @@
+import { useState } from "react";
+import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
+import { DAY, dateKey, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { useCore, useNow, useUi } from "./hooks";
+
+const MODES: { id: RangeMode; label: string }[] = [
+  { id: "day", label: "日" },
+  { id: "week", label: "周" },
+  { id: "month", label: "月" },
+  { id: "year", label: "年" },
+  { id: "custom", label: "自定义" },
+];
+
+const MODE_LABEL: Record<RangeMode, string> = { day: "今日", week: "本周", month: "本月", year: "今年", custom: "所选区间" };
+
+function download(name: string, content: string, mime: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export function Reports() {
+  const ui = useUi();
+  const core = useCore();
+  const now = useNow(5000);
+  const [mode, setMode] = useState<RangeMode>("day");
+  const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
+  const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
+  const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
+  const [search, setSearch] = useState("");
+
+  const range = (() => {
+    const d = new Date(anchor);
+    switch (mode) {
+      case "day":
+        return { startMs: anchor, endMs: anchor + DAY };
+      case "week": {
+        const dow = (d.getDay() + 6) % 7;
+        const s = anchor - dow * DAY;
+        return { startMs: s, endMs: s + 7 * DAY };
+      }
+      case "month":
+        return { startMs: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), endMs: new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() };
+      case "year":
+        return { startMs: new Date(d.getFullYear(), 0, 1).getTime(), endMs: new Date(d.getFullYear() + 1, 0, 1).getTime() };
+      case "custom": {
+        const s = new Date(customStart + "T00:00:00").getTime();
+        const e0 = new Date(customEnd + "T00:00:00").getTime() + DAY;
+        const e = e0 > s ? e0 : s + DAY;
+        return { startMs: s, endMs: e };
+      }
+    }
+  })();
+
+  const sliceEnd = Math.min(range.endMs, now + 1);
+  const segments = core.allSegmentsInRange(range.startMs, sliceEnd);
+  const report = buildRangeReport(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
+  const maxDay = Math.max(1, ...report.days.map((d) => d.totalMs));
+  const isYear = mode === "year";
+  const kw = search.trim();
+  const noun = MODE_LABEL[mode];
+  const md = toMarkdown(report, false);
+  const step = mode === "day" ? DAY : mode === "week" ? 7 * DAY : mode === "month" ? 30 * DAY : 365 * DAY;
+
+  return (
+    <div className="reports">
+      <div className="reports-bar">
+        <div className="seg">
+          {MODES.map((m) => (
+            <button key={m.id} className={mode === m.id ? "on" : ""} onClick={() => setMode(m.id)} title={m.id === "custom" ? "自由选择起止日期" : undefined}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+        {mode === "custom" ? (
+          <label className="range-pick">
+            <input type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
+            <span className="muted">至</span>
+            <input type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
+          </label>
+        ) : (
+          <label className="range-pick">
+            <button className="mini" onClick={() => setAnchor((a) => a - step)} title="上一段">
+              ‹
+            </button>
+            <input type="date" value={dateKey(anchor)} onChange={(e) => setAnchor(startOfDay(new Date(e.target.value + "T00:00:00").getTime()))} />
+            <button className="mini" onClick={() => setAnchor((a) => a + step)} title="下一段">
+              ›
+            </button>
+            <button className="mini" onClick={() => setAnchor(startOfDay(Date.now()))}>
+              回到今天
+            </button>
+          </label>
+        )}
+        <span className="range-label">
+          {dateKey(range.startMs)} ~ {dateKey(range.endMs - 1)}
+        </span>
+        <span className="spacer" />
+        <button
+          className="mini"
+          onClick={() => {
+            void navigator.clipboard.writeText(md);
+            ui.toast("已复制 Markdown 日报草稿");
+          }}
+        >
+          复制 Markdown
+        </button>
+        <button className="mini" onClick={() => download(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown")} title="含备注流水的详细版">
+          导出 MD
+        </button>
+        <button className="mini" onClick={() => download(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv")} title="Excel 可直接打开">
+          导出 CSV
+        </button>
+        <button className="mini" onClick={() => download(`timestack-backup-${dateKey(Date.now())}.json`, JSON.stringify(core.toSnapshot(), null, 2), "application/json")} title="全部数据的备份">
+          备份 JSON
+        </button>
+      </div>
+
+      <div className="kpi-row">
+        <div className="kpi">
+          <div className="kpi-label">{noun}总记录</div>
+          <div className="kpi-val">{fmtDur(report.totalMs)}</div>
+          <div className="kpi-sub">共 {segments.length} 段</div>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label">最长连续专注</div>
+          <div className="kpi-val">{fmtDur(report.maxFocusMs)}</div>
+          <div className="kpi-sub">不含休息类方块</div>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label">被打断次数</div>
+          <div className={`kpi-val ${report.interruptCount >= 5 ? "warn" : ""}`}>{report.interruptCount} 次</div>
+          <div className="kpi-sub">{core.stack.length ? `当前挂起 ${core.stack.length} 项` : "当前无挂起"}</div>
+        </div>
+      </div>
+
+      <div className="reports-body">
+        <div className="box">
+          <div className="box-title">
+            <span>分类投入分布</span>
+            <span className="muted">{report.slotTotals.length ? `按${noun}累计` : ""}</span>
+          </div>
+          {report.slotTotals.map((s) => (
+            <div key={s.slotId} className="bar-row">
+              <div className="bar-meta">
+                <span>{s.slotName}</span>
+                <span className="mono muted">
+                  {fmtDur(s.ms)} · {Math.round(s.pct * 100)}%
+                </span>
+              </div>
+              <div className="bar-track">
+                <i style={{ width: `${s.pct * 100}%`, background: core.getSlot(s.slotId)?.accent ?? "#666" }} />
+              </div>
+            </div>
+          ))}
+          {!report.slotTotals.length && <div className="muted pad">这段时间还没有记录</div>}
+        </div>
+
+        <div className="box">
+          <div className="box-title">
+            <span>流水 / 日报草稿</span>
+            <span className="muted">简洁版，详细版用「导出 MD」</span>
+          </div>
+          <pre className="report-pre">{md}</pre>
+        </div>
+
+        <div className="box wide">
+          <div className="box-title">
+            <span>{isYear ? "年度热力图" : "每日投入"}</span>
+            <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天可跳到那一天的「今天做了什么」"}</span>
+          </div>
+          {isYear ? (
+            <YearHeatmap days={report.days} max={maxDay} />
+          ) : (
+            <div className="bars">
+              {report.days.map((d) => (
+                <button key={d.key} className="bar-col" title={`${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`} onClick={() => ui.go("today", startOfDay(d.dayStart))}>
+                  <div className="bar-stack" style={{ height: `${Math.max(3, (d.totalMs / maxDay) * 100)}%` }}>
+                    {[...d.bySlot.entries()]
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([id, ms]) => (
+                        <i key={id} style={{ flexGrow: ms, background: core.getSlot(id)?.accent ?? "#666" }} />
+                      ))}
+                  </div>
+                  <span>{d.key.slice(5)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <Legend />
+        </div>
+
+        <div className="box wide">
+          <div className="box-title">
+            <span>做了什么（同一事项的多段已合并）</span>
+          </div>
+          {report.items.map((it, i) => (
+            <div key={i} className="sum-row">
+              <i className="sum-dot" style={{ background: core.getSlot(it.slotId)?.accent ?? "#7a8494" }} />
+              <div className="sum-body">
+                <div className="sum-name">
+                  <span className="sum-cat">{it.slotName}</span>
+                  {it.itemName}
+                </div>
+                <div className="sum-meta">
+                  {fmtClock(it.firstStart)} ~ {fmtClock(it.lastEnd)} · {it.segments} 段
+                  {it.interrupts > 0 && <b className="tag">被打断 {it.interrupts} 次</b>}
+                </div>
+              </div>
+              <span className="sum-dur">{fmtDur(it.totalMs)}</span>
+            </div>
+          ))}
+          {!report.items.length && <div className="muted pad">这段时间还没有记录</div>}
+        </div>
+
+        <div className="box wide">
+          <div className="box-title">
+            <span>备注{kw ? `（筛选「${kw}」）` : ""}</span>
+            <input className="search" placeholder="搜索备注，例如 DMA" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+          {report.notes
+            .filter((n) => !kw || n.note.includes(kw) || n.itemName.includes(kw))
+            .map((n) => (
+              <div key={n.segId} className="note-row" onClick={() => ui.openNote(n.segId)}>
+                <span className="mono muted">
+                  {dateKey(n.time)} {fmtClock(n.time)}
+                </span>
+                <span className="note-cat">
+                  {n.slotName} / {n.itemName}
+                </span>
+                <span>{n.note}</span>
+              </div>
+            ))}
+          {!report.notes.length && <div className="muted pad">还没有备注</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Legend() {
+  const slots = useCore().slots;
+  return (
+    <div className="legend">
+      {slots.map((s) => (
+        <span key={s.id}>
+          <i style={{ background: s.accent }} />
+          {s.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function YearHeatmap({ days, max }: { days: { dayStart: number; key: string; totalMs: number }[]; max: number }) {
+  // 按周列排：每周 7 格，周一起
+  const first = new Date(days[0]?.dayStart ?? Date.now());
+  const lead = (first.getDay() + 6) % 7;
+  const cells: (typeof days[number] | null)[] = [...Array(lead).fill(null), ...days];
+  const weeks: (typeof cells)[] = [];
+  for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+  return (
+    <div className="heat">
+      {weeks.map((w, i) => (
+        <div key={i} className="heat-col">
+          {w.map((d, j) => (
+            <i key={j} title={d ? `${d.key} ${fmtDur(d.totalMs)}` : ""} style={{ opacity: d && d.totalMs ? 0.25 + 0.75 * (d.totalMs / max) : 0.08 }} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}

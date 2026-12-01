@@ -1,0 +1,4201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>STACK // TOUCH v2 · 桌面中断计时台原型</title>
+<style>
+  :root {
+    --bench-bg: #17191c;
+    --bench-grid: rgba(255, 255, 255, 0.025);
+    --bezel-top: #34383f;
+    --bezel-body: #25282e;
+    --bezel-bottom: #1b1d22;
+    --screen-bg: #101215;
+    --tile-bg: #181b20;
+    --tile-border: #252a32;
+    --tile-hover: #1e2229;
+    --text-primary: #eceff4;
+    --text-secondary: #8c95a3;
+    --text-muted: #555e6c;
+    --divider: #20242c;
+    --led-idle: #2d323a;
+    --led-run: #3fb97c;
+    --led-interrupt: #e5a336;
+    --radius-tile: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Consolas", ui-monospace, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    background-color: var(--bench-bg);
+    background-image:
+      radial-gradient(circle at 50% 0%, rgba(72, 92, 118, 0.14), transparent 55%),
+      linear-gradient(var(--bench-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--bench-grid) 1px, transparent 1px);
+    background-size: 100% 100%, 28px 28px, 28px 28px;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow-x: hidden;
+  }
+
+  /* ==================== 顶部实验控制台 ==================== */
+  .lab-bar {
+    width: 100%;
+    max-width: 980px;
+    padding: 12px 18px 8px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .lab-brand {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .lab-brand h1 {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: #d6dce5;
+  }
+
+  .lab-brand span {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .lab-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    background: #121418;
+    border: 1px solid #282d36;
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn, .pill-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    padding: 5px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover, .pill-btn:hover {
+    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .seg-btn.active {
+    background: #2b313c;
+    color: #ffffff;
+    font-weight: 500;
+  }
+
+  .pill-btn {
+    background: #121418;
+    border: 1px solid #282d36;
+    border-radius: 7px;
+    padding: 5px 9px;
+  }
+
+  .pill-btn.on {
+    border-color: #46667c;
+    background: #1a2630;
+    color: #c8e3f5;
+  }
+
+  .pill-btn.speed-on {
+    border-color: #8f6d2e;
+    background: #2b2314;
+    color: #f3cc7a;
+  }
+
+  .pill-btn.accent {
+    border-color: #3c6984;
+    background: #172834;
+    color: #b7ddf5;
+  }
+  .pill-btn.accent:hover {
+    background: #1e3545;
+    color: #fff;
+  }
+
+  /* ==================== 实体硬件外壳容器 ==================== */
+  .stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 16px 14px;
+    width: 100%;
+  }
+
+  .hardware-chassis {
+    position: relative;
+    background: linear-gradient(160deg, var(--bezel-top) 0%, var(--bezel-body) 45%, var(--bezel-bottom) 100%);
+    padding: 14px 15px 19px;
+    border-radius: 22px;
+    box-shadow:
+      0 28px 70px rgba(0, 0, 0, 0.65),
+      0 6px 18px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      inset 0 -2px 4px rgba(0, 0, 0, 0.55);
+    border: 1px solid #3c414a;
+  }
+
+  .chassis-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 6px 0;
+    margin-bottom: -7px;
+  }
+
+  .chassis-mark {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.2em;
+    color: rgba(255, 255, 255, 0.24);
+    text-transform: uppercase;
+  }
+
+  .hw-led-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hw-led-label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: rgba(255, 255, 255, 0.34);
+    letter-spacing: 0.04em;
+  }
+
+  .hw-led {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--led-idle);
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.7);
+    transition: background 0.25s, box-shadow 0.25s;
+  }
+
+  .hw-led.running {
+    background: var(--led-run);
+    box-shadow: 0 0 8px rgba(63, 185, 124, 0.75), 0 0 2px #fff;
+    animation: ledPulse 2.8s ease-in-out infinite;
+  }
+
+  .hw-led.interrupted {
+    background: var(--led-interrupt);
+    box-shadow: 0 0 9px rgba(229, 163, 54, 0.85), 0 0 2px #fff;
+    animation: ledPulse 1.5s ease-in-out infinite;
+  }
+
+  @keyframes ledPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.42; }
+  }
+
+  /* ==================== 实体电容触摸屏视口 ==================== */
+  .device-screen {
+    position: relative;
+    background: var(--screen-bg);
+    border-radius: 11px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+      0 0 0 2px #090a0c;
+    transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1), height 0.26s cubic-bezier(0.22, 1, 0.36, 1), filter 0.35s ease;
+    touch-action: none;
+  }
+
+  .device-screen.mode-wide,
+  .device-screen.mode-asym {
+    width: 820px;
+    height: 492px;
+  }
+
+  .device-screen.mode-square {
+    width: 520px;
+    height: 520px;
+  }
+
+  .device-screen.dimmed {
+    filter: brightness(0.46) contrast(0.95);
+  }
+
+  .matte-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: 90;
+    opacity: 0;
+    transition: opacity 0.25s;
+    background-image:
+      linear-gradient(125deg, rgba(255, 255, 255, 0.032) 0%, transparent 38%, transparent 65%, rgba(255, 255, 255, 0.014) 100%),
+      repeating-radial-gradient(circle at 0 0, rgba(255,255,255,0.015) 0, rgba(0,0,0,0.015) 1px, transparent 2px);
+    background-size: 100% 100%, 4px 4px;
+  }
+  .device-screen.matte-on .matte-overlay { opacity: 1; }
+
+  /* ==================== 屏幕顶部状态与中断栈栏 ==================== */
+  .screen-topbar {
+    height: 42px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    background: #14171c;
+    border-bottom: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    z-index: 10;
+  }
+
+  .stack-trail {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .stack-trail::-webkit-scrollbar { display: none; }
+
+  .trail-idle {
+    font-size: 12px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+  }
+
+  .trail-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3d4450;
+  }
+
+  .trail-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .trail-chip.suspended {
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px dashed rgba(255, 255, 255, 0.18);
+    color: #a9b2bf;
+  }
+  .trail-chip.suspended:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+
+  .trail-chip.active {
+    color: #fff;
+    font-weight: 500;
+    border: 1px solid transparent;
+  }
+  .trail-chip.active:hover { filter: brightness(1.12); }
+
+  .trail-chip .chip-x {
+    font-size: 11px;
+    opacity: 0.55;
+    padding: 0 2px;
+    margin-left: 2px;
+  }
+  .trail-chip .chip-x:hover { opacity: 1; color: #ff8e8e; }
+
+  .trail-sep {
+    color: #505866;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .top-icon-btn {
+    appearance: none;
+    border: 1px solid #2a303a;
+    background: #1b2028;
+    color: #adb7c5;
+    font-size: 11px;
+    padding: 3px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: background 0.15s, color 0.15s;
+  }
+  .top-icon-btn:hover { background: #262d38; color: #fff; }
+
+  .today-total {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .clock-readout {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ==================== 屏幕主内容区 ==================== */
+  .screen-body {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .view-pane {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .view-pane.active { display: flex; }
+
+  /* ---------- 视图 1：自适应方块矩阵面板 ---------- */
+  .tile-grid {
+    flex: 1;
+    min-height: 0;
+    padding: 10px;
+    display: grid;
+    gap: 9px;
+    overflow-y: auto;
+    align-content: stretch;
+  }
+  .tile-grid::-webkit-scrollbar { width: 4px; }
+  .tile-grid::-webkit-scrollbar-thumb { background: #29303b; border-radius: 4px; }
+
+  .tile-wrap {
+    position: relative;
+    border-radius: var(--radius-tile);
+    overflow: hidden;
+    min-height: 92px;
+    display: flex;
+  }
+
+  /* 左右滑露出的底色快捷动作提示层 */
+  .swipe-bg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .swipe-bg.show-right {
+    opacity: 1;
+    background: #1b3446;
+    color: #9bd2f5;
+  }
+  .swipe-bg.show-left {
+    opacity: 1;
+    background: #1e382b;
+    color: #8ee0b4;
+  }
+  .swipe-bg.show-left-edit {
+    opacity: 1;
+    background: #272d38;
+    color: #cbd4e2;
+  }
+
+  .tile {
+    position: relative;
+    flex: 1;
+    background: var(--tile-bg);
+    border: 1px solid var(--tile-border);
+    border-radius: var(--radius-tile);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    cursor: pointer;
+    touch-action: none;
+    will-change: transform;
+    transition: background-color 0.2s, border-color 0.2s, transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+
+  .tile:hover { background: var(--tile-hover); }
+  .tile.pressing { transform: scale(0.978); }
+  .tile.dragging-x { transition: none; }
+
+  .tile::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+    opacity: 0.72;
+    transition: top 0.2s, bottom 0.2s, width 0.2s, opacity 0.2s;
+  }
+
+  .tile.state-running {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  .tile.state-running::before {
+    top: 0; bottom: 0; width: 4px; border-radius: 0; opacity: 1;
+  }
+
+  /* 正在运行但正在浏览其他子项（预览不误切态） */
+  .tile.state-previewing {
+    border-color: #f0c665;
+    box-shadow: inset 0 0 0 1px rgba(240, 198, 101, 0.35);
+  }
+
+  .tile.state-suspended {
+    background: #14171c;
+    border: 1.5px dashed var(--accent);
+  }
+  .tile.state-suspended::before { opacity: 0.45; }
+
+  .tile-head {
+    padding: 8px 10px 2px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    flex-shrink: 0;
+    z-index: 2;
+  }
+
+  .tile-cat {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tile.state-running .tile-cat { color: rgba(255, 255, 255, 0.86); }
+
+  .tile-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .tile.state-running .tile-badge { color: #ffffff; font-weight: 600; }
+  .tile.state-suspended .tile-badge { color: #e5b762; font-weight: 500; }
+
+  .run-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fff;
+    animation: ledPulse 1.8s ease-in-out infinite;
+  }
+
+  .wheel-viewport {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0 18px 0 12px;
+  }
+
+  .wheel-track {
+    width: 100%;
+    position: relative;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    will-change: transform;
+  }
+  .wheel-track.snapping { transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.25, 1); }
+
+  .wheel-slot-prev,
+  .wheel-slot-next {
+    position: absolute;
+    left: 0;
+    right: 0;
+    font-size: 11px;
+    color: var(--text-muted);
+    opacity: 0.62;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  .wheel-slot-prev { top: 3px; }
+  .wheel-slot-next { bottom: 4px; }
+
+  .tile.state-running .wheel-slot-prev,
+  .tile.state-running .wheel-slot-next { color: rgba(255, 255, 255, 0.44); }
+
+  .wheel-slot-curr {
+    font-size: 16.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .mode-square .wheel-slot-curr { font-size: 14.5px; }
+  .mode-asym .tile-wrap.is-major .wheel-slot-curr { font-size: 18.5px; }
+  .tile.state-running .wheel-slot-curr { color: #ffffff; }
+  .tile.state-previewing .wheel-slot-curr { color: #ffe094; }
+
+  .todo-ring {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid #8ec7eb;
+    flex-shrink: 0;
+  }
+
+  .wheel-dots {
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    pointer-events: none;
+  }
+
+  .wheel-dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.18);
+    transition: height 0.18s, background 0.18s;
+  }
+  .wheel-dot.active {
+    height: 10px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .tile.state-running .wheel-dot.active { background: #ffffff; }
+  .tile.state-previewing .wheel-dot.active { background: #f0c665; }
+
+  .tile-foot {
+    padding: 0 10px 7px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    min-height: 20px;
+    flex-shrink: 0;
+  }
+  .tile.state-running .tile-foot { color: rgba(255, 255, 255, 0.74); }
+  .tile.state-previewing .tile-foot {
+    color: #ffd87d;
+    font-weight: 600;
+    gap: 5px;
+  }
+
+  .preview-act-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 216, 125, 0.55);
+    background: rgba(255, 216, 125, 0.16);
+    color: #ffe8ad;
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .preview-act-btn:hover {
+    background: rgba(255, 216, 125, 0.3);
+    color: #ffffff;
+  }
+  .preview-act-btn.sub {
+    border-color: rgba(255, 255, 255, 0.25);
+    background: rgba(255, 255, 255, 0.08);
+    color: #d6dfec;
+    font-weight: 500;
+  }
+  .preview-act-btn.sub:hover {
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+  }
+
+  .tile-foot-left {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tile-foot-right {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+    margin-left: 6px;
+  }
+
+  .longpress-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: 0%;
+    background: #ffffff;
+    opacity: 0.85;
+    pointer-events: none;
+  }
+
+  /* 末尾「+ 新增方块」虚拟槽 */
+  .tile-add {
+    background: rgba(255, 255, 255, 0.015);
+    border: 1.5px dashed #2b323d;
+    border-radius: var(--radius-tile);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: #636e7e;
+    font-size: 12px;
+    cursor: pointer;
+    min-height: 92px;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  .tile-add:hover {
+    border-color: #4f647b;
+    color: #c2d4e8;
+    background: rgba(95, 138, 175, 0.06);
+  }
+  .tile-add span { font-size: 20px; line-height: 1; }
+
+  /* ---------- 视图 2：今天做了什么 ---------- */
+  .timeline-pane {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .pane-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    gap: 8px;
+  }
+
+  .pane-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .pane-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 400;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pane-tools { display: flex; gap: 6px; flex-shrink: 0; }
+
+  .day-bar-wrap { flex-shrink: 0; padding: 2px 0 0; }
+
+  .day-bar {
+    position: relative;
+    height: 36px;
+    background: #15181d;
+    border: 1px solid #232831;
+    border-radius: 7px;
+    overflow: hidden;
+  }
+
+  .day-blk {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 4px;
+    opacity: 0.92;
+    min-width: 3px;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+  .day-blk:hover { opacity: 1; }
+  .day-blk.running {
+    opacity: 1;
+    box-shadow: inset 0 0 0 1.5px #ffffff;
+    animation: ledPulse 1.8s ease-in-out infinite;
+  }
+  .day-blk.gap {
+    top: 0;
+    bottom: 0;
+    border-radius: 0;
+    opacity: 1;
+    cursor: pointer;
+    background: repeating-linear-gradient(135deg, transparent 0 5px, rgba(255, 255, 255, 0.085) 5px 9px);
+  }
+  .day-blk.gap:hover {
+    background: repeating-linear-gradient(135deg, rgba(114, 175, 224, 0.12) 0 5px, rgba(114, 175, 224, 0.24) 5px 9px);
+  }
+
+  .day-ticks {
+    position: relative;
+    height: 15px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: #5b6472;
+  }
+  .day-tick {
+    position: absolute;
+    top: 1px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .day-tick.first { transform: translateX(-2px); }
+  .day-tick.last { transform: translateX(calc(-100% + 2px)); }
+
+  .day-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+    touch-action: pan-y;
+  }
+  .day-scroll::-webkit-scrollbar { width: 4px; }
+  .day-scroll::-webkit-scrollbar-thumb { background: #2b313c; border-radius: 4px; }
+
+  .sum-slot { margin-bottom: 7px; }
+  .sum-slot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 2px 3px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .sum-slot-head b { font-family: var(--font-mono); color: #c3ccd9; font-weight: 600; }
+
+  .sum-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: #171a1f;
+    border: 1px solid #242932;
+    border-radius: 7px;
+    padding: 6px 10px 7px 9px;
+    margin-bottom: 4px;
+  }
+  .sum-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .sum-row.live .sum-dot { animation: ledPulse 1.8s ease-in-out infinite; }
+  .sum-body { flex: 1; min-width: 0; }
+  .sum-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sum-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .sum-note {
+    font-size: 11.5px;
+    color: #9ba5b4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+  .sum-dur {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .sum-gap {
+    font-size: 11.5px;
+    color: #8b96a6;
+    background: #15181d;
+    border: 1px dashed #2e3644;
+    border-radius: 7px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sum-gap b { color: #d5dfed; font-family: var(--font-mono); }
+
+  .detail-block { display: none; margin-top: 4px; }
+  .detail-block.open { display: block; }
+  .detail-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 4px 2px 5px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .detail-title span { font-weight: 400; color: var(--text-muted); }
+
+  .timeline-list { display: flex; flex-direction: column; gap: 6px; }
+
+  .tl-item {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    background: #171a1f;
+    border: 1px solid #242932;
+    border-radius: 8px;
+    padding: 8px 10px 11px 12px;
+    gap: 10px;
+    flex-shrink: 0;
+    transition: border-color 0.15s;
+  }
+  .tl-item:hover { border-color: #363e4b; }
+  .tl-color { width: 4px; border-radius: 4px; flex-shrink: 0; }
+  .tl-time-col {
+    width: 84px;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+  }
+  .tl-dur { color: var(--text-primary); font-weight: 600; font-size: 12px; }
+  .tl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
+  .tl-row { display: flex; align-items: center; gap: 6px; }
+  .tl-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  .tl-cat { font-size: 11px; color: var(--text-muted); }
+  .tl-session-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(229, 163, 54, 0.14);
+    color: #e2b564;
+  }
+  .tl-note { font-size: 11.5px; color: #9ba5b4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tl-note.empty { color: #4f5765; font-style: italic; }
+  .tl-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+  .mini-btn {
+    appearance: none;
+    border: 1px solid #2b313b;
+    background: #1e2229;
+    color: #adb6c4;
+    font-size: 11px;
+    padding: 3px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    white-space: nowrap;
+  }
+  .mini-btn:hover { background: #282e38; color: #fff; }
+  .mini-btn.danger:hover { border-color: #7c3b3b; color: #ff9c9c; }
+  .mini-btn.accent { border-color: #3f6a86; background: #1a2d3a; color: #bde0f7; }
+  .mini-btn.accent:hover { background: #233c4e; color: #fff; }
+
+  .tl-drag-handle {
+    position: absolute;
+    left: 20%;
+    right: 20%;
+    bottom: 0;
+    height: 9px;
+    cursor: ns-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+  .tl-drag-handle::after {
+    content: "";
+    width: 34px;
+    height: 3px;
+    border-radius: 3px;
+    background: #303744;
+    transition: background 0.15s, width 0.15s;
+  }
+  .tl-drag-handle:hover::after,
+  .tl-item.dragging-edge .tl-drag-handle::after { background: #8ab4d6; width: 52px; }
+  .tl-item.dragging-edge { border-color: #6b9ec4; background: #1b222b; }
+
+  /* ---------- 视图 3：打断洞察 & 日报 ---------- */
+  .stats-pane { padding: 12px 14px; gap: 10px; overflow-y: auto; touch-action: pan-y; }
+  .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; flex-shrink: 0; }
+  .kpi-card { background: #171a1f; border: 1px solid #232831; border-radius: 8px; padding: 9px 11px; }
+  .kpi-label { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+  .kpi-val { font-family: var(--font-mono); font-size: 20px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .kpi-val.warn { color: #e6b35a; }
+
+  .stats-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.12fr 1fr; gap: 10px; }
+  .mode-square .stats-grid { grid-template-columns: 1fr; }
+  .stats-box {
+    background: #16191e;
+    border: 1px solid #232831;
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+  }
+  .stats-box-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; }
+  .bar-row { display: flex; flex-direction: column; gap: 3px; }
+  .bar-meta { display: flex; justify-content: space-between; font-size: 11.5px; }
+  .bar-track { height: 6px; background: #232830; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; transition: width 0.25s; }
+  .report-pre {
+    margin: 0;
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: #b4becb;
+    white-space: pre-wrap;
+    overflow-y: auto;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  /* ==================== 对称式时间校准浮条（滚轮/键盘任意分钟 + 智能边界解释） ==================== */
+  .correction-pill {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 46px;
+    z-index: 40;
+    background: rgba(21, 26, 33, 0.97);
+    border: 1px solid #3c495c;
+    border-radius: 10px;
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
+    transform: translateY(16px);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.2s;
+  }
+  .correction-pill.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
+
+  .corr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .corr-text {
+    font-size: 12px;
+    color: #e1e8f2;
+    font-weight: 500;
+  }
+
+  .corr-hint {
+    font-size: 11px;
+    color: #8fb8d8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .corr-hint.warn { color: #e8be6c; }
+
+  .corr-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #dce5f2;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .corr-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  /* 可滚轮 / 可拖 / 可键入的分钟调节器 */
+  .min-spinner {
+    display: inline-flex;
+    align-items: center;
+    background: #12161c;
+    border: 1px solid #3b495c;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .spin-step {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: #c2cedf;
+    width: 24px;
+    height: 25px;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .spin-step:hover { background: #232c38; color: #fff; }
+
+  .spin-input {
+    width: 48px;
+    height: 25px;
+    border: none;
+    border-left: 1px solid #28313e;
+    border-right: 1px solid #28313e;
+    background: #0e1116;
+    color: #ffffff;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: ns-resize;
+  }
+  .spin-unit {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: #7d899b;
+    padding: 0 5px 0 3px;
+  }
+
+  .corr-btn {
+    appearance: none;
+    border: 1px solid #3c485a;
+    background: #232a35;
+    color: #e6ecf5;
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .corr-btn:hover { background: #303b4b; }
+  .corr-btn.primary { border-color: #4b7391; background: #1f3546; color: #d5ecfc; }
+  .corr-btn.primary:hover { background: #28465c; }
+
+  .corr-timer {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background: #679ec9;
+    border-radius: 0 0 0 10px;
+    width: 100%;
+    transform-origin: left;
+  }
+
+  /* ==================== 桌面右键上下文菜单 ==================== */
+  .ctx-menu {
+    position: fixed;
+    z-index: 200;
+    min-width: 196px;
+    background: #1a1e25;
+    border: 1px solid #384150;
+    border-radius: 9px;
+    padding: 5px;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.65);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ctx-menu.open { display: flex; }
+
+  .ctx-header {
+    padding: 4px 8px 5px;
+    font-size: 11px;
+    color: #7e8a9c;
+    border-bottom: 1px solid #262c36;
+    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ctx-item {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: #dce3ee;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ctx-item:hover { background: #28313e; color: #fff; }
+  .ctx-item.danger { color: #f09595; }
+  .ctx-item.danger:hover { background: #3b2226; color: #ffbaba; }
+  .ctx-sep { height: 1px; background: #262c36; margin: 3px 4px; }
+
+  /* ==================== 屏幕内置弹窗（备注 / 编辑方块 / 表格导入 / 补录空白） ==================== */
+  .screen-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 65;
+    background: rgba(8, 10, 13, 0.78);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+  }
+  .screen-modal-backdrop.open { display: flex; }
+
+  .screen-modal {
+    width: 100%;
+    max-width: 460px;
+    max-height: 92%;
+    background: #1a1e24;
+    border: 1px solid #353e4d;
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+  .screen-modal.wide-modal { max-width: 620px; }
+
+  .modal-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-desc { font-size: 11.5px; color: var(--text-secondary); line-height: 1.45; }
+
+  .modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    overflow-y: auto;
+    padding-right: 2px;
+    min-height: 0;
+  }
+
+  .field-label {
+    font-size: 11px;
+    color: #9ba5b5;
+    margin-bottom: 3px;
+    display: block;
+  }
+
+  .modal-input, .modal-textarea, .modal-select {
+    width: 100%;
+    background: #111418;
+    border: 1px solid #313846;
+    border-radius: 7px;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    padding: 7px 10px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .modal-textarea {
+    min-height: 84px;
+    resize: vertical;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .modal-input:focus, .modal-textarea:focus, .modal-select:focus { border-color: #5b8cb2; }
+
+  .swatch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: transform 0.12s;
+  }
+  .swatch:hover { transform: scale(1.1); }
+  .swatch.selected { border-color: #ffffff; box-shadow: 0 0 0 2px rgba(255,255,255,0.2); }
+
+  .import-preview {
+    max-height: 165px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: #12151a;
+    border: 1px solid #252b35;
+    border-radius: 7px;
+    padding: 7px;
+  }
+  .imp-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .imp-select {
+    width: 132px;
+    flex-shrink: 0;
+    background: #1c2129;
+    border: 1px solid #323a48;
+    border-radius: 5px;
+    color: #d6dfec;
+    font-size: 11.5px;
+    padding: 3px 6px;
+  }
+  .imp-task {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #e4eaf3;
+  }
+
+  .modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .modal-footer-right { display: flex; gap: 7px; }
+
+  /* ==================== 屏幕底栏导航 ==================== */
+  .screen-bottombar {
+    height: 38px;
+    flex-shrink: 0;
+    background: #14171c;
+    border-top: 1px solid var(--divider);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 4px 10px;
+    gap: 6px;
+    z-index: 10;
+  }
+
+  .nav-tab {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-tab:hover { color: var(--text-secondary); }
+  .nav-tab.active { background: #21262f; color: var(--text-primary); }
+
+  /* ==================== 底部速查 & 状态日志 ==================== */
+  .cheatsheet {
+    width: 100%;
+    max-width: 900px;
+    padding: 10px 16px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 16px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .cheat-item { display: inline-flex; align-items: center; gap: 5px; }
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    background: #23272f;
+    border: 1px solid #353b46;
+    color: #d6dde8;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+
+  .debug-drawer {
+    width: 100%;
+    max-width: 850px;
+    margin-bottom: 22px;
+    background: #13161a;
+    border: 1px solid #262b34;
+    border-radius: 10px;
+    overflow: hidden;
+    display: none;
+  }
+  .debug-drawer.open { display: block; }
+  .debug-head {
+    padding: 8px 12px;
+    background: #181c22;
+    border-bottom: 1px solid #242932;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: #9ba5b5;
+  }
+  .debug-body {
+    max-height: 175px;
+    overflow-y: auto;
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.55;
+    color: #8f9cad;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .log-line { border-bottom: 1px solid rgba(255, 255, 255, 0.03); padding: 2px 0; }
+  .log-ts { color: #5b6678; margin-right: 8px; }
+  .log-op { color: #75b4d9; margin-right: 8px; font-weight: 600; }
+
+  .screen-toast {
+    position: absolute;
+    top: 48px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    z-index: 80;
+    background: rgba(29, 36, 46, 0.96);
+    border: 1px solid #485970;
+    color: #eef3fa;
+    font-size: 12px;
+    padding: 5px 12px;
+    border-radius: 99px;
+    opacity: 0;
+    pointer-events: none;
+    white-space: nowrap;
+    transition: opacity 0.2s, transform 0.2s;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+  .screen-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 860px) {
+    .hardware-chassis {
+      padding: 8px 8px 14px;
+      border-radius: 14px;
+      width: calc(100vw - 16px);
+    }
+    .device-screen.mode-wide,
+    .device-screen.mode-asym,
+    .device-screen.mode-square {
+      width: 100%;
+      height: min(74vh, 540px);
+    }
+  }
+</style>
+</head>
+<body>
+
+  <!-- 顶部实验控制台 -->
+  <header class="lab-bar">
+    <div class="lab-brand">
+      <h1>STACK // TOUCH v2</h1>
+      <span>电容屏 & 桌面双模计时台原型</span>
+    </div>
+
+    <div class="lab-controls">
+      <div class="seg-group" id="layoutSwitch" title="切换实体屏幕规格">
+        <button class="seg-btn active" data-mode="wide">4.3" 横屏</button>
+        <button class="seg-btn" data-mode="asym">4.3" 大格混排</button>
+        <button class="seg-btn" data-mode="square">4.0" 方屏</button>
+      </div>
+
+      <button class="pill-btn accent" id="btnImport" title="从 Excel / 飞书 / CSV / Markdown 直接粘贴导入今日任务">📥 导入任务</button>
+      <button class="pill-btn" id="btnAddSlot" title="新增一个自定义方块">＋ 方块</button>
+      <button class="pill-btn" id="btnSpeed" title="开启后 1 秒 = 1 分钟，方便快速测试切片和时间校准">⏱ 1× 实时</button>
+      <button class="pill-btn on" id="btnMatte">磨砂膜</button>
+      <button class="pill-btn on" id="btnSound">微音效</button>
+      <button class="pill-btn" id="btnDim">压暗</button>
+      <button class="pill-btn" id="btnDebug">日志</button>
+    </div>
+  </header>
+
+  <!-- 硬件本体模拟舞台 -->
+  <main class="stage">
+    <div class="hardware-chassis">
+      <div class="device-screen mode-wide matte-on" id="deviceScreen">
+        <div class="matte-overlay"></div>
+        <div class="screen-toast" id="screenToast"></div>
+
+        <!-- 屏幕顶部：中断栈面包屑 + 实时时间 -->
+        <div class="screen-topbar">
+          <div class="stack-trail" id="stackTrail"></div>
+          <div class="topbar-right">
+            <span class="today-total" id="todayTotal">今日 0h 00m</span>
+            <span class="clock-readout" id="clockReadout">--:--</span>
+          </div>
+        </div>
+
+        <!-- 屏幕内容区 -->
+        <div class="screen-body">
+          <!-- 视图 1：自适应方块面板 -->
+          <section class="view-pane active" id="viewGrid">
+            <div class="tile-grid" id="tileGrid"></div>
+          </section>
+
+          <!-- 视图 2：今天做了什么（全天色带 + 空白可点补录 + 事项合并汇总 + 逐段明细） -->
+          <section class="view-pane timeline-pane" id="viewTimeline">
+            <div class="pane-header">
+              <div class="pane-title">
+                今天做了什么
+                <span class="pane-sub" id="dayRangeLabel"></span>
+              </div>
+              <div class="pane-tools">
+                <button class="mini-btn" id="btnToggleDetail">逐段明细 ▾</button>
+                <button class="mini-btn danger" id="btnClearToday">清空今日</button>
+              </div>
+            </div>
+            <div class="day-bar-wrap">
+              <div class="day-bar" id="dayBar"></div>
+              <div class="day-ticks" id="dayTicks"></div>
+            </div>
+            <div class="day-scroll" id="dayScroll">
+              <div class="summary-list" id="daySummary"></div>
+              <div class="detail-block" id="detailBlock">
+                <div class="detail-title">逐段明细 <span>拖卡片底边可微调结束时间</span></div>
+                <div class="timeline-list" id="timelineList"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 视图 3：打断洞察 & 日报 -->
+          <section class="view-pane stats-pane" id="viewStats">
+            <div class="kpi-row" id="kpiRow"></div>
+            <div class="stats-grid">
+              <div class="stats-box">
+                <div class="stats-box-title"><span>分类投入分布</span><span id="statsSegCount"></span></div>
+                <div id="catBars"></div>
+              </div>
+              <div class="stats-box">
+                <div class="stats-box-title">
+                  <span>今日流水 / 日报草稿</span>
+                  <button class="mini-btn" id="btnCopyReport">复制 Markdown</button>
+                </div>
+                <pre class="report-pre" id="reportPre"></pre>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 对称式时间校准浮条（支持开始往前补 / 结束往早扣，滚轮或键盘任意分钟） -->
+        <div class="correction-pill" id="corrPill">
+          <div class="corr-row">
+            <div class="corr-text" id="corrText"></div>
+            <div class="corr-actions">
+              <div class="min-spinner" id="corrSpinner" title="在此数字框上滚轮上下滚，或直接输入任意分钟">
+                <button class="spin-step" id="spinDec">−</button>
+                <input class="spin-input" id="spinVal" type="number" min="0" max="360" value="0" />
+                <span class="spin-unit">m</span>
+                <button class="spin-step" id="spinInc">+</button>
+              </div>
+              <button class="corr-btn primary" id="corrApply" style="display:none;"></button>
+              <button class="corr-btn" id="corrNote">补备注</button>
+              <button class="corr-btn" id="corrClose" title="无需调整，收起">×</button>
+            </div>
+          </div>
+          <div class="corr-hint" id="corrHintRow" style="display:none;">
+            <span id="corrHintText"></span>
+            <label class="corr-checkbox" id="corrBorrowWrap" style="display:none;">
+              <input type="checkbox" id="corrBorrowChk" />
+              <span>同时缩减上一条记录</span>
+            </label>
+          </div>
+          <div class="corr-timer" id="corrTimer"></div>
+        </div>
+
+        <!-- 通用屏幕内置弹窗（备注 / 编辑方块 / 导入表格 / 补录空白） -->
+        <div class="screen-modal-backdrop" id="modalBackdrop">
+          <div class="screen-modal" id="screenModal">
+            <div class="modal-title">
+              <span id="modalTitle"></span>
+              <button class="mini-btn" id="modalX">×</button>
+            </div>
+            <div class="modal-desc" id="modalDesc"></div>
+            <div class="modal-body" id="modalBody"></div>
+            <div class="modal-footer">
+              <div id="modalFooterLeft"></div>
+              <div class="modal-footer-right">
+                <button class="mini-btn" id="modalCancel">取消</button>
+                <button class="corr-btn primary" id="modalSave">确定</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 屏幕底栏导航 -->
+        <nav class="screen-bottombar">
+          <button class="nav-tab active" data-view="grid">⊞ 方块面板</button>
+          <button class="nav-tab" data-view="timeline">☰ 今天做了什么</button>
+          <button class="nav-tab" data-view="stats">◈ 打断洞察</button>
+        </nav>
+      </div>
+
+      <!-- 实体外壳底边 -->
+      <div class="chassis-footer">
+        <span class="chassis-mark">ESP32-S3 · CAPACITIVE DESK UNIT</span>
+        <div class="hw-led-wrap">
+          <span class="hw-led-label" id="ledLabel">IDLE</span>
+          <span class="hw-led" id="hwLed"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 操作速查 -->
+    <div class="cheatsheet">
+      <span class="cheat-item"><span class="kbd">上下滑 / 滚轮</span> 浏览子项（运行中只预览不误切，点一下才确认）</span>
+      <span class="cheat-item"><span class="kbd">右滑</span> 备注 / 调时间</span>
+      <span class="cheat-item"><span class="kbd">左滑</span> 待办打钩✓ / 编辑方块</span>
+      <span class="cheat-item"><span class="kbd">右键</span> 桌面完整快捷菜单</span>
+      <span class="cheat-item"><span class="kbd">Ctrl+V</span> 直接粘贴表格导入任务</span>
+    </div>
+
+    <!-- 状态机事件日志抽屉 -->
+    <section class="debug-drawer" id="debugDrawer">
+      <div class="debug-head">
+        <span>TimeStackCore v2 状态机事件流（支持紧邻切分 / 空窗填补 / 任务导入）</span>
+        <button class="mini-btn" id="btnResetDemo">恢复示例数据</button>
+      </div>
+      <div class="debug-body" id="debugLog"></div>
+    </section>
+  </main>
+
+  <!-- 桌面右键菜单 -->
+  <div class="ctx-menu" id="ctxMenu"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+     1. 配色表与微音效
+     ========================================================================= */
+  const PALETTE = [
+    { name: '钢青', accent: '#3e84ab', bg: '#1c3747' },
+    { name: '冷杉绿', accent: '#4a9472', bg: '#1b382c' },
+    { name: '琥珀黄', accent: '#cc9b34', bg: '#3e3014' },
+    { name: '陶土红', accent: '#bd6161', bg: '#3d2022' },
+    { name: '靛紫灰', accent: '#7e6db0', bg: '#2b243f' },
+    { name: '铜橙', accent: '#cc7c3b', bg: '#3f2716' },
+    { name: '暖石灰', accent: '#7d8896', bg: '#272c33' },
+    { name: '海盐青', accent: '#4d828a', bg: '#1c3034' },
+    { name: '苔藓绿', accent: '#6f8f59', bg: '#25311e' }
+  ];
+
+  const SoundFX = {
+    ctx: null,
+    enabled: true,
+    ensure() {
+      if (!this.enabled) return null;
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      return this.ctx;
+    },
+    tick(freq = 780, dur = 0.018, gainVal = 0.032) {
+      const ctx = this.ensure();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + dur);
+      g.gain.setValueAtTime(gainVal, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur);
+    },
+    start() { this.tick(520, 0.03, 0.042); setTimeout(() => this.tick(760, 0.028, 0.034), 34); },
+    interrupt() { this.tick(640, 0.024, 0.042); setTimeout(() => this.tick(880, 0.03, 0.038), 36); },
+    stop() { this.tick(680, 0.026, 0.038); setTimeout(() => this.tick(440, 0.036, 0.032), 38); },
+    resume() { this.tick(480, 0.024, 0.038); setTimeout(() => this.tick(680, 0.034, 0.038), 35); },
+    done() { this.tick(620, 0.02, 0.035); setTimeout(() => this.tick(960, 0.035, 0.04), 45); },
+    wheel() { this.tick(980, 0.013, 0.02); }
+  };
+
+  function mkItem(text, isTodo = false) {
+    return { text, isTodo, done: false };
+  }
+
+  const DEFAULT_SLOTS = [
+    {
+      id: 'dev', name: '核心研发', accent: '#3e84ab', accentBg: '#1c3747', isMajor: true, index: 0,
+      items: [mkItem('排查 SPI DMA 丢包', true), mkItem('写代码'), mkItem('调试排错'), mkItem('Code Review'), mkItem('编译验证')]
+    },
+    {
+      id: 'design', name: '方案文档', accent: '#4a9472', accentBg: '#1b382c', isMajor: true, index: 0,
+      items: [mkItem('低功耗唤醒方案评审稿', true), mkItem('技术方案'), mkItem('看数据手册'), mkItem('写文档')]
+    },
+    {
+      id: 'interrupt', name: '临时答疑', accent: '#cc9b34', accentBg: '#3e3014', isMajor: false, index: 0,
+      items: [mkItem('同事答疑'), mkItem('回急消息'), mkItem('帮忙查Bug'), mkItem('接电话')]
+    },
+    {
+      id: 'meeting', name: '会议同步', accent: '#bd6161', accentBg: '#3d2022', isMajor: false, index: 0,
+      items: [mkItem('周会站会'), mkItem('需求评审'), mkItem('对齐进度'), mkItem('1对1沟通')]
+    },
+    {
+      id: 'study', name: '学习充电', accent: '#7e6db0', accentBg: '#2b243f', isMajor: false, index: 0,
+      items: [mkItem('看技术书'), mkItem('源码精读'), mkItem('记笔记'), mkItem('英语阅读')]
+    },
+    {
+      id: 'debug_hw', name: '实验板测', accent: '#cc7c3b', accentBg: '#3f2716', isMajor: false, index: 0,
+      items: [mkItem('抓波形'), mkItem('烧录验证'), mkItem('焊板飞线'), mkItem('跑压测')]
+    },
+    {
+      id: 'chore', name: '杂务事务', accent: '#7d8896', accentBg: '#272c33', isMajor: false, index: 0,
+      items: [mkItem('提单审批'), mkItem('写周报'), mkItem('整理环境'), mkItem('收发邮件')]
+    },
+    {
+      id: 'rest', name: '休息放空', accent: '#4d828a', accentBg: '#1c3034', isMajor: false, index: 0,
+      items: [mkItem('起身走动'), mkItem('喝水咖啡'), mkItem('刷手机'), mkItem('午休吃饭')]
+    }
+  ];
+
+  /* =========================================================================
+     2. 核心状态机 TimeStackCore v2
+     ========================================================================= */
+  const STORAGE_KEY = 'stack_touch_prototype_v2';
+
+  class TimeStackCore {
+    constructor() {
+      this.slots = structuredClone(DEFAULT_SLOTS);
+      this.active = null;   // { slotId, itemName, startMs, sessionId, accumulatedMs, note }
+      this.stack = [];      // [{ slotId, itemName, sessionId, accumulatedMs }]
+      this.records = [];    // [{ id, startMs, endMs, slotId, itemName, sessionId, note }]
+      this.logs = [];
+      this.sessionSeq = 10;
+      this.speedFactor = 1;
+      this.simNowMs = Date.now();
+      this.lastRealMs = Date.now();
+      this.load();
+    }
+
+    nowMs() {
+      const real = Date.now();
+      const delta = real - this.lastRealMs;
+      this.lastRealMs = real;
+      this.simNowMs += delta * this.speedFactor;
+      return this.simNowMs;
+    }
+
+    setSpeed(factor) {
+      this.nowMs();
+      this.speedFactor = factor;
+      this.log('SPEED', `时间流速切换为 ${factor}×`);
+    }
+
+    log(op, detail) {
+      const d = new Date(this.simNowMs);
+      const ts = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+      this.logs.unshift({ ts, op, detail });
+      if (this.logs.length > 80) this.logs.pop();
+    }
+
+    getSlot(slotId) {
+      return this.slots.find(s => s.id === slotId);
+    }
+
+    /** 获取某槽位当前未完成（可见于滚轮）的子项列表 */
+    activeItems(slot) {
+      const list = slot.items.filter(it => !it.done);
+      return list.length ? list : [mkItem(slot.name)];
+    }
+
+    currentItemObj(slot) {
+      const list = this.activeItems(slot);
+      const idx = Math.max(0, Math.min(slot.index, list.length - 1));
+      slot.index = idx;
+      return list[idx];
+    }
+
+    currentItem(slot) {
+      return this.currentItemObj(slot).text;
+    }
+
+    findInStack(slotId) {
+      return this.stack.findIndex(e => e.slotId === slotId);
+    }
+
+    newSessionId() {
+      this.sessionSeq += 1;
+      return `S${this.sessionSeq}`;
+    }
+
+    /** 找出距离某时刻最近的上一条已完成记录（按 endMs 排序） */
+    getPreviousRecord(beforeMs) {
+      let best = null;
+      for (const r of this.records) {
+        if (r.endMs <= beforeMs + 2000) {
+          if (!best || r.endMs > best.endMs) best = r;
+        }
+      }
+      return best;
+    }
+
+    /** 评估把当前运行项开始时间往前补 backMin 分钟时的边界行为 */
+    analyzeStartBackfill(backMin, allowBorrowOverGap = false) {
+      if (!this.active) return null;
+      const startMs = this.active.startMs;
+      const prev = this.getPreviousRecord(startMs);
+      const reqMs = Math.max(0, backMin) * 60000;
+
+      if (!prev) {
+        return {
+          mode: 'free',
+          effectiveMin: backMin,
+          prev: null,
+          gapMin: Infinity,
+          maxBorrowMin: 0,
+          canBorrowOverGap: false,
+          hint: backMin > 0 ? `将开始时间提前至 ${fmtClock(startMs - reqMs)}` : '滚轮或输入分钟数，可把开始时间往前补'
+        };
+      }
+
+      const gapMs = Math.max(0, startMs - prev.endMs);
+      const gapMin = Math.floor(gapMs / 60000);
+      const prevDurMin = Math.floor((prev.endMs - prev.startMs) / 60000);
+      const maxBorrowMin = Math.max(0, prevDurMin - 1); // 至少保留上一条 1 分钟
+
+      // Case 1：紧邻衔接（间隔 ≤ 2 分钟）→ 极大概率是上一条忘按停直接干了当前事
+      if (gapMs <= 2 * 60000) {
+        const effMin = Math.min(backMin, gapMin + maxBorrowMin);
+        const borrowMin = Math.max(0, effMin - gapMin);
+        const capped = backMin > effMin;
+        return {
+          mode: 'adjacent_split',
+          effectiveMin: effMin,
+          borrowMin,
+          prev,
+          gapMin,
+          maxBorrowMin,
+          canBorrowOverGap: false,
+          capped,
+          hint: backMin === 0
+            ? `与「${prev.itemName}」紧邻：调大分钟可直接从它尾段划出时间（最多 ${gapMin + maxBorrowMin}m）`
+            : `将从「${prev.itemName}」尾段划出 ${borrowMin}m 给当前项${capped ? `（已达上限，为「${prev.itemName}」保留 1m）` : ''}`
+        };
+      }
+
+      // Case 2：中间存在空窗（间隔 > 2 分钟，例如休息完回来）
+      if (backMin <= gapMin) {
+        return {
+          mode: 'fill_gap',
+          effectiveMin: backMin,
+          borrowMin: 0,
+          prev,
+          gapMin,
+          maxBorrowMin,
+          canBorrowOverGap: false,
+          capped: false,
+          hint: backMin === 0
+            ? `前方有 ${gapMin}m 空白区（至 ${fmtClock(prev.endMs)}），可直接往前补记`
+            : `填补前方空白区 ${backMin}m（开始提前至 ${fmtClock(startMs - reqMs)}），不改动上一条`
+        };
+      }
+
+      // Case 3：用户要求补的分钟数超过了空白区，撞上了早先结束的上一条记录
+      if (allowBorrowOverGap) {
+        const effMin = Math.min(backMin, gapMin + maxBorrowMin);
+        const borrowMin = Math.max(0, effMin - gapMin);
+        return {
+          mode: 'gap_plus_borrow',
+          effectiveMin: effMin,
+          borrowMin,
+          prev,
+          gapMin,
+          maxBorrowMin,
+          canBorrowOverGap: true,
+          capped: backMin > effMin,
+          hint: `填满 ${gapMin}m 空白 + 从「${prev.itemName}」尾段再缩减 ${borrowMin}m`
+        };
+      } else {
+        return {
+          mode: 'gap_capped',
+          effectiveMin: gapMin,
+          borrowMin: 0,
+          prev,
+          gapMin,
+          maxBorrowMin,
+          canBorrowOverGap: maxBorrowMin > 0,
+          capped: true,
+          hint: `空白区最多补 ${gapMin}m（到 ${fmtClock(prev.endMs)}）；更早会撞到「${prev.itemName}」`
+        };
+      }
+    }
+
+    /** 执行把当前运行项开始时间往前补 backMin 分钟 */
+    applyActiveStartBackfill(backMin, allowBorrowOverGap = false) {
+      const plan = this.analyzeStartBackfill(backMin, allowBorrowOverGap);
+      if (!plan || plan.effectiveMin <= 0) return null;
+
+      const shiftMs = plan.effectiveMin * 60000;
+      const newStart = this.active.startMs - shiftMs;
+      this.active.startMs = newStart;
+
+      if (plan.prev && plan.borrowMin > 0) {
+        const borrowMs = plan.borrowMin * 60000;
+        plan.prev.endMs = Math.max(plan.prev.startMs + 60000, newStart);
+        // 如果上一条正好被压在挂起栈里（刚被打断），同步扣减它在挂起栈的累计时长！
+        const stackEntry = this.stack.find(e => e.sessionId === plan.prev.sessionId);
+        if (stackEntry) {
+          stackEntry.accumulatedMs = Math.max(60000, stackEntry.accumulatedMs - borrowMs);
+        }
+        this.log('BACKFILL_SPLIT', `边界左移：从「${plan.prev.itemName}」划出 ${plan.borrowMin}m，当前项提前 ${plan.effectiveMin}m 至 ${fmtClock(newStart)}`);
+      } else {
+        this.log('BACKFILL_GAP', `填补空白：「${this.active.itemName}」开始提前 ${plan.effectiveMin}m 至 ${fmtClock(newStart)}`);
+      }
+      this.save();
+      return plan;
+    }
+
+    commitActive(now, isShortDrop = false) {
+      if (!this.active) return null;
+      const dur = now - this.active.startMs;
+      if (isShortDrop && dur < 5000) {
+        this.log('DROP_SHORT', `「${this.active.itemName}」仅 ${Math.round(dur/1000)}s，自动丢弃防噪`);
+        this.active = null;
+        return { dropped: true };
+      }
+      const rec = {
+        id: 'R' + Math.random().toString(36).slice(2, 8),
+        startMs: this.active.startMs,
+        endMs: Math.max(now, this.active.startMs + 1000),
+        slotId: this.active.slotId,
+        itemName: this.active.itemName,
+        sessionId: this.active.sessionId,
+        note: this.active.note || ''
+      };
+      this.records.push(rec);
+      this.active = null;
+      return rec;
+    }
+
+    /** 把方块滚轮同步定位到指定子项名 */
+    syncSlotToItem(slotId, itemName) {
+      const slot = this.getSlot(slotId);
+      if (!slot) return;
+      const list = this.activeItems(slot);
+      const idx = list.findIndex(it => it.text === itemName);
+      if (idx >= 0) slot.index = idx;
+    }
+
+    /** 精确按挂起栈索引恢复某任务（支持同方块内挂起的多任务） */
+    resumeStackAt(stackIdx) {
+      if (stackIdx < 0 || stackIdx >= this.stack.length) return { type: 'noop' };
+      const now = this.nowMs();
+      if (this.active) {
+        const curDur = now - this.active.startMs;
+        const prev = this.active;
+        this.commitActive(now, false);
+        if (this.stack.length >= 4) this.stack.shift();
+        this.stack.push({
+          slotId: prev.slotId,
+          itemName: prev.itemName,
+          sessionId: prev.sessionId,
+          accumulatedMs: prev.accumulatedMs + curDur
+        });
+      }
+      const entry = this.stack.splice(stackIdx, 1)[0];
+      this.active = {
+        slotId: entry.slotId,
+        itemName: entry.itemName,
+        startMs: now,
+        sessionId: entry.sessionId,
+        accumulatedMs: entry.accumulatedMs,
+        note: ''
+      };
+      this.syncSlotToItem(entry.slotId, entry.itemName);
+      this.log('SWITCH_STACK', `恢复挂起项「${entry.itemName}」(${entry.sessionId})`);
+      this.save();
+      return { type: 'resume', active: this.active };
+    }
+
+    /** 短按：支持同方块子项「打断压栈(interrupt)」或「直接切走(switch)」 */
+    shortPress(slotId, confirmSwitchName = null, switchMode = 'interrupt') {
+      const now = this.nowMs();
+      const slot = this.getSlot(slotId);
+      if (!slot) return { type: 'noop' };
+
+      // 情况 1：点的是运行中的格
+      if (this.active && this.active.slotId === slotId) {
+        // 如果用户在预览同方块另一个子项后确认切换/打断：
+        if (confirmSwitchName && confirmSwitchName !== this.active.itemName) {
+          const elapsed = now - this.active.startMs;
+          const oldName = this.active.itemName;
+          if (elapsed < 60 * 1000) {
+            this.active.itemName = confirmSwitchName;
+            this.log('AMEND', `确认切项（<1m 原地改名）：「${oldName}」→「${confirmSwitchName}」`);
+            this.save();
+            return { type: 'amend', oldName, newName: confirmSwitchName };
+          }
+          if (switchMode === 'interrupt') {
+            // 同方块打断压栈！把旧子项压入挂起栈，开启新子项（若新子项本来就在挂起栈里则直接恢复其 session）
+            const curDur = now - this.active.startMs;
+            const prev = this.active;
+            this.commitActive(now, false);
+            const existingIdx = this.stack.findIndex(e => e.slotId === slotId && e.itemName === confirmSwitchName);
+            let nextEntry = null;
+            if (existingIdx !== -1) nextEntry = this.stack.splice(existingIdx, 1)[0];
+            if (this.stack.length >= 4) this.stack.shift();
+            this.stack.push({
+              slotId: prev.slotId,
+              itemName: prev.itemName,
+              sessionId: prev.sessionId,
+              accumulatedMs: prev.accumulatedMs + curDur
+            });
+            const sid = nextEntry ? nextEntry.sessionId : this.newSessionId();
+            this.active = {
+              slotId,
+              itemName: confirmSwitchName,
+              startMs: now,
+              sessionId: sid,
+              accumulatedMs: nextEntry ? nextEntry.accumulatedMs : 0,
+              note: ''
+            };
+            this.syncSlotToItem(slotId, confirmSwitchName);
+            this.log('INTERRUPT_SAME', `同方块打断：「${oldName}」压栈挂起 → 开始「${confirmSwitchName}」(${sid})`);
+            this.save();
+            return { type: 'interrupt', interrupted: prev, active: this.active };
+          } else {
+            // 平级切换：直接结束旧子项不压栈，开始新子项
+            const finished = this.commitActive(now, false);
+            const sid = this.newSessionId();
+            this.active = { slotId, itemName: confirmSwitchName, startMs: now, sessionId: sid, accumulatedMs: 0, note: '' };
+            this.syncSlotToItem(slotId, confirmSwitchName);
+            this.log('SPLIT', `同方块切走：「${oldName}」结束 → 开启「${confirmSwitchName}」(${sid})`);
+            this.save();
+            return { type: 'split', oldName, newName: confirmSwitchName, finished, active: this.active };
+          }
+        }
+
+        // 否则正常停止；若栈非空自动弹栈恢复（含同方块挂起项，并自动把滚轮拨回去）
+        const finishedName = this.active.itemName;
+        const rec = this.commitActive(now, true);
+        if (this.stack.length > 0) {
+          const top = this.stack.pop();
+          this.active = {
+            slotId: top.slotId,
+            itemName: top.itemName,
+            startMs: now,
+            sessionId: top.sessionId,
+            accumulatedMs: top.accumulatedMs,
+            note: ''
+          };
+          this.syncSlotToItem(top.slotId, top.itemName);
+          this.log('POP_RESUME', `结束「${finishedName}」，弹栈恢复「${top.itemName}」(${top.sessionId})`);
+          this.save();
+          return { type: 'stop_and_resume', finished: rec, resumed: this.active };
+        }
+        this.log('STOP', `停止「${finishedName}」`);
+        this.save();
+        return { type: 'stop', finished: rec };
+      }
+
+      // 情况 2：点的是挂起栈中的格 -> 恢复它，当前项压栈
+      const stackIdx = this.findInStack(slotId);
+      if (stackIdx !== -1) {
+        return this.resumeStackAt(stackIdx);
+      }
+
+      // 情况 3：点的是空闲格
+      const itemName = this.currentItem(slot);
+      if (this.active) {
+        const curDur = now - this.active.startMs;
+        const prev = this.active;
+        this.commitActive(now, false);
+        if (this.stack.length >= 3) this.stack.shift();
+        this.stack.push({
+          slotId: prev.slotId,
+          itemName: prev.itemName,
+          sessionId: prev.sessionId,
+          accumulatedMs: prev.accumulatedMs + curDur
+        });
+        const sid = this.newSessionId();
+        this.active = { slotId, itemName, startMs: now, sessionId: sid, accumulatedMs: 0, note: '' };
+        this.log('INTERRUPT', `打断「${prev.itemName}」入栈 → 开始「${itemName}」(${sid})`);
+        this.save();
+        return { type: 'interrupt', interrupted: prev, active: this.active };
+      } else {
+        const sid = this.newSessionId();
+        this.active = { slotId, itemName, startMs: now, sessionId: sid, accumulatedMs: 0, note: '' };
+        this.log('START', `开始「${itemName}」(${sid})`);
+        this.save();
+        return { type: 'start', active: this.active };
+      }
+    }
+
+    /** 丢弃当前正在进行的误触记录 */
+    discardActive() {
+      if (!this.active) return null;
+      const name = this.active.itemName;
+      this.active = null;
+      if (this.stack.length > 0) {
+        const top = this.stack.pop();
+        this.active = {
+          slotId: top.slotId,
+          itemName: top.itemName,
+          startMs: this.nowMs(),
+          sessionId: top.sessionId,
+          accumulatedMs: top.accumulatedMs,
+          note: ''
+        };
+      }
+      this.log('DISCARD', `丢弃当前误触「${name}」`);
+      this.save();
+      return name;
+    }
+
+    longPress(slotId) {
+      const now = this.nowMs();
+      if (this.active && this.active.slotId === slotId) {
+        const name = this.active.itemName;
+        const cleared = this.stack.length;
+        const rec = this.commitActive(now, true);
+        this.stack = [];
+        this.log('FINISH_ALL', `收工「${name}」，清空挂起栈 ${cleared} 项`);
+        this.save();
+        return { type: 'finish_all', finished: rec, cleared };
+      }
+      const idx = this.findInStack(slotId);
+      if (idx !== -1) {
+        const removed = this.stack.splice(idx, 1)[0];
+        this.log('DROP_STACK', `移出挂起项「${removed.itemName}」`);
+        this.save();
+        return { type: 'drop_stack', removed };
+      }
+      return { type: 'edit_slot', slotId };
+    }
+
+    /** 仅滚动槽位展示索引（不切走正在运行的 active！） */
+    scrollSlotIndex(slotId, delta) {
+      const slot = this.getSlot(slotId);
+      if (!slot) return null;
+      const list = this.activeItems(slot);
+      if (list.length <= 1) return null;
+      slot.index = (slot.index + delta + list.length) % list.length;
+      const item = list[slot.index];
+
+      if (!(this.active && this.active.slotId === slotId)) {
+        this.log('WHEEL', `「${slot.name}」选至「${item.text}」`);
+      }
+      this.save();
+      return item;
+    }
+
+    /** 标记当前展示的子项已完成 ✓ 并归档 */
+    markCurrentItemDone(slotId) {
+      const slot = this.getSlot(slotId);
+      if (!slot) return null;
+      const list = this.activeItems(slot);
+      if (list.length <= 1 && !list[0].isTodo) return null; // 至少保留 1 个常驻项
+      const target = list[Math.min(slot.index, list.length - 1)];
+      if (!target) return null;
+      target.done = true;
+      const remain = this.activeItems(slot);
+      slot.index = Math.min(slot.index, Math.max(0, remain.length - 1));
+      this.log('DONE_TODO', `标记完成 ✓「${target.text}」(${slot.name})`);
+      this.save();
+      return target;
+    }
+
+    addItemToSlot(slotId, text, isTodo = false, toFront = false) {
+      const slot = this.getSlot(slotId);
+      const clean = text.trim();
+      if (!slot || !clean) return;
+      const item = mkItem(clean, isTodo);
+      if (toFront) {
+        slot.items.unshift(item);
+        slot.index = 0;
+      } else {
+        slot.items.push(item);
+      }
+      this.log('ADD_ITEM', `「${slot.name}」新增${isTodo ? '待办' : '子项'}「${clean}」`);
+      this.save();
+    }
+
+    addSlot({ name, accent, accentBg, items, isMajor = false }) {
+      const id = 'slot_' + Math.random().toString(36).slice(2, 7);
+      const parsedItems = (items && items.length ? items : [name]).map(it =>
+        typeof it === 'string' ? mkItem(it) : it
+      );
+      const slot = { id, name: name.trim() || '新方块', accent, accentBg, isMajor, items: parsedItems, index: 0 };
+      this.slots.push(slot);
+      this.log('ADD_SLOT', `新增方块「${slot.name}」(${parsedItems.length} 项)`);
+      this.save();
+      return slot;
+    }
+
+    updateSlot(slotId, { name, accent, accentBg, items, isMajor }) {
+      const slot = this.getSlot(slotId);
+      if (!slot) return;
+      if (name) slot.name = name.trim();
+      if (accent) slot.accent = accent;
+      if (accentBg) slot.accentBg = accentBg;
+      if (typeof isMajor === 'boolean') slot.isMajor = isMajor;
+      if (items && items.length) {
+        slot.items = items;
+        slot.index = Math.min(slot.index, Math.max(0, this.activeItems(slot).length - 1));
+      }
+      this.log('EDIT_SLOT', `更新方块「${slot.name}」`);
+      this.save();
+    }
+
+    deleteSlot(slotId) {
+      if (this.slots.length <= 2) return { err: '至少保留 2 个方块' };
+      if (this.active && this.active.slotId === slotId) this.commitActive(this.nowMs(), true);
+      this.stack = this.stack.filter(e => e.slotId !== slotId);
+      const idx = this.slots.findIndex(s => s.id === slotId);
+      if (idx !== -1) {
+        const [removed] = this.slots.splice(idx, 1);
+        this.log('DEL_SLOT', `删除方块「${removed.name}」`);
+        this.save();
+        return { ok: true, removed };
+      }
+      return { err: '未找到方块' };
+    }
+
+    removeStackAt(idx) {
+      if (idx < 0 || idx >= this.stack.length) return null;
+      const removed = this.stack.splice(idx, 1)[0];
+      this.log('CLEAR_STACK_ITEM', `移出挂起项「${removed.itemName}」`);
+      this.save();
+      return removed;
+    }
+
+    /** 结束记录往早扣 N 分钟 */
+    rollbackRecord(recId, minutes) {
+      const rec = this.records.find(r => r.id === recId);
+      if (!rec || minutes <= 0) return null;
+      const newEnd = rec.endMs - minutes * 60000;
+      rec.endMs = Math.max(rec.startMs + 60000, newEnd);
+      this.log('ROLLBACK_END', `「${rec.itemName}」结束时间往早扣 ${minutes}m → ${fmtClock(rec.endMs)}`);
+      this.save();
+      return rec;
+    }
+
+    /** 补录一段历史空白区间 */
+    insertGapRecord({ startMs, endMs, slotId, itemName, note = '' }) {
+      const rec = {
+        id: 'G' + Math.random().toString(36).slice(2, 7),
+        startMs,
+        endMs: Math.max(endMs, startMs + 60000),
+        slotId,
+        itemName,
+        sessionId: this.newSessionId(),
+        note: note.trim()
+      };
+      this.records.push(rec);
+      this.records.sort((a, b) => a.startMs - b.startMs);
+      this.log('FILL_BLANK', `补录空白 ${fmtClock(startMs)}–${fmtClock(endMs)} 为「${itemName}」`);
+      this.save();
+      return rec;
+    }
+
+    adjustRecordDuration(recId, newDurMs) {
+      const rec = this.records.find(r => r.id === recId);
+      if (!rec) return null;
+      const clamped = Math.max(60000, Math.min(8 * 3600000, newDurMs));
+      rec.endMs = rec.startMs + clamped;
+      this.save();
+      return rec;
+    }
+
+    setRecordNote(recId, note) {
+      if (recId === 'ACTIVE' && this.active) {
+        this.active.note = note.trim();
+        this.log('NOTE', `给当前项「${this.active.itemName}」备注：${this.active.note || '(空)'}`);
+        this.save();
+        return;
+      }
+      const rec = this.records.find(r => r.id === recId);
+      if (!rec) return;
+      rec.note = note.trim();
+      this.log('NOTE', `给「${rec.itemName}」备注：${rec.note || '(空)'}`);
+      this.save();
+    }
+
+    deleteRecord(recId) {
+      const idx = this.records.findIndex(r => r.id === recId);
+      if (idx !== -1) {
+        const r = this.records.splice(idx, 1)[0];
+        this.log('DEL_REC', `删除记录「${r.itemName}」`);
+        this.save();
+      }
+    }
+
+    seedDemo() {
+      const now = Date.now();
+      this.simNowMs = now;
+      this.lastRealMs = now;
+      this.slots = structuredClone(DEFAULT_SLOTS);
+      this.active = null;
+      this.stack = [];
+      const min = 60 * 1000;
+      const base = now - 185 * min;
+      this.records = [
+        { id: 'D1', startMs: base, endMs: base + 36 * min, slotId: 'dev', itemName: '调试排错', sessionId: 'S1', note: '排查 SPI DMA 偶发丢包，先复现日志' },
+        { id: 'D2', startMs: base + 36 * min, endMs: base + 44 * min, slotId: 'interrupt', itemName: '同事答疑', sessionId: 'S2', note: '帮看时钟树分频配置' },
+        { id: 'D3', startMs: base + 44 * min, endMs: base + 92 * min, slotId: 'dev', itemName: '调试排错', sessionId: 'S1', note: '确认是中断优先级抢占导致，已修复验证' },
+        { id: 'D4', startMs: base + 100 * min, endMs: base + 128 * min, slotId: 'meeting', itemName: '周会站会', sessionId: 'S3', note: '同步本周固件迭代里程碑' },
+        { id: 'D5', startMs: base + 135 * min, endMs: base + 160 * min, slotId: 'design', itemName: '技术方案', sessionId: 'S4', note: '整理低功耗唤醒流程草图' }
+      ];
+      // 注意 base+160m 到 base+185m (now) 故意留了 25 分钟空白区，正好演示「忘了按开始 → 往前补空白」和「点击空白斜纹补录」！
+      this.sessionSeq = 10;
+      this.logs = [];
+      this.log('INIT', '已载入示例数据（含 25m 尾部空白区，可直接点方块体验「早开始了？」往前补）');
+      this.save();
+    }
+
+    clearToday() {
+      this.active = null;
+      this.stack = [];
+      this.records = [];
+      this.log('CLEAR', '已清空今日记录');
+      this.save();
+    }
+
+    computeStats() {
+      const now = this.nowMs();
+      const all = [...this.records];
+      if (this.active) {
+        all.push({
+          id: 'ACTIVE',
+          startMs: this.active.startMs,
+          endMs: now,
+          slotId: this.active.slotId,
+          itemName: this.active.itemName,
+          sessionId: this.active.sessionId,
+          note: this.active.note || ''
+        });
+      }
+      let totalMs = 0;
+      let maxFocusMs = 0;
+      const bySlot = new Map();
+      const sessionCounts = new Map();
+      for (const r of all) {
+        const d = Math.max(0, r.endMs - r.startMs);
+        totalMs += d;
+        if (r.slotId !== 'rest' && d > maxFocusMs) maxFocusMs = d;
+        bySlot.set(r.slotId, (bySlot.get(r.slotId) || 0) + d);
+        sessionCounts.set(r.sessionId, (sessionCounts.get(r.sessionId) || 0) + 1);
+      }
+      let interruptCount = this.stack.length;
+      for (const cnt of sessionCounts.values()) {
+        if (cnt > 1) interruptCount += (cnt - 1);
+      }
+      return { totalMs, maxFocusMs, interruptCount, bySlot, all, sessionCounts };
+    }
+
+    buildMarkdownReport() {
+      const { totalMs, maxFocusMs, interruptCount, bySlot, all } = this.computeStats();
+      const todayStr = new Date(this.simNowMs).toISOString().slice(0, 10);
+      const lines = [
+        `# 工作时间复盘 (${todayStr})`,
+        `- 总计投入：${fmtDur(totalMs)}｜最长连续专注：${fmtDur(maxFocusMs)}｜被打断：${interruptCount} 次`,
+        ''
+      ];
+      const sortedSlots = [...bySlot.entries()].sort((a, b) => b[1] - a[1]);
+      for (const [slotId, ms] of sortedSlots) {
+        const slot = this.getSlot(slotId);
+        const slotName = slot ? slot.name : slotId;
+        lines.push(`## ${slotName} (${fmtDur(ms)})`);
+        const segs = all.filter(r => r.slotId === slotId);
+        const grouped = new Map();
+        for (const r of segs) {
+          const prev = grouped.get(r.itemName) || { ms: 0, notes: [] };
+          prev.ms += Math.max(0, r.endMs - r.startMs);
+          if (r.note) prev.notes.push(r.note);
+          grouped.set(r.itemName, prev);
+        }
+        for (const [item, info] of grouped.entries()) {
+          const noteSuffix = info.notes.length ? ` — ${info.notes.join('；')}` : '';
+          lines.push(`- ${item} (${fmtDur(info.ms)})${noteSuffix}`);
+        }
+        lines.push('');
+      }
+      return lines.join('\n').trim();
+    }
+
+    save() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          slots: this.slots,
+          active: this.active,
+          stack: this.stack,
+          records: this.records,
+          sessionSeq: this.sessionSeq
+        }));
+      } catch (_) {}
+    }
+
+    load() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) { this.seedDemo(); return; }
+        const data = JSON.parse(raw);
+        if (Array.isArray(data.slots) && data.slots.length >= 2) {
+          this.slots = data.slots.map(s => ({
+            ...s,
+            items: (s.items || []).map(it => typeof it === 'string' ? mkItem(it) : it)
+          }));
+        }
+        this.active = data.active || null;
+        this.stack = Array.isArray(data.stack) ? data.stack : [];
+        this.records = Array.isArray(data.records) ? data.records : [];
+        this.sessionSeq = data.sessionSeq || 10;
+        this.log('LOAD', '从本地缓存恢复 v2 状态');
+      } catch (_) {
+        this.seedDemo();
+      }
+    }
+  }
+
+  /* =========================================================================
+     3. 时间格式化工具
+     ========================================================================= */
+  function fmtDur(ms) {
+    const totalMin = Math.floor(Math.max(0, ms) / 60000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+    if (totalMin === 0 && ms >= 1000) return `<1m`;
+    return `${m}m`;
+  }
+
+  function fmtDurShort(ms) {
+    const sec = Math.floor(Math.max(0, ms) / 1000);
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    if (m < 60) return `${m}m`;
+    return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
+  }
+
+  function fmtClock(ms) {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  /* =========================================================================
+     4. UI 状态与引用
+     ========================================================================= */
+  const core = new TimeStackCore();
+
+  const els = {
+    screen: document.getElementById('deviceScreen'),
+    stackTrail: document.getElementById('stackTrail'),
+    todayTotal: document.getElementById('todayTotal'),
+    clock: document.getElementById('clockReadout'),
+    tileGrid: document.getElementById('tileGrid'),
+    dayRangeLabel: document.getElementById('dayRangeLabel'),
+    dayBar: document.getElementById('dayBar'),
+    dayTicks: document.getElementById('dayTicks'),
+    daySummary: document.getElementById('daySummary'),
+    detailBlock: document.getElementById('detailBlock'),
+    btnToggleDetail: document.getElementById('btnToggleDetail'),
+    timelineList: document.getElementById('timelineList'),
+    kpiRow: document.getElementById('kpiRow'),
+    catBars: document.getElementById('catBars'),
+    statsSegCount: document.getElementById('statsSegCount'),
+    reportPre: document.getElementById('reportPre'),
+    hwLed: document.getElementById('hwLed'),
+    ledLabel: document.getElementById('ledLabel'),
+    toast: document.getElementById('screenToast'),
+    corrPill: document.getElementById('corrPill'),
+    corrText: document.getElementById('corrText'),
+    corrSpinner: document.getElementById('corrSpinner'),
+    spinDec: document.getElementById('spinDec'),
+    spinInc: document.getElementById('spinInc'),
+    spinVal: document.getElementById('spinVal'),
+    corrApply: document.getElementById('corrApply'),
+    corrNote: document.getElementById('corrNote'),
+    corrClose: document.getElementById('corrClose'),
+    corrHintRow: document.getElementById('corrHintRow'),
+    corrHintText: document.getElementById('corrHintText'),
+    corrBorrowWrap: document.getElementById('corrBorrowWrap'),
+    corrBorrowChk: document.getElementById('corrBorrowChk'),
+    corrTimer: document.getElementById('corrTimer'),
+    modalBackdrop: document.getElementById('modalBackdrop'),
+    screenModal: document.getElementById('screenModal'),
+    modalTitle: document.getElementById('modalTitle'),
+    modalDesc: document.getElementById('modalDesc'),
+    modalBody: document.getElementById('modalBody'),
+    modalFooterLeft: document.getElementById('modalFooterLeft'),
+    modalSave: document.getElementById('modalSave'),
+    ctxMenu: document.getElementById('ctxMenu'),
+    debugDrawer: document.getElementById('debugDrawer'),
+    debugLog: document.getElementById('debugLog')
+  };
+
+  let layoutMode = 'wide';
+  let activeView = 'grid';
+  let detailOpen = false;
+  let manualDim = false;
+  let toastTimer = null;
+  let pendingWheelAnim = null;
+
+  // 运行中方块的「只预览不误切」状态：{ slotId, origIndex, timer }
+  let previewState = null;
+
+  // 对称时间校准浮条状态
+  let corrState = null; // { kind: 'start_backfill' | 'end_rollback', recId?, maxMin, hovered }
+  let corrTimeout = null;
+  let modalOnSave = null;
+
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2500);
+  }
+
+  function clearPreview(restoreSlotIndex = false) {
+    if (!previewState) return;
+    clearTimeout(previewState.timer);
+    if (restoreSlotIndex) {
+      const slot = core.getSlot(previewState.slotId);
+      if (slot) {
+        const list = core.activeItems(slot);
+        // 优先滚回正在运行的那个子项
+        const runIdx = core.active && core.active.slotId === slot.id
+          ? list.findIndex(it => it.text === core.active.itemName)
+          : previewState.origIndex;
+        if (runIdx >= 0) slot.index = runIdx;
+      }
+    }
+    previewState = null;
+  }
+
+  /* =========================================================================
+     5. 对称时间校准浮条逻辑（开始往前补 + 结束往早扣）
+     ========================================================================= */
+  function startCorrCountdown() {
+    clearTimeout(corrTimeout);
+    els.corrTimer.style.transition = 'none';
+    els.corrTimer.style.transform = 'scaleX(1)';
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        els.corrTimer.style.transition = 'transform 9s linear';
+        els.corrTimer.style.transform = 'scaleX(0)';
+      });
+    });
+    corrTimeout = setTimeout(() => {
+      if (corrState && !corrState.hovered) hideCorrectionPill();
+    }, 9000);
+  }
+
+  function pauseCorrCountdown() {
+    clearTimeout(corrTimeout);
+    els.corrTimer.style.transition = 'none';
+    els.corrTimer.style.transform = 'scaleX(1)';
+  }
+
+  function hideCorrectionPill() {
+    els.corrPill.classList.remove('show');
+    clearTimeout(corrTimeout);
+    corrState = null;
+  }
+
+  function openStartBackfillPill(autoShow = true) {
+    if (!core.active) return;
+    corrState = { kind: 'start_backfill', maxMin: 240, hovered: false };
+    els.spinVal.value = 0;
+    els.spinVal.max = 240;
+    els.corrBorrowChk.checked = false;
+    els.corrSpinner.style.display = '';
+    els.corrApply.style.display = '';
+    els.corrText.textContent = `「${core.active.itemName}」早开始了？往前补：`;
+    els.corrNote.textContent = '补备注';
+    refreshCorrPreview();
+    els.corrPill.classList.add('show');
+    if (autoShow) startCorrCountdown();
+    else pauseCorrCountdown();
+  }
+
+  function openEndRollbackPill(rec) {
+    if (!rec || rec.dropped) return;
+    const durMs = Math.max(0, rec.endMs - rec.startMs);
+    const durMin = Math.floor(durMs / 60000);
+    const maxCut = Math.max(0, durMin - 1);
+    corrState = { kind: 'end_rollback', recId: rec.id, maxMin: maxCut, hovered: false };
+    els.spinVal.value = 0;
+    els.spinVal.max = maxCut;
+    els.corrBorrowWrap.style.display = 'none';
+
+    if (maxCut >= 1) {
+      els.corrSpinner.style.display = '';
+      els.corrApply.style.display = '';
+      els.corrText.textContent = `刚结束「${rec.itemName} ${fmtDur(durMs)}」· 忘了早停，扣回：`;
+    } else {
+      els.corrSpinner.style.display = 'none';
+      els.corrApply.style.display = 'none';
+      els.corrText.textContent = `刚结束「${rec.itemName} ${fmtDur(durMs)}」· 要补一句备注吗？`;
+    }
+    els.corrNote.textContent = '补备注';
+    refreshCorrPreview();
+    els.corrPill.classList.add('show');
+    startCorrCountdown();
+  }
+
+  function refreshCorrPreview(syncInput = true) {
+    if (!corrState) return;
+    const raw = parseInt(els.spinVal.value, 10);
+    const val = Math.max(0, Math.min(corrState.maxMin, isNaN(raw) ? 0 : raw));
+    if (syncInput) els.spinVal.value = val;
+
+      if (corrState.kind === 'start_backfill') {
+      const plan = core.analyzeStartBackfill(val, els.corrBorrowChk.checked);
+      if (!plan) { hideCorrectionPill(); return; }
+      els.corrHintRow.style.display = 'flex';
+      els.corrHintText.textContent = plan.hint;
+      els.corrHintRow.classList.toggle('warn', plan.mode === 'adjacent_split' || plan.mode === 'gap_capped' || plan.mode === 'gap_plus_borrow');
+      els.corrBorrowWrap.style.display = plan.canBorrowOverGap ? 'inline-flex' : 'none';
+      if (val > 0 && plan.effectiveMin > 0) {
+        els.corrApply.style.display = '';
+        els.corrApply.textContent = plan.borrowMin > 0 && plan.mode === 'adjacent_split'
+          ? `确认划出 ${plan.effectiveMin}m`
+          : `确认往前补 ${plan.effectiveMin}m`;
+      } else {
+        els.corrApply.style.display = 'none';
+      }
+    } else {
+      if (corrState.maxMin >= 1) {
+        const rec = core.records.find(r => r.id === corrState.recId);
+        els.corrHintRow.style.display = 'flex';
+        els.corrHintRow.classList.remove('warn');
+        if (rec && val > 0) {
+          const newEnd = Math.max(rec.startMs + 60000, rec.endMs - val * 60000);
+          els.corrHintText.textContent = `结束时间将从 ${fmtClock(rec.endMs)} 往早扣至 ${fmtClock(newEnd)}（实计 ${fmtDur(newEnd - rec.startMs)}）`;
+          els.corrApply.style.display = '';
+          els.corrApply.textContent = `确认扣回 ${val}m`;
+        } else {
+          els.corrHintText.textContent = `滚动滚轮或直接输入要扣回的分钟（最多 ${corrState.maxMin}m），不改可忽略`;
+          els.corrApply.style.display = 'none';
+        }
+      } else {
+        els.corrHintRow.style.display = 'none';
+        els.corrApply.style.display = 'none';
+      }
+    }
+  }
+
+  function stepSpinner(delta) {
+    if (!corrState) return;
+    pauseCorrCountdown();
+    const cur = parseInt(els.spinVal.value, 10) || 0;
+    const next = Math.max(0, Math.min(corrState.maxMin, cur + delta));
+    els.spinVal.value = next;
+    SoundFX.wheel();
+    refreshCorrPreview();
+  }
+
+  els.spinDec.addEventListener('click', () => stepSpinner(-1));
+  els.spinInc.addEventListener('click', () => stepSpinner(1));
+  els.spinVal.addEventListener('input', () => { pauseCorrCountdown(); refreshCorrPreview(false); });
+  els.spinVal.addEventListener('blur', () => refreshCorrPreview(true));
+  els.spinVal.addEventListener('keydown', (e) => { if (e.key === 'Enter') els.corrApply.click(); });
+  els.spinVal.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    stepSpinner(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+  els.corrBorrowChk.addEventListener('change', () => { pauseCorrCountdown(); refreshCorrPreview(); });
+
+  els.corrPill.addEventListener('pointerenter', () => {
+    if (corrState) { corrState.hovered = true; pauseCorrCountdown(); }
+  });
+  els.corrPill.addEventListener('pointerleave', () => {
+    if (corrState && document.activeElement !== els.spinVal) {
+      corrState.hovered = false;
+      startCorrCountdown();
+    }
+  });
+
+  els.corrApply.addEventListener('click', () => {
+    if (!corrState) return;
+    const val = parseInt(els.spinVal.value, 10) || 0;
+    if (val <= 0) { hideCorrectionPill(); return; }
+
+    if (corrState.kind === 'start_backfill') {
+      const res = core.applyActiveStartBackfill(val, els.corrBorrowChk.checked);
+      if (res) {
+        SoundFX.start();
+        showToast(res.borrowMin > 0
+          ? `已从「${res.prev.itemName}」划出 ${res.borrowMin}m 给当前任务`
+          : `开始时间已往前补 ${res.effectiveMin}m`);
+      }
+    } else if (corrState.kind === 'end_rollback') {
+      const rec = core.rollbackRecord(corrState.recId, val);
+      if (rec) {
+        SoundFX.stop();
+        showToast(`已往早扣回 ${val}m，实计 ${fmtDur(rec.endMs - rec.startMs)}`);
+      }
+    }
+    hideCorrectionPill();
+    renderAll();
+  });
+
+  els.corrNote.addEventListener('click', () => {
+    if (!corrState) return;
+    const targetId = corrState.kind === 'start_backfill' ? 'ACTIVE' : corrState.recId;
+    hideCorrectionPill();
+    openNoteModal(targetId);
+  });
+
+  els.corrClose.addEventListener('click', hideCorrectionPill);
+
+  /* =========================================================================
+     6. 通用弹窗系统（备注 / 编辑方块 / 新增方块 / 表格导入 / 补录空白）
+     ========================================================================= */
+  function openCustomModal({ title, desc = '', bodyHtml, saveText = '保存', wide = false, leftHtml = '', onMount, onSave }) {
+    els.screenModal.classList.toggle('wide-modal', wide);
+    els.modalTitle.textContent = title;
+    els.modalDesc.textContent = desc;
+    els.modalDesc.style.display = desc ? '' : 'none';
+    els.modalBody.innerHTML = bodyHtml;
+    els.modalFooterLeft.innerHTML = leftHtml;
+    els.modalSave.textContent = saveText;
+    modalOnSave = onSave;
+    els.modalBackdrop.classList.add('open');
+    if (onMount) onMount(els.modalBody, els.modalFooterLeft);
+  }
+
+  function closeModal() {
+    els.modalBackdrop.classList.remove('open');
+    modalOnSave = null;
+  }
+
+  document.getElementById('modalCancel').addEventListener('click', closeModal);
+  document.getElementById('modalX').addEventListener('click', closeModal);
+  els.modalSave.addEventListener('click', () => {
+    if (modalOnSave && modalOnSave() === false) return;
+    closeModal();
+  });
+
+  /** 备注弹窗 */
+  function openNoteModal(recId) {
+    let title = '', desc = '', initVal = '';
+    if (recId === 'ACTIVE' && core.active) {
+      title = `备注进行中：${core.active.itemName}`;
+      desc = `${fmtClock(core.active.startMs)} 开始，随手记一句关键上下文：`;
+      initVal = core.active.note || '';
+    } else {
+      const rec = core.records.find(r => r.id === recId);
+      if (!rec) return;
+      title = `补记一句：${rec.itemName}`;
+      desc = `${fmtClock(rec.startMs)}–${fmtClock(rec.endMs)}（${fmtDur(rec.endMs - rec.startMs)}）`;
+      initVal = rec.note || '';
+    }
+
+    openCustomModal({
+      title, desc, saveText: '保存备注',
+      bodyHtml: `<input class="modal-input" id="mNoteInput" type="text" placeholder="例如：定位到 DMA 抢占根因并验证通过" />`,
+      onMount: () => {
+        const inp = document.getElementById('mNoteInput');
+        inp.value = initVal;
+        setTimeout(() => inp.focus(), 30);
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { els.modalSave.click(); }
+          if (e.key === 'Escape') closeModal();
+        });
+      },
+      onSave: () => {
+        const val = document.getElementById('mNoteInput').value;
+        core.setRecordNote(recId, val);
+        showToast('备注已保存');
+        renderAll();
+      }
+    });
+  }
+
+  /** 新增或编辑方块弹窗 */
+  function openSlotEditorModal(slotId = null) {
+    const isNew = !slotId;
+    const slot = isNew ? null : core.getSlot(slotId);
+    let chosenColor = slot
+      ? { accent: slot.accent, bg: slot.accentBg }
+      : PALETTE[core.slots.length % PALETTE.length];
+
+    const swatchesHtml = PALETTE.map((p, i) =>
+      `<span class="swatch ${p.accent === chosenColor.accent ? 'selected' : ''}" data-pidx="${i}" style="background:${p.accent}" title="${p.name}"></span>`
+    ).join('');
+
+    const itemsText = slot
+      ? slot.items.map(it => `${it.done ? '[✓] ' : (it.isTodo ? '○ ' : '')}${it.text}`).join('\n')
+      : '子事项 1\n子事项 2\n子事项 3';
+
+    openCustomModal({
+      title: isNew ? '新增方块' : `编辑方块「${slot.name}」`,
+      desc: '每行一个子事项；以 ○ 开头代表今日一次性待办（可左滑打钩完成），[✓] 开头为已完成归档项。',
+      saveText: isNew ? '创建方块' : '保存修改',
+      leftHtml: isNew ? '' : `<button class="mini-btn danger" id="mDelSlot">删除此方块</button>`,
+      bodyHtml: `
+        <div>
+          <label class="field-label">方块名称</label>
+          <input class="modal-input" id="mSlotName" type="text" placeholder="例如：核心研发 / 英语学习" />
+        </div>
+        <div>
+          <label class="field-label">仪表配色</label>
+          <div class="swatch-row" id="mSwatchRow">${swatchesHtml}</div>
+        </div>
+        <div>
+          <label class="corr-checkbox">
+            <input type="checkbox" id="mSlotMajor" />
+            <span>设为大号主线格（在「大格混排」模式下自动放大占两行）</span>
+          </label>
+        </div>
+        <div>
+          <label class="field-label">子事项列表（每行一条）</label>
+          <textarea class="modal-textarea" id="mSlotItems"></textarea>
+        </div>
+      `,
+      onMount: (body, footerLeft) => {
+        document.getElementById('mSlotName').value = slot ? slot.name : '';
+        document.getElementById('mSlotMajor').checked = slot ? !!slot.isMajor : false;
+        document.getElementById('mSlotItems').value = itemsText;
+
+        body.querySelector('#mSwatchRow').addEventListener('click', (e) => {
+          const sw = e.target.closest('.swatch');
+          if (!sw) return;
+          chosenColor = PALETTE[Number(sw.dataset.pidx)];
+          body.querySelectorAll('.swatch').forEach(el => el.classList.toggle('selected', el === sw));
+        });
+
+        const delBtn = footerLeft.querySelector('#mDelSlot');
+        if (delBtn) {
+          delBtn.addEventListener('click', () => {
+            const res = core.deleteSlot(slot.id);
+            if (res.err) { showToast(res.err); return; }
+            showToast(`已删除方块「${res.removed.name}」`);
+            closeModal();
+            renderAll();
+          });
+        }
+        setTimeout(() => document.getElementById('mSlotName').focus(), 30);
+      },
+      onSave: () => {
+        const name = document.getElementById('mSlotName').value.trim();
+        if (!name) { showToast('请填写方块名称'); return false; }
+        const isMajor = document.getElementById('mSlotMajor').checked;
+        const lines = document.getElementById('mSlotItems').value.split('\n').map(s => s.trim()).filter(Boolean);
+        const parsedItems = (lines.length ? lines : [name]).map(line => {
+          if (/^\[?[✓√xX]\]?\s*/.test(line)) {
+            return { text: line.replace(/^\[?[✓√xX]\]?\s*/, ''), isTodo: true, done: true };
+          }
+          if (/^[○◯\-]\s*/.test(line)) {
+            return { text: line.replace(/^[○◯\-]\s*/, ''), isTodo: true, done: false };
+          }
+          return { text: line, isTodo: false, done: false };
+        });
+
+        if (isNew) {
+          core.addSlot({ name, accent: chosenColor.accent, accentBg: chosenColor.bg, items: parsedItems, isMajor });
+          showToast(`已新增方块「${name}」`);
+        } else {
+          core.updateSlot(slot.id, { name, accent: chosenColor.accent, accentBg: chosenColor.bg, items: parsedItems, isMajor });
+          showToast(`已更新方块「${name}」`);
+        }
+        renderAll();
+      }
+    });
+  }
+
+  /** 表格 / 文本一键导入任务弹窗 */
+  const SAMPLE_TABLE = `核心研发\t修复 I2C 超时重试死锁
+核心研发\t补充驱动单元测试
+方案文档\t整理 Q4 架构评审 PPT
+会议同步\t下午 3 点硬件联调对齐会
+实验板测\t验证新板子 Standby 休眠电流
+学习充电\t精读 RTOS 调度器源码第 4 章`;
+
+  function matchSlotByCategory(catText) {
+    if (!catText) return null;
+    const c = catText.trim().toLowerCase();
+    return core.slots.find(s =>
+      s.name.toLowerCase() === c ||
+      s.name.toLowerCase().includes(c) ||
+      c.includes(s.name.toLowerCase())
+    ) || null;
+  }
+
+  function parseTableText(raw) {
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const out = [];
+    for (const line of lines) {
+      // 去掉 markdown checkbox 前缀
+      const clean = line.replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, '').trim();
+      if (!clean) continue;
+      let cat = '', task = clean;
+
+      if (clean.includes('\t')) {
+        // Excel / WPS / 飞书复制原生 TSV
+        const parts = clean.split('\t').map(s => s.trim()).filter(Boolean);
+        if (parts.length >= 2) { cat = parts[0]; task = parts.slice(1).join(' · '); }
+      } else if (/^[\[【]([^\]】]+)[\]】]\s*(.+)$/.test(clean)) {
+        const m = clean.match(/^[\[【]([^\]】]+)[\]】]\s*(.+)$/);
+        cat = m[1].trim(); task = m[2].trim();
+      } else if (/^([^,，:：]{2,10})[,，:：]\s*(.+)$/.test(clean)) {
+        const m = clean.match(/^([^,，:：]{2,10})[,，:：]\s*(.+)$/);
+        cat = m[1].trim(); task = m[2].trim();
+      }
+
+      // 跳过明显表头行
+      if ((cat === '分类' || cat === '类别' || cat === '模块') && (task.includes('任务') || task.includes('内容'))) {
+        continue;
+      }
+
+      const matched = matchSlotByCategory(cat);
+      out.push({
+        cat,
+        task,
+        targetSlotId: matched ? matched.id : (cat ? `__NEW__:${cat}` : core.slots[0].id)
+      });
+    }
+    return out;
+  }
+
+  function openImportModal(prefillText = '') {
+    let parsedRows = [];
+
+    openCustomModal({
+      title: '📥 导入今日工作任务（自动同步到方块）',
+      desc: '直接从 Excel / 飞书表格 / Notion 复制粘贴（支持两列「分类 + 任务」、CSV 或纯文本清单），导入项会带 ○ 排在对应方块滚轮最前。',
+      saveText: '同步到方块',
+      wide: true,
+      leftHtml: `<button class="mini-btn" id="mFillSample">填入示例表格</button>`,
+      bodyHtml: `
+        <textarea class="modal-textarea" id="mImportRaw" placeholder="直接 Ctrl+V 粘贴表格行，例如：&#10;核心研发&#9;排查 SPI DMA 丢包&#10;会议同步&#9;需求评审会&#10;或者直接粘贴每行一条纯任务名…"></textarea>
+        <div>
+          <label class="field-label" id="mImpPreviewLabel">解析预览（可单独改归属方块）</label>
+          <div class="import-preview" id="mImpPreview">
+            <div style="color:#5c6574;font-size:11.5px;padding:6px 2px;">粘贴内容后，这里会实时列出将同步到哪个方块…</div>
+          </div>
+        </div>
+      `,
+      onMount: (body, footerLeft) => {
+        const ta = document.getElementById('mImportRaw');
+        const previewEl = document.getElementById('mImpPreview');
+        const labelEl = document.getElementById('mImpPreviewLabel');
+
+        const rebuildPreview = () => {
+          parsedRows = parseTableText(ta.value);
+          labelEl.textContent = `解析预览（共 ${parsedRows.length} 条任务）`;
+          if (!parsedRows.length) {
+            previewEl.innerHTML = `<div style="color:#5c6574;font-size:11.5px;padding:6px 2px;">暂无可导入任务，可点左下角「填入示例表格」试一下。</div>`;
+            return;
+          }
+          previewEl.innerHTML = parsedRows.map((row, idx) => {
+            const opts = core.slots.map(s =>
+              `<option value="${s.id}" ${row.targetSlotId === s.id ? 'selected' : ''}>${s.name}</option>`
+            ).join('');
+            const newOpt = row.cat && row.targetSlotId.startsWith('__NEW__:')
+              ? `<option value="${row.targetSlotId}" selected>+ 新建「${row.cat}」</option>`
+              : '';
+            return `
+              <div class="imp-row">
+                <select class="imp-select" data-imp-idx="${idx}">${newOpt}${opts}</select>
+                <span class="imp-task">○ ${row.task}</span>
+              </div>
+            `;
+          }).join('');
+        };
+
+        ta.addEventListener('input', rebuildPreview);
+        previewEl.addEventListener('change', (e) => {
+          const sel = e.target.closest('.imp-select');
+          if (!sel) return;
+          parsedRows[Number(sel.dataset.impIdx)].targetSlotId = sel.value;
+        });
+
+        footerLeft.querySelector('#mFillSample').addEventListener('click', () => {
+          ta.value = SAMPLE_TABLE;
+          rebuildPreview();
+        });
+
+        if (prefillText) {
+          ta.value = prefillText;
+          rebuildPreview();
+        }
+        setTimeout(() => ta.focus(), 30);
+      },
+      onSave: () => {
+        if (!parsedRows.length) { showToast('还没有可导入的任务'); return false; }
+        const createdMap = new Map();
+        // 逆序插入头部，保持粘贴时的上下顺序
+        for (let i = parsedRows.length - 1; i >= 0; i--) {
+          const r = parsedRows[i];
+          let slotId = r.targetSlotId;
+          if (slotId.startsWith('__NEW__:')) {
+            const newName = slotId.slice(8);
+            if (!createdMap.has(newName)) {
+              const p = PALETTE[core.slots.length % PALETTE.length];
+              const created = core.addSlot({ name: newName, accent: p.accent, accentBg: p.bg, items: [], isMajor: false });
+              createdMap.set(newName, created.id);
+            }
+            slotId = createdMap.get(newName);
+          }
+          core.addItemToSlot(slotId, r.task, true, true);
+        }
+        SoundFX.done();
+        showToast(`已导入 ${parsedRows.length} 条今日任务到对应方块`);
+        renderAll();
+      }
+    });
+  }
+
+  /** 点击空白斜纹段补录历史空白弹窗 */
+  function openFillGapModal(startMs, endMs) {
+    const slotOpts = core.slots.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    openCustomModal({
+      title: `补录空白时段 ${fmtClock(startMs)}–${fmtClock(endMs)}`,
+      desc: `这段 ${fmtDur(endMs - startMs)} 未被记录（离座休息或忘了按开始），可以直接补记到对应分类：`,
+      saveText: '补录进时间轴',
+      bodyHtml: `
+        <div>
+          <label class="field-label">归属方块</label>
+          <select class="modal-select" id="mGapSlot">${slotOpts}</select>
+        </div>
+        <div>
+          <label class="field-label">具体事项名</label>
+          <input class="modal-input" id="mGapItem" type="text" />
+        </div>
+        <div>
+          <label class="field-label">备注（可选）</label>
+          <input class="modal-input" id="mGapNote" type="text" placeholder="例如：去吃午饭 / 临时讨论" />
+        </div>
+      `,
+      onMount: () => {
+        const sel = document.getElementById('mGapSlot');
+        const inp = document.getElementById('mGapItem');
+        const syncItem = () => {
+          const s = core.getSlot(sel.value);
+          if (s) inp.value = core.currentItem(s);
+        };
+        sel.addEventListener('change', syncItem);
+        syncItem();
+      },
+      onSave: () => {
+        const slotId = document.getElementById('mGapSlot').value;
+        const itemName = document.getElementById('mGapItem').value.trim();
+        const note = document.getElementById('mGapNote').value;
+        if (!itemName) return false;
+        core.insertGapRecord({ startMs, endMs, slotId, itemName, note });
+        SoundFX.done();
+        showToast(`已补录 ${fmtClock(startMs)}–${fmtClock(endMs)}「${itemName}」`);
+        renderAll();
+      }
+    });
+  }
+
+  /* =========================================================================
+     7. 桌面端鼠标右键菜单
+     ========================================================================= */
+  function closeCtxMenu() {
+    els.ctxMenu.classList.remove('open');
+  }
+
+  function openCtxMenu(x, y, header, items) {
+    els.ctxMenu.innerHTML = `<div class="ctx-header">${header}</div>` + items.map((it, i) => {
+      if (it.sep) return `<div class="ctx-sep"></div>`;
+      return `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-cidx="${i}"><span>${it.label}</span></button>`;
+    }).join('');
+
+    els.ctxMenu.classList.add('open');
+    const rect = els.ctxMenu.getBoundingClientRect();
+    const left = Math.min(x, window.innerWidth - rect.width - 8);
+    const top = Math.min(y, window.innerHeight - rect.height - 8);
+    els.ctxMenu.style.left = `${Math.max(8, left)}px`;
+    els.ctxMenu.style.top = `${Math.max(8, top)}px`;
+
+    els.ctxMenu.onclick = (ev) => {
+      const btn = ev.target.closest('[data-cidx]');
+      if (!btn) return;
+      const action = items[Number(btn.dataset.cidx)];
+      closeCtxMenu();
+      if (action && action.fn) action.fn();
+    };
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#ctxMenu')) closeCtxMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeCtxMenu(); closeModal(); }
+  });
+
+  // 在主界面直接 Ctrl+V 自动呼出表格导入预览！
+  document.addEventListener('paste', (e) => {
+    if (els.modalBackdrop.classList.contains('open')) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const text = (e.clipboardData || window.clipboardData).getData('text');
+    if (text && text.trim()) {
+      e.preventDefault();
+      openImportModal(text);
+    }
+  });
+
+  /* =========================================================================
+     8. 自适应渲染方块矩阵
+     ========================================================================= */
+  function computeGridColumns(count) {
+    if (window.innerWidth <= 860) return 2;
+    if (layoutMode === 'square') {
+      if (count <= 4) return 2;
+      if (count <= 9) return 3;
+      return 4;
+    }
+    if (layoutMode === 'asym') return 4;
+    // wide
+    if (count <= 4) return 2;
+    if (count <= 6) return 3;
+    return 4;
+  }
+
+  function renderGrid() {
+    const now = core.nowMs();
+    const { bySlot } = core.computeStats();
+    const slots = core.slots;
+    const totalCards = slots.length + (slots.length < 12 ? 1 : 0);
+    const cols = computeGridColumns(totalCards);
+
+    if (layoutMode === 'asym' && window.innerWidth > 860) {
+      els.tileGrid.style.gridTemplateColumns = '1.32fr 1.32fr 1fr 1fr';
+      els.tileGrid.style.gridTemplateRows = '';
+      els.tileGrid.style.gridAutoRows = '1fr';
+    } else {
+      els.tileGrid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+      const rows = Math.ceil(totalCards / cols);
+      els.tileGrid.style.gridTemplateRows = rows <= 3 ? `repeat(${rows}, 1fr)` : 'auto';
+      els.tileGrid.style.gridAutoRows = '';
+    }
+
+    els.tileGrid.innerHTML = '';
+
+    slots.forEach((slot) => {
+      const isRunning = core.active && core.active.slotId === slot.id;
+      const stackIdx = core.findInStack(slot.id);
+      const isSuspended = stackIdx !== -1;
+
+      const list = core.activeItems(slot);
+      const safeIdx = Math.max(0, Math.min(slot.index, list.length - 1));
+      slot.index = safeIdx;
+      const currObj = list[safeIdx];
+      const prevObj = list.length > 1 ? list[(safeIdx - 1 + list.length) % list.length] : null;
+      const nextObj = list.length > 1 ? list[(safeIdx + 1) % list.length] : null;
+
+      // 是否正处于「运行中仅浏览其他候选子项（不误切）」
+      const isPreviewingOther = isRunning && currObj.text !== core.active.itemName;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'tile-wrap';
+      if (layoutMode === 'asym' && slot.isMajor && window.innerWidth > 860) {
+        wrap.classList.add('is-major');
+        wrap.style.gridRow = 'span 2';
+      }
+
+      const swipeBg = document.createElement('div');
+      swipeBg.className = 'swipe-bg';
+      wrap.appendChild(swipeBg);
+
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      tile.dataset.slotId = slot.id;
+      tile.style.setProperty('--accent', slot.accent);
+      tile.style.setProperty('--accent-bg', slot.accentBg);
+
+      if (isRunning) tile.classList.add('state-running');
+      if (isPreviewingOther) tile.classList.add('state-previewing');
+      else if (isSuspended) tile.classList.add('state-suspended');
+
+      let badgeHtml = `${safeIdx + 1}/${list.length}`;
+      if (isRunning) {
+        const sessionTotalMs = (core.active.accumulatedMs || 0) + (now - core.active.startMs);
+        badgeHtml = `<span class="run-dot"></span><span>${isPreviewingOther ? core.active.itemName + ' ' : ''}${fmtDurShort(sessionTotalMs)}</span>`;
+      } else if (isSuspended) {
+        badgeHtml = `⏸ 挂起 ${fmtDurShort(core.stack[stackIdx].accumulatedMs)}`;
+      }
+
+      let footLeft = '';
+      let footCustomHtml = null;
+      if (isPreviewingOther) {
+        const elapsed = now - core.active.startMs;
+        if (elapsed < 60 * 1000) {
+          footLeft = `▶ 点按改记为「${currObj.text}」`;
+        } else {
+          footCustomHtml = `
+            <button class="preview-act-btn" data-prev-act="interrupt" title="挂起当前项，此项结束后自动恢复">打断(挂起旧项)</button>
+            <button class="preview-act-btn sub" data-prev-act="switch" title="直接结束当前项，切到此项">切走(结束旧项)</button>
+          `;
+        }
+      } else if (isRunning && core.stack.length > 0) {
+        const prevTop = core.stack[core.stack.length - 1];
+        footLeft = `再按返回「${prevTop.itemName}」`;
+      } else if (isRunning && (core.active.accumulatedMs || 0) > 0) {
+        footLeft = `${fmtClock(core.active.startMs)} 弹栈续计`;
+      } else if (isRunning) {
+        footLeft = `${fmtClock(core.active.startMs)} 开始 · 右滑备注`;
+      } else if (isSuspended) {
+        footLeft = `点按恢复 · 长按出栈`;
+      } else {
+        footLeft = currObj.isTodo ? '左滑完成✓ · ↕ 切项' : (list.length > 1 ? '↕ 切项 · 右键管理' : '右键/左滑编辑');
+      }
+
+      const slotTotal = bySlot.get(slot.id) || 0;
+      const footRight = slotTotal > 0 ? fmtDur(slotTotal) : '';
+      const dotsHtml = list.map((_, i) => `<span class="wheel-dot ${i === safeIdx ? 'active' : ''}"></span>`).join('');
+
+      tile.innerHTML = `
+        <div class="tile-head">
+          <span class="tile-cat">${slot.name}</span>
+          <span class="tile-badge">${badgeHtml}</span>
+        </div>
+        <div class="wheel-viewport">
+          <div class="wheel-track">
+            <div class="wheel-slot-prev">${prevObj ? (prevObj.isTodo ? '○ ' : '') + prevObj.text : ''}</div>
+            <div class="wheel-slot-curr">${currObj.isTodo ? '<span class="todo-ring"></span>' : ''}<span>${currObj.text}</span></div>
+            <div class="wheel-slot-next">${nextObj ? (nextObj.isTodo ? '○ ' : '') + nextObj.text : ''}</div>
+          </div>
+          <div class="wheel-dots">${dotsHtml}</div>
+        </div>
+        <div class="tile-foot">
+          ${footCustomHtml || `<span class="tile-foot-left">${footLeft}</span><span class="tile-foot-right">${footRight}</span>`}
+        </div>
+        <div class="longpress-bar"></div>
+      `;
+
+      // 绑定预览态底栏「打断 / 切走」直选按钮（阻止冒泡避免触发卡片手势）
+      tile.querySelectorAll('[data-prev-act]').forEach(btn => {
+        btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleShortPress(slot.id, btn.dataset.prevAct);
+        });
+      });
+
+      bindTileGestures(tile, swipeBg, slot.id, currObj);
+      wrap.appendChild(tile);
+      els.tileGrid.appendChild(wrap);
+
+      if (pendingWheelAnim && pendingWheelAnim.slotId === slot.id) {
+        const track = tile.querySelector('.wheel-track');
+        const offset = pendingWheelAnim.dir > 0 ? 20 : -20;
+        track.style.transform = `translateY(${offset}px)`;
+        track.style.opacity = '0.55';
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            track.style.transition = 'transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1), opacity 150ms ease';
+            track.style.transform = 'translateY(0)';
+            track.style.opacity = '1';
+          });
+        });
+      }
+    });
+
+    // 末尾放一个轻量「+ 新增方块」卡片（最多 12 个）
+    if (slots.length < 12) {
+      const addCard = document.createElement('div');
+      addCard.className = 'tile-add';
+      addCard.innerHTML = `<span>＋</span><div>新增方块</div>`;
+      addCard.addEventListener('click', () => openSlotEditorModal(null));
+      els.tileGrid.appendChild(addCard);
+    }
+
+    pendingWheelAnim = null;
+  }
+
+  /* =========================================================================
+     9. 方块手势：上下滚轮浏览 + 左右滑快捷动作 + 短按 + 长按 + 鼠标右键
+     ========================================================================= */
+  function bindTileGestures(tile, swipeBg, slotId, currObj) {
+    const track = tile.querySelector('.wheel-track');
+    const lpBar = tile.querySelector('.longpress-bar');
+
+    let pointerId = null;
+    let startX = 0, startY = 0;
+    let lastDx = 0, lastDy = 0;
+    let dragAxis = null; // 'x' | 'y' | null
+    let longPressFired = false;
+    let lpStartTimer = null, lpFireTimer = null;
+    let wheelCooldown = 0;
+
+    const clearTimers = () => {
+      clearTimeout(lpStartTimer);
+      clearTimeout(lpFireTimer);
+      lpBar.style.transition = 'none';
+      lpBar.style.width = '0%';
+    };
+
+    const resetVisual = () => {
+      tile.classList.remove('pressing', 'dragging-x');
+      tile.style.transform = '';
+      swipeBg.className = 'swipe-bg';
+      swipeBg.innerHTML = '';
+      track.classList.add('snapping');
+      track.style.transform = 'translateY(0)';
+    };
+
+    tile.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      closeCtxMenu();
+      wakeFromDim();
+      pointerId = e.pointerId;
+      tile.setPointerCapture(pointerId);
+      startX = e.clientX;
+      startY = e.clientY;
+      lastDx = 0; lastDy = 0;
+      dragAxis = null;
+      longPressFired = false;
+      tile.classList.add('pressing');
+
+      lpStartTimer = setTimeout(() => {
+        if (dragAxis) return;
+        lpBar.style.transition = 'width 420ms linear';
+        lpBar.style.width = '100%';
+      }, 130);
+
+      lpFireTimer = setTimeout(() => {
+        if (dragAxis) return;
+        longPressFired = true;
+        tile.classList.remove('pressing');
+        clearTimers();
+        handleLongPress(slotId);
+      }, 550);
+    });
+
+    tile.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId || longPressFired) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      if (!dragAxis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+        dragAxis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+        tile.classList.remove('pressing');
+        clearTimers();
+        if (dragAxis === 'y') track.classList.remove('snapping');
+        if (dragAxis === 'x') tile.classList.add('dragging-x');
+      }
+
+      if (dragAxis === 'y') {
+        lastDy = dy;
+        const clamped = Math.max(-32, Math.min(32, dy * 0.65));
+        track.style.transform = `translateY(${clamped}px)`;
+      } else if (dragAxis === 'x') {
+        lastDx = dx;
+        const clamped = Math.max(-68, Math.min(68, dx * 0.6));
+        tile.style.transform = `translateX(${clamped}px)`;
+        if (dx > 14) {
+          swipeBg.className = 'swipe-bg show-right';
+          swipeBg.innerHTML = `<span>📝 备注 / 调时间</span><span></span>`;
+        } else if (dx < -14) {
+          const isTodo = currObj && currObj.isTodo;
+          swipeBg.className = isTodo ? 'swipe-bg show-left' : 'swipe-bg show-left-edit';
+          swipeBg.innerHTML = isTodo ? `<span></span><span>✓ 标记完成</span>` : `<span></span><span>✎ 编辑方块</span>`;
+        } else {
+          swipeBg.className = 'swipe-bg';
+        }
+      }
+    });
+
+    const finishPointer = (e) => {
+      if (e.pointerId !== pointerId) return;
+      pointerId = null;
+      clearTimers();
+      const axis = dragAxis;
+      const dx = lastDx, dy = lastDy;
+      resetVisual();
+
+      if (longPressFired) return;
+
+      if (axis === 'y') {
+        if (Math.abs(dy) >= 20) handleWheelBrowse(slotId, dy < 0 ? 1 : -1);
+        return;
+      }
+      if (axis === 'x') {
+        if (dx >= 42) {
+          handleSwipeRight(slotId);
+        } else if (dx <= -42) {
+          handleSwipeLeft(slotId, currObj);
+        }
+        return;
+      }
+
+      handleShortPress(slotId);
+    };
+
+    tile.addEventListener('pointerup', finishPointer);
+    tile.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== pointerId) return;
+      pointerId = null;
+      clearTimers();
+      resetVisual();
+    });
+
+    // 桌面鼠标滚轮：仅浏览切子项，运行中不误切
+    tile.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      wakeFromDim();
+      const now = performance.now();
+      if (now - wheelCooldown < 110) return;
+      wheelCooldown = now;
+      handleWheelBrowse(slotId, e.deltaY > 0 ? 1 : -1);
+    }, { passive: false });
+
+    // 桌面鼠标右键菜单
+    tile.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const slot = core.getSlot(slotId);
+      if (!slot) return;
+      const isRunning = core.active && core.active.slotId === slotId;
+      const sIdx = core.findInStack(slotId);
+      const curr = core.currentItemObj(slot);
+      const lastSlotRec = [...core.records].reverse().find(r => r.slotId === slotId);
+
+      const items = [];
+      if (isRunning) {
+        items.push({ label: `⏹ 停止「${core.active.itemName}」`, fn: () => handleShortPress(slotId) });
+        items.push({ label: `⏪ 调整开始时间（早开始了…）`, fn: () => openStartBackfillPill(false) });
+        items.push({ label: `📝 给当前计时补备注…`, fn: () => openNoteModal('ACTIVE') });
+        items.push({ label: `⏹ 收工并清空挂起栈`, fn: () => handleLongPress(slotId) });
+        items.push({ label: `🗑 丢弃本次误触记录`, danger: true, fn: () => {
+          const n = core.discardActive();
+          if (n) { SoundFX.stop(); showToast(`已丢弃「${n}」`); renderAll(); }
+        }});
+      } else {
+        items.push({ label: `▶ 开始「${curr.text}」`, fn: () => handleShortPress(slotId) });
+        items.push({ label: `⏪ 开始并提前补记时间…`, fn: () => {
+          handleShortPress(slotId);
+          openStartBackfillPill(false);
+          setTimeout(() => { els.spinVal.focus(); els.spinVal.select(); }, 40);
+        }});
+        if (sIdx !== -1) {
+          items.push({ label: `× 从挂起栈移出`, fn: () => handleLongPress(slotId) });
+        }
+        if (lastSlotRec) {
+          items.push({ label: `📝 给最近一段补备注…`, fn: () => openNoteModal(lastSlotRec.id) });
+        }
+      }
+
+      items.push({ sep: true });
+      items.push({
+        label: curr.isTodo ? `✓ 标记待办「${curr.text}」完成` : `✓ 归档/隐藏子项「${curr.text}」`,
+        fn: () => {
+          const done = core.markCurrentItemDone(slotId);
+          if (done) { SoundFX.done(); showToast(`已完成 ✓「${done.text}」`); renderAll(); }
+          else showToast('方块至少需保留 1 个常驻项');
+        }
+      });
+      items.push({
+        label: `➕ 快速新增一条子项…`,
+        fn: () => {
+          openCustomModal({
+            title: `给「${slot.name}」新增子项`,
+            saveText: '添加',
+            bodyHtml: `
+              <input class="modal-input" id="mQuickItem" type="text" placeholder="输入具体任务名…" />
+              <label class="corr-checkbox" style="margin-top:4px;">
+                <input type="checkbox" id="mQuickTodo" checked />
+                <span>作为今日一次性待办（带 ○，做完可左滑打钩）</span>
+              </label>
+            `,
+            onMount: () => {
+              const inp = document.getElementById('mQuickItem');
+              setTimeout(() => inp.focus(), 30);
+              inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') els.modalSave.click(); });
+            },
+            onSave: () => {
+              const txt = document.getElementById('mQuickItem').value.trim();
+              if (!txt) return false;
+              const isTodo = document.getElementById('mQuickTodo').checked;
+              core.addItemToSlot(slotId, txt, isTodo, isTodo);
+              SoundFX.done();
+              showToast(`已添加到「${slot.name}」`);
+              renderAll();
+            }
+          });
+        }
+      });
+      items.push({ label: `✎ 编辑方块（改名 / 配色 / 子项）`, fn: () => openSlotEditorModal(slotId) });
+      items.push({ sep: true });
+      items.push({
+        label: `🗑 删除方块「${slot.name}」`,
+        danger: true,
+        fn: () => {
+          const res = core.deleteSlot(slotId);
+          if (res.err) showToast(res.err);
+          else { SoundFX.stop(); showToast(`已删除「${res.removed.name}」`); renderAll(); }
+        }
+      });
+
+      openCtxMenu(e.clientX, e.clientY, `${slot.name} · ${curr.text}`, items);
+    });
+  }
+
+  // 右键网格空白处
+  els.tileGrid.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.tile')) return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, '面板快捷菜单', [
+      { label: '＋ 新增一个方块', fn: () => openSlotEditorModal(null) },
+      { label: '📥 导入今日任务（表格 / CSV / MD）', fn: () => openImportModal('') },
+      { sep: true },
+      { label: '🔄 恢复默认示例数据', fn: () => { core.seedDemo(); showToast('已恢复示例数据'); renderAll(); } }
+    ]);
+  });
+
+  /* =========================================================================
+     10. 动作处理（含「浏览不误切」回弹机制）
+     ========================================================================= */
+  function handleWheelBrowse(slotId, delta) {
+    const isRunning = core.active && core.active.slotId === slotId;
+    const slot = core.getSlot(slotId);
+    if (!slot) return;
+
+    if (isRunning && (!previewState || previewState.slotId !== slotId)) {
+      previewState = { slotId, origIndex: slot.index, timer: null };
+    }
+
+    const item = core.scrollSlotIndex(slotId, delta);
+    if (!item) return;
+    SoundFX.wheel();
+    pendingWheelAnim = { slotId, dir: delta };
+
+    if (isRunning && previewState && previewState.slotId === slotId) {
+      clearTimeout(previewState.timer);
+      if (item.text === core.active.itemName) {
+        previewState = null; // 滑回正在运行的原项了
+      } else {
+        // 4.5 秒未点按确认，自动柔和弹回正在运行的原项
+        previewState.timer = setTimeout(() => {
+          clearPreview(true);
+          renderAll();
+        }, 4500);
+      }
+    }
+    renderAll();
+  }
+
+  function handleSwipeRight(slotId) {
+    SoundFX.tick(720, 0.02, 0.03);
+    if (core.active && core.active.slotId === slotId) {
+      openStartBackfillPill(false);
+      showToast('可调整开始时间，或点右侧「补备注」');
+    } else {
+      const last = [...core.records].reverse().find(r => r.slotId === slotId);
+      if (last) openNoteModal(last.id);
+      else {
+        handleShortPress(slotId);
+        openStartBackfillPill(false);
+      }
+    }
+  }
+
+  function handleSwipeLeft(slotId, currObj) {
+    if (currObj && currObj.isTodo) {
+      const done = core.markCurrentItemDone(slotId);
+      if (done) {
+        SoundFX.done();
+        showToast(`已完成待办 ✓「${done.text}」`);
+        renderAll();
+        return;
+      }
+    }
+    SoundFX.tick(640, 0.02, 0.03);
+    openSlotEditorModal(slotId);
+  }
+
+  function handleShortPress(slotId, switchMode = 'interrupt') {
+    hideCorrectionPill();
+    const slot = core.getSlot(slotId);
+    const isRunning = core.active && core.active.slotId === slotId;
+
+    // 若运行格正处于预览另一个候选子项状态，本次点击视为「确认打断/切换」
+    let confirmSwitch = null;
+    if (isRunning && slot) {
+      const currName = core.currentItem(slot);
+      if (currName !== core.active.itemName) {
+        confirmSwitch = currName;
+      }
+    }
+    clearPreview(false);
+
+    const res = core.shortPress(slotId, confirmSwitch, switchMode);
+    if (res.type === 'amend') {
+      SoundFX.wheel();
+      showToast(`不足 1 分钟，已原地改记为「${res.newName}」`);
+    } else if (res.type === 'split') {
+      SoundFX.start();
+      showToast(`已切片保存「${res.oldName}」→ 开始「${res.newName}」`);
+      openStartBackfillPill(true);
+    } else if (res.type === 'start') {
+      SoundFX.start();
+      showToast(`开始计时：${res.active.itemName}`);
+      openStartBackfillPill(true);
+    } else if (res.type === 'interrupt') {
+      SoundFX.interrupt();
+      showToast(`已挂起「${res.interrupted.itemName}」→ 切入「${res.active.itemName}」`);
+      openStartBackfillPill(true);
+    } else if (res.type === 'stop_and_resume') {
+      SoundFX.resume();
+      showToast(`已返回「${res.resumed.itemName}」继续计时`);
+      openEndRollbackPill(res.finished);
+    } else if (res.type === 'stop') {
+      SoundFX.stop();
+      if (res.finished && res.finished.dropped) showToast('不足 5 秒，已作为误触忽略');
+      else openEndRollbackPill(res.finished);
+    } else if (res.type === 'resume') {
+      SoundFX.resume();
+      showToast(`恢复挂起项「${res.active.itemName}」`);
+    }
+    renderAll();
+  }
+
+  function handleLongPress(slotId) {
+    hideCorrectionPill();
+    clearPreview(true);
+    const res = core.longPress(slotId);
+    if (res.type === 'finish_all') {
+      SoundFX.stop();
+      showToast(res.cleared > 0 ? `已收工并清空 ${res.cleared} 项挂起` : '已停止计时');
+      openEndRollbackPill(res.finished);
+      renderAll();
+    } else if (res.type === 'drop_stack') {
+      SoundFX.stop();
+      showToast(`已将「${res.removed.itemName}」移出挂起栈`);
+      renderAll();
+    } else if (res.type === 'edit_slot') {
+      SoundFX.tick(600, 0.025, 0.03);
+      openSlotEditorModal(slotId);
+    }
+  }
+
+  /* =========================================================================
+     11. 顶栏 / 今天做了什么 / 洞察渲染
+     ========================================================================= */
+  function renderTopBar() {
+    const now = core.nowMs();
+    const { totalMs } = core.computeStats();
+    els.clock.textContent = fmtClock(now);
+    els.todayTotal.textContent = `今日 ${fmtDur(totalMs)}`;
+
+    els.hwLed.classList.remove('running', 'interrupted');
+    if (core.active && core.stack.length > 0) {
+      els.hwLed.classList.add('interrupted');
+      els.ledLabel.textContent = `INT STACK ×${core.stack.length}`;
+    } else if (core.active) {
+      els.hwLed.classList.add('running');
+      els.ledLabel.textContent = 'FOCUS';
+    } else {
+      els.ledLabel.textContent = 'IDLE';
+    }
+
+    if (!core.active && core.stack.length === 0) {
+      els.stackTrail.innerHTML = `<div class="trail-idle"><span class="trail-dot"></span><span>点击方块开始 · 滚轮/上下滑浏览 · 右键编辑</span></div>`;
+      return;
+    }
+
+    const parts = [];
+    core.stack.forEach((entry, idx) => {
+      parts.push(`
+        <span class="trail-chip suspended" data-stack-idx="${idx}" title="点击恢复，点 × 移出栈">
+          ⏸ ${entry.itemName} ${fmtDurShort(entry.accumulatedMs)}
+          <span class="chip-x" data-clear-idx="${idx}">×</span>
+        </span>
+      `);
+      parts.push(`<span class="trail-sep">›</span>`);
+    });
+
+    if (core.active) {
+      const slot = core.getSlot(core.active.slotId);
+      const sessionTotalMs = (core.active.accumulatedMs || 0) + (now - core.active.startMs);
+      parts.push(`
+        <span class="trail-chip active" id="activeTrailChip" title="点击可随时调整开始时间或补备注" style="background:${slot ? slot.accentBg : '#263445'}; border-color:${slot ? slot.accent : '#4a6b8a'};">
+          ● ${core.active.itemName} ${fmtDurShort(sessionTotalMs)}
+        </span>
+      `);
+    }
+
+    els.stackTrail.innerHTML = parts.join('');
+  }
+
+  function renderTimeline() {
+    const now = core.nowMs();
+    const { sessionCounts, all } = core.computeStats();
+    const sortedAsc = [...all].sort((a, b) => a.startMs - b.startMs);
+
+    els.detailBlock.classList.toggle('open', detailOpen);
+    els.btnToggleDetail.textContent = detailOpen ? '收起明细 ▴' : '逐段明细 ▾';
+
+    if (sortedAsc.length === 0) {
+      els.dayRangeLabel.textContent = '';
+      els.dayBar.innerHTML = `<div style="height:100%;display:flex;align-items:center;justify-content:center;color:#4f5765;font-size:11.5px;">尚无今日时间色带</div>`;
+      els.dayTicks.innerHTML = '';
+      els.daySummary.innerHTML = `<div style="padding:36px 0;text-align:center;color:#586170;font-size:13px;">今天还没有记录，回到「方块面板」点一个方块开始吧。</div>`;
+      els.timelineList.innerHTML = '';
+      return;
+    }
+
+    const spanStart = sortedAsc[0].startMs;
+    const lastEnd = sortedAsc.reduce((m, r) => Math.max(m, r.endMs), spanStart + 60000);
+    const spanEnd = Math.max(now, lastEnd);
+    const totalSpan = Math.max(60000, spanEnd - spanStart);
+
+    const gaps = [];
+    let gapTotalMs = 0;
+    let cursor = spanStart;
+    for (const r of sortedAsc) {
+      if (r.startMs - cursor >= 2 * 60000) {
+        gaps.push({ startMs: cursor, endMs: r.startMs });
+        gapTotalMs += (r.startMs - cursor);
+      }
+      if (r.endMs > cursor) cursor = r.endMs;
+    }
+    if (spanEnd - cursor >= 2 * 60000) {
+      gaps.push({ startMs: cursor, endMs: spanEnd });
+      gapTotalMs += (spanEnd - cursor);
+    }
+
+    const recordedMs = sortedAsc.reduce((s, r) => s + Math.max(0, r.endMs - r.startMs), 0);
+    els.dayRangeLabel.textContent =
+      `${fmtClock(spanStart)}–${fmtClock(spanEnd)} · 已记 ${fmtDur(recordedMs)}` +
+      (gapTotalMs >= 2 * 60000 ? ` · 空白 ${fmtDur(gapTotalMs)}` : '');
+
+    const barParts = [];
+    gaps.forEach((g, idx) => {
+      const leftPct = ((g.startMs - spanStart) / totalSpan) * 100;
+      const widthPct = ((g.endMs - g.startMs) / totalSpan) * 100;
+      barParts.push(
+        `<div class="day-blk gap" data-gap-start="${g.startMs}" data-gap-end="${g.endMs}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%" title="未记录空白 ${fmtClock(g.startMs)}–${fmtClock(g.endMs)} (${fmtDur(g.endMs - g.startMs)}) · 点击可补录"></div>`
+      );
+    });
+    for (const r of sortedAsc) {
+      const slot = core.getSlot(r.slotId);
+      const leftPct = ((r.startMs - spanStart) / totalSpan) * 100;
+      const widthPct = Math.max(0.5, ((r.endMs - r.startMs) / totalSpan) * 100);
+      const isLive = r.id === 'ACTIVE';
+      barParts.push(
+        `<div class="day-blk ${isLive ? 'running' : ''}" data-jump-rec="${r.id}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;background:${slot ? slot.accent : '#666'}" title="${r.itemName} · ${fmtClock(r.startMs)}–${isLive ? '进行中' : fmtClock(r.endMs)} (${fmtDur(r.endMs - r.startMs)})"></div>`
+      );
+    }
+    els.dayBar.innerHTML = barParts.join('');
+
+    const tickParts = [];
+    for (let i = 0; i < 5; i++) {
+      const frac = i / 4;
+      const ts = spanStart + totalSpan * frac;
+      const cls = i === 0 ? 'first' : (i === 4 ? 'last' : '');
+      tickParts.push(`<span class="day-tick ${cls}" style="left:${(frac * 100).toFixed(1)}%">${i === 4 && spanEnd === now ? '现在 ' + fmtClock(ts) : fmtClock(ts)}</span>`);
+    }
+    els.dayTicks.innerHTML = tickParts.join('');
+
+    // 按大类 -> 具体事项汇总
+    const slotMap = new Map();
+    for (const r of sortedAsc) {
+      let sGroup = slotMap.get(r.slotId);
+      if (!sGroup) { sGroup = { slotId: r.slotId, totalMs: 0, items: new Map() }; slotMap.set(r.slotId, sGroup); }
+      const d = Math.max(0, r.endMs - r.startMs);
+      sGroup.totalMs += d;
+      let iGroup = sGroup.items.get(r.itemName);
+      if (!iGroup) {
+        iGroup = { itemName: r.itemName, totalMs: 0, segments: 0, seenSessions: new Map(), notes: [], isLive: false, firstStart: r.startMs, lastEnd: r.endMs };
+        sGroup.items.set(r.itemName, iGroup);
+      }
+      iGroup.totalMs += d;
+      iGroup.segments += 1;
+      iGroup.seenSessions.set(r.sessionId, (iGroup.seenSessions.get(r.sessionId) || 0) + 1);
+      if (r.note) iGroup.notes.push(r.note);
+      if (r.id === 'ACTIVE') iGroup.isLive = true;
+      if (r.endMs > iGroup.lastEnd) iGroup.lastEnd = r.endMs;
+    }
+
+    const summaryParts = [];
+    if (gapTotalMs >= 5 * 60000 && gaps.length) {
+      const lastGap = gaps[gaps.length - 1];
+      summaryParts.push(`
+        <div class="sum-gap">
+          <span>斜纹处共有 <b>${fmtDur(gapTotalMs)}</b> 未记录空白（可点击色带斜纹补录）</span>
+          <button class="mini-btn accent" data-gap-start="${lastGap.startMs}" data-gap-end="${lastGap.endMs}">补录最近空白</button>
+        </div>
+      `);
+    }
+
+    const sortedSlots = [...slotMap.values()].sort((a, b) => b.totalMs - a.totalMs);
+    for (const sg of sortedSlots) {
+      const slot = core.getSlot(sg.slotId);
+      const color = slot ? slot.accent : '#7a8494';
+      const itemsSorted = [...sg.items.values()].sort((a, b) => b.totalMs - a.totalMs);
+      const rowsHtml = itemsSorted.map(ig => {
+        let splitInterrupts = 0;
+        for (const cnt of ig.seenSessions.values()) if (cnt > 1) splitInterrupts += (cnt - 1);
+        const metaTags = [];
+        if (ig.isLive) metaTags.push(`<span style="color:#78d6a3;">● 进行中</span>`);
+        metaTags.push(`${fmtClock(ig.firstStart)}–${ig.isLive ? '现在' : fmtClock(ig.lastEnd)}`);
+        if (ig.segments > 1) metaTags.push(`共 ${ig.segments} 段`);
+        if (splitInterrupts > 0) metaTags.push(`<span class="tl-session-tag">被打断 ${splitInterrupts} 次</span>`);
+        return `
+          <div class="sum-row ${ig.isLive ? 'live' : ''}">
+            <span class="sum-dot" style="background:${color}"></span>
+            <div class="sum-body">
+              <div class="sum-name">${ig.itemName}</div>
+              <div class="sum-meta">${metaTags.join(' · ')}</div>
+              ${ig.notes.length ? `<div class="sum-note">${ig.notes.join('；')}</div>` : ''}
+            </div>
+            <span class="sum-dur">${fmtDur(ig.totalMs)}</span>
+          </div>
+        `;
+      }).join('');
+
+      summaryParts.push(`
+        <div class="sum-slot">
+          <div class="sum-slot-head"><span>${slot ? slot.name : sg.slotId}</span><b>${fmtDur(sg.totalMs)}</b></div>
+          ${rowsHtml}
+        </div>
+      `);
+    }
+    els.daySummary.innerHTML = summaryParts.join('');
+
+    // 逐段明细
+    const list = [...core.records].reverse();
+    els.timelineList.innerHTML = '';
+
+    if (core.active) {
+      const slot = core.getSlot(core.active.slotId);
+      const activeEl = document.createElement('div');
+      activeEl.className = 'tl-item';
+      activeEl.dataset.recRow = 'ACTIVE';
+      activeEl.style.borderColor = slot ? slot.accent : '#4a7a99';
+      activeEl.innerHTML = `
+        <div class="tl-color" style="background:${slot ? slot.accent : '#666'}"></div>
+        <div class="tl-time-col">
+          <span>${fmtClock(core.active.startMs)}–进行中</span>
+          <span class="tl-dur">${fmtDurShort(now - core.active.startMs)}</span>
+        </div>
+        <div class="tl-main">
+          <div class="tl-row"><span class="tl-name">● ${core.active.itemName}</span><span class="tl-cat">${slot ? slot.name : ''}</span></div>
+          <div class="tl-note ${core.active.note ? '' : 'empty'}">${core.active.note || '实时计时中…'}</div>
+        </div>
+        <div class="tl-actions"><button class="mini-btn" data-note-id="ACTIVE">备注</button></div>
+      `;
+      els.timelineList.appendChild(activeEl);
+    }
+
+    for (const rec of list) {
+      const slot = core.getSlot(rec.slotId);
+      const durMs = rec.endMs - rec.startMs;
+      const isSplitSession = (sessionCounts.get(rec.sessionId) || 0) > 1;
+      const el = document.createElement('div');
+      el.className = 'tl-item';
+      el.dataset.recRow = rec.id;
+      el.innerHTML = `
+        <div class="tl-color" style="background:${slot ? slot.accent : '#666'}"></div>
+        <div class="tl-time-col">
+          <span class="tl-range">${fmtClock(rec.startMs)}–${fmtClock(rec.endMs)}</span>
+          <span class="tl-dur">${fmtDur(durMs)}</span>
+        </div>
+        <div class="tl-main">
+          <div class="tl-row">
+            <span class="tl-name">${rec.itemName}</span>
+            <span class="tl-cat">${slot ? slot.name : ''}</span>
+            ${isSplitSession ? `<span class="tl-session-tag">同流 ${rec.sessionId}</span>` : ''}
+          </div>
+          <div class="tl-note ${rec.note ? '' : 'empty'}">${rec.note || '点右侧可补一句备注…'}</div>
+        </div>
+        <div class="tl-actions">
+          <button class="mini-btn" data-note-id="${rec.id}">备注</button>
+          <button class="mini-btn danger" data-del-id="${rec.id}">删</button>
+        </div>
+        <div class="tl-drag-handle" title="上下拖动微调结束时间"></div>
+      `;
+
+      const handle = el.querySelector('.tl-drag-handle');
+      const durLabel = el.querySelector('.tl-dur');
+      const rangeLabel = el.querySelector('.tl-range');
+      handle.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        handle.setPointerCapture(e.pointerId);
+        const startY = e.clientY;
+        const origDur = rec.endMs - rec.startMs;
+        el.classList.add('dragging-edge');
+        const onMove = (ev) => {
+          const deltaMin = Math.round((ev.clientY - startY) / 8);
+          const nextDur = Math.max(60000, origDur + deltaMin * 60000);
+          core.adjustRecordDuration(rec.id, nextDur);
+          durLabel.textContent = fmtDur(nextDur);
+          rangeLabel.textContent = `${fmtClock(rec.startMs)}–${fmtClock(rec.endMs)}`;
+        };
+        const onUp = () => {
+          el.classList.remove('dragging-edge');
+          handle.removeEventListener('pointermove', onMove);
+          handle.removeEventListener('pointerup', onUp);
+          core.log('EDGE_DRAG', `拖拽修正「${rec.itemName}」为 ${fmtDur(rec.endMs - rec.startMs)}`);
+          SoundFX.tick(720, 0.02, 0.03);
+          renderAll();
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+      });
+
+      els.timelineList.appendChild(el);
+    }
+  }
+
+  function renderStats() {
+    const { totalMs, maxFocusMs, interruptCount, bySlot, all } = core.computeStats();
+    els.kpiRow.innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">今日总记录</div><div class="kpi-val">${fmtDur(totalMs)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">最长连续专注</div><div class="kpi-val">${fmtDur(maxFocusMs)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">被打断次数</div><div class="kpi-val ${interruptCount >= 3 ? 'warn' : ''}">${interruptCount} 次</div></div>
+    `;
+    els.statsSegCount.textContent = `共 ${all.length} 段`;
+    const sorted = [...bySlot.entries()].sort((a, b) => b[1] - a[1]);
+    if (!sorted.length) {
+      els.catBars.innerHTML = `<div style="color:#586170;font-size:12px;">暂无分布数据</div>`;
+    } else {
+      const maxSlotMs = sorted[0][1] || 1;
+      els.catBars.innerHTML = sorted.map(([slotId, ms]) => {
+        const slot = core.getSlot(slotId);
+        const pct = Math.max(4, Math.round((ms / maxSlotMs) * 100));
+        return `
+          <div class="bar-row">
+            <div class="bar-meta"><span>${slot ? slot.name : slotId}</span><span style="font-family:var(--font-mono);color:#9ba6b6;">${fmtDur(ms)}</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${slot ? slot.accent : '#666'}"></div></div>
+          </div>
+        `;
+      }).join('');
+    }
+    els.reportPre.textContent = core.buildMarkdownReport();
+  }
+
+  function renderDebugLogs() {
+    els.debugLog.innerHTML = core.logs.map(l =>
+      `<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-op">${l.op}</span><span>${l.detail}</span></div>`
+    ).join('');
+  }
+
+  function renderAll() {
+    renderTopBar();
+    if (activeView === 'grid') renderGrid();
+    else if (activeView === 'timeline') renderTimeline();
+    else if (activeView === 'stats') renderStats();
+    renderDebugLogs();
+  }
+
+  /* =========================================================================
+     12. 事件绑定与定时刷新
+     ========================================================================= */
+  els.stackTrail.addEventListener('click', (e) => {
+    const clearBtn = e.target.closest('[data-clear-idx]');
+    if (clearBtn) {
+      const removed = core.removeStackAt(Number(clearBtn.dataset.clearIdx));
+      if (removed) { SoundFX.stop(); showToast(`已移出挂起项「${removed.itemName}」`); renderAll(); }
+      return;
+    }
+    const chip = e.target.closest('[data-stack-idx]');
+    if (chip) {
+      const idx = Number(chip.dataset.stackIdx);
+      clearPreview(false);
+      hideCorrectionPill();
+      const res = core.resumeStackAt(idx);
+      if (res.type === 'resume') {
+        SoundFX.resume();
+        showToast(`恢复挂起项「${res.active.itemName}」`);
+        renderAll();
+      }
+      return;
+    }
+    if (e.target.closest('#activeTrailChip')) {
+      openStartBackfillPill(false);
+    }
+  });
+
+  els.btnToggleDetail.addEventListener('click', () => {
+    detailOpen = !detailOpen;
+    SoundFX.tick(700, 0.015, 0.02);
+    renderTimeline();
+  });
+
+  // 全天色带点击（色块跳明细，斜纹空白弹补录！）
+  els.dayBar.addEventListener('click', (e) => {
+    const gapEl = e.target.closest('[data-gap-start]');
+    if (gapEl) {
+      openFillGapModal(Number(gapEl.dataset.gapStart), Number(gapEl.dataset.gapEnd));
+      return;
+    }
+    const blk = e.target.closest('[data-jump-rec]');
+    if (!blk) return;
+    const recId = blk.dataset.jumpRec;
+    if (!detailOpen) { detailOpen = true; renderTimeline(); }
+    const row = els.timelineList.querySelector(`[data-rec-row="${recId}"]`);
+    if (row) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.style.borderColor = '#8cc2ec';
+      setTimeout(() => { row.style.borderColor = ''; }, 1400);
+    }
+  });
+
+  els.daySummary.addEventListener('click', (e) => {
+    const gapBtn = e.target.closest('[data-gap-start]');
+    if (gapBtn) openFillGapModal(Number(gapBtn.dataset.gapStart), Number(gapBtn.dataset.gapEnd));
+  });
+
+  els.timelineList.addEventListener('click', (e) => {
+    const noteBtn = e.target.closest('[data-note-id]');
+    if (noteBtn) { openNoteModal(noteBtn.dataset.noteId); return; }
+    const delBtn = e.target.closest('[data-del-id]');
+    if (delBtn) { core.deleteRecord(delBtn.dataset.delId); SoundFX.stop(); renderAll(); }
+  });
+
+  document.querySelectorAll('.nav-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      wakeFromDim();
+      activeView = btn.dataset.view;
+      document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.view-pane').forEach(p => p.classList.remove('active'));
+      document.getElementById({ grid: 'viewGrid', timeline: 'viewTimeline', stats: 'viewStats' }[activeView]).classList.add('active');
+      SoundFX.tick(720, 0.015, 0.02);
+      renderAll();
+    });
+  });
+
+  document.getElementById('layoutSwitch').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    layoutMode = btn.dataset.mode;
+    document.querySelectorAll('#layoutSwitch .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+    els.screen.classList.remove('mode-wide', 'mode-square', 'mode-asym');
+    els.screen.classList.add(`mode-${layoutMode}`);
+    SoundFX.tick(640, 0.018, 0.025);
+    renderAll();
+  });
+
+  document.getElementById('btnImport').addEventListener('click', () => openImportModal(''));
+  document.getElementById('btnAddSlot').addEventListener('click', () => openSlotEditorModal(null));
+
+  const btnSpeed = document.getElementById('btnSpeed');
+  btnSpeed.addEventListener('click', () => {
+    const next = core.speedFactor === 1 ? 60 : 1;
+    core.setSpeed(next);
+    btnSpeed.textContent = next === 60 ? '⚡ 60× 演示中' : '⏱ 1× 实时';
+    btnSpeed.classList.toggle('speed-on', next === 60);
+    showToast(next === 60 ? '60× 加速：现实 1 秒 = 1 分钟' : '已恢复 1× 真实时间');
+    renderDebugLogs();
+  });
+
+  const btnMatte = document.getElementById('btnMatte');
+  btnMatte.addEventListener('click', () => {
+    const on = els.screen.classList.toggle('matte-on');
+    btnMatte.classList.toggle('on', on);
+  });
+
+  const btnSound = document.getElementById('btnSound');
+  btnSound.addEventListener('click', () => {
+    SoundFX.enabled = !SoundFX.enabled;
+    btnSound.classList.toggle('on', SoundFX.enabled);
+    if (SoundFX.enabled) SoundFX.wheel();
+  });
+
+  const btnDim = document.getElementById('btnDim');
+  function wakeFromDim() {
+    if (manualDim) {
+      manualDim = false;
+      els.screen.classList.remove('dimmed');
+      btnDim.classList.remove('on');
+    }
+  }
+  btnDim.addEventListener('click', () => {
+    manualDim = !manualDim;
+    els.screen.classList.toggle('dimmed', manualDim);
+    btnDim.classList.toggle('on', manualDim);
+  });
+
+  const btnDebug = document.getElementById('btnDebug');
+  btnDebug.addEventListener('click', () => {
+    const open = els.debugDrawer.classList.toggle('open');
+    btnDebug.classList.toggle('on', open);
+    if (open) renderDebugLogs();
+  });
+
+  document.getElementById('btnResetDemo').addEventListener('click', () => {
+    core.seedDemo();
+    showToast('已恢复示例数据');
+    renderAll();
+  });
+
+  document.getElementById('btnClearToday').addEventListener('click', () => {
+    core.clearToday();
+    showToast('已清空今日记录');
+    renderAll();
+  });
+
+  document.getElementById('btnCopyReport').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(core.buildMarkdownReport());
+      showToast('已复制 Markdown 日报草稿');
+    } catch (_) {
+      showToast('已生成，可直接选中文本框复制');
+    }
+  });
+
+  function tickDisplay() {
+    renderTopBar();
+    if (activeView === 'grid' && core.active) {
+      const now = core.nowMs();
+      const { bySlot } = core.computeStats();
+      const activeTile = els.tileGrid.querySelector(`.tile[data-slot-id="${core.active.slotId}"]`);
+      if (activeTile) {
+        const badgeSpan = activeTile.querySelector('.tile-badge span:last-child');
+        const slot = core.getSlot(core.active.slotId);
+        const isPrev = slot && core.currentItem(slot) !== core.active.itemName;
+        const sessionTotalMs = (core.active.accumulatedMs || 0) + (now - core.active.startMs);
+        if (badgeSpan) badgeSpan.textContent = `${isPrev ? core.active.itemName + ' ' : ''}${fmtDurShort(sessionTotalMs)}`;
+        const footRight = activeTile.querySelector('.tile-foot-right');
+        const slotTotal = bySlot.get(core.active.slotId) || 0;
+        if (footRight && slotTotal > 0) footRight.textContent = fmtDur(slotTotal);
+      }
+    } else if (activeView === 'timeline' && core.active) {
+      if (!els.timelineList.querySelector('.dragging-edge')) renderTimeline();
+    } else if (activeView === 'stats' && core.active) {
+      renderStats();
+    }
+  }
+
+  window.addEventListener('resize', () => { if (activeView === 'grid') renderGrid(); });
+
+  renderAll();
+  setInterval(tickDisplay, 1000);
+})();
+</script>
+</body>
+</html>
