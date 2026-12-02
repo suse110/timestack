@@ -418,6 +418,39 @@ export class TimeStackCore {
     return { type: "start", active: this.active };
   }
 
+  /**
+   * 把正在计时的任务在 atMs 处断开：[startMs, atMs] 落盘，计时从 resumeAtMs 继续（同 session）。
+   * 用于「离座归来丢弃离开时间」：atMs = 离座时刻，resumeAtMs = 归来时刻。
+   * 断开后同一 session 分成两段 → 打断统计自动 +1。
+   * startMs 到 atMs 不足 1 分钟时不落盘，只把开始时间移到 resumeAtMs（误触保护）。
+   */
+  splitActiveAt(atMs: number, resumeAtMs: number = this.now()): { finished: Segment | null; resumed: ActiveTask } | null {
+    if (!this.active) return null;
+    const now = this.now();
+    const startMs = this.active.startMs;
+    const at = Math.max(startMs, Math.min(atMs, now));
+    const resume = Math.max(at, Math.min(resumeAtMs, now));
+    this.snapshotUndoable("归档离开时间");
+    let finished: Segment | null = null;
+    if (at - startMs >= MIN) {
+      finished = {
+        id: uid("R"),
+        startMs,
+        endMs: at,
+        slotId: this.active.slotId,
+        slotName: this.active.slotName,
+        itemName: this.active.itemName,
+        sessionId: this.active.sessionId,
+        note: this.active.note,
+      };
+      this.segments.push(finished);
+      this.active.accumulatedMs += at - startMs;
+    }
+    this.active.startMs = resume;
+    this.emit();
+    return { finished, resumed: this.active };
+  }
+
   /** 恢复挂起栈中指定的一项（顶栏面包屑点击，支持同方块多个挂起项） */
   resumeStackAt(idx: number): ActiveTask | null {
     const entry = this.stack[idx];

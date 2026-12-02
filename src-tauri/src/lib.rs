@@ -204,6 +204,35 @@ fn db_path(app: tauri::AppHandle) -> Result<String, String> {
     Ok(dir.join("time-stack.db").to_string_lossy().to_string())
 }
 
+/// 自上次键鼠输入以来的毫秒数；非 Windows 返回 None，前端自动禁用离座检测。
+/// 睡眠/锁屏时间也计入——回来后照样会问，符合「离开」的直觉。
+#[cfg(windows)]
+fn get_idle_ms() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut info) != 0 {
+            Some(GetTickCount().wrapping_sub(info.dwTime) as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn get_idle_ms() -> Option<u64> {
+    None
+}
+
+#[tauri::command]
+fn idle_ms() -> Option<u64> {
+    get_idle_ms()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -215,7 +244,7 @@ pub fn run() {
             app.manage(Db(Mutex::new(conn)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![db_load, db_save, db_path])
+        .invoke_handler(tauri::generate_handler![db_load, db_save, db_path, idle_ms])
         .run(tauri::generate_context!())
         .expect("error while running TimeStack");
 }

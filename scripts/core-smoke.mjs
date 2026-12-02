@@ -253,5 +253,22 @@ check("自动恢复 → 回归耗时 0", ins8.events[0].returnMs === 0);
 check("与 countInterrupts 口径一致", ins8.count === m.countInterrupts(list8, 0) && ins8.count === 1);
 check("与报表口径一致", m.buildRangeReport(list8, c8.slots, range8.startMs, range8.endMs, 0).interruptCount === ins8.count);
 
+// 21. 离座归档：splitActiveAt 在指定时刻断开计时，离开时间不计入任务
+const c9 = new m.TimeStackCore(() => clock);
+c9.load(m.emptySnapshot());
+c9.tap("dev"); adv(30); // T0 起计时，现在 T0+30m
+const awayBegan9 = clock - 15 * MIN; // 用户 15 分钟前离座（最后一次键鼠输入）
+clock += 2 * MIN; // 归来时刻（检测有轮询延迟）
+const return9 = clock;
+const sp9 = c9.splitActiveAt(awayBegan9, return9);
+check("splitActiveAt 断开计时", sp9 !== null && sp9.finished !== null && sp9.finished.endMs === awayBegan9 && c9.active.startMs === return9 && c9.active.sessionId === sp9.finished.sessionId);
+check("离开时段没有记录", c9.allSegmentsInRange(awayBegan9 + MIN, return9 - MIN).length === 0);
+check("session 分段 → 打断统计 +1", c9.statsInRange(return9 - 40 * MIN, clock + 1).interruptCount >= 1);
+adv(10);
+const sp9b = c9.splitActiveAt(clock - 30 * MIN, clock - 29 * MIN); // atMs 早于当前 startMs → 截到开头，不落盘
+check("早于开始时间的断开不产生片段", sp9b === null || (sp9b.finished === null && c9.active.startMs === return9));
+const no9 = new m.TimeStackCore(() => clock).splitActiveAt(clock);
+check("无计时任务时返回 null", no9 === null);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

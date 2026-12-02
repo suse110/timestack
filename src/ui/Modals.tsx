@@ -13,6 +13,7 @@ export type ModalState =
   | { kind: "item"; slotId: string }
   | { kind: "import"; prefill?: string }
   | { kind: "gap"; startMs: number; endMs: number }
+  | { kind: "idle"; awayBeganAt: number; returnAt: number; minutes: number }
   | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[] }
   | null;
 
@@ -76,7 +77,70 @@ export function Modals({ state }: { state: ModalState }) {
       return <GapModal startMs={state.startMs} endMs={state.endMs} />;
     case "template":
       return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} />;
+    case "idle":
+      return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} />;
   }
+}
+
+/** 归座弹窗：键鼠无输入超过阈值，归来后问这段时间怎么算（提示而非猜测） */
+function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; returnAt: number; minutes: number }) {
+  const ui = useUi();
+  const rest = core.getSlot("rest");
+  const awayDur = minutes * 60000;
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && ui.closeModal()}>
+      <div className="modal">
+        <div className="modal-head">
+          <span>离开了一会儿？</span>
+          <button className="mini" onClick={ui.closeModal}>
+            ×
+          </button>
+        </div>
+        <div className="modal-desc">
+          {fmtClock(awayBeganAt)}–{fmtClock(returnAt)} 键鼠无输入 {fmtDur(awayDur)}。这段时间怎么算？
+        </div>
+        <div className="modal-body idle-choices">
+          <button
+            className="idle-choice primary"
+            onClick={() => {
+              const r = core.splitActiveAt(awayBeganAt, returnAt);
+              sfx.stop();
+              ui.toast(r?.finished ? `已丢弃离开的 ${fmtDur(awayDur)}，记为一次打断，计时从归来继续` : "离开时间已丢弃");
+              ui.closeModal();
+            }}
+          >
+            算打断，丢弃离开时间
+            <span className="muted">当前任务只记离开前的部分，打断统计 +1</span>
+          </button>
+          <button
+            className="idle-choice"
+            onClick={() => {
+              ui.closeModal();
+              ui.toast("离开时间保留在原任务里");
+            }}
+          >
+            保留在原任务
+            <span className="muted">离开也照算工作（适合想事情、看白板）</span>
+          </button>
+          {rest && (
+            <button
+              className="idle-choice"
+              onClick={() => {
+                core.splitActiveAt(awayBeganAt, returnAt);
+                core.insertSegment({ startMs: awayBeganAt, endMs: returnAt, slotId: rest.id, itemName: "离座" });
+                sfx.done();
+                ui.toast(`离开的 ${fmtDur(awayDur)} 已记入「${rest.name} / 离座」`);
+                ui.closeModal();
+              }}
+            >
+              记为离座（{rest.name}）
+              <span className="muted">把这段时间归到休息方块</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface TplTileDraft {

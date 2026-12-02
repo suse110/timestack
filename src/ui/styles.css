@@ -2236,3 +2236,35 @@ select.field,
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 离座归座弹窗 ---------- */
+.idle-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.idle-choice {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line2);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.idle-choice .muted {
+  font-weight: 400;
+  font-size: 11.5px;
+}
+.idle-choice:hover {
+  border-color: #5d8bc0;
+}
+.idle-choice.primary {
+  border-color: #3f7a5c;
+  background: rgba(24, 46, 36, 0.5);
+}

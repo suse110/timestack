@@ -27,6 +27,8 @@ interface Settings {
   autoTemplate: { enabled: boolean; weekday: string; weekend: string };
   /** 上次自动应用模板的日期，避免一天内反复重置 */
   lastAutoDate: string;
+  /** 离座检测：键鼠无输入超过阈值，归来后弹「这段时间怎么算」（仅桌面版生效） */
+  idle: { enabled: boolean; thresholdMin: number };
 }
 
 const SETTINGS_KEY = "timestack.settings.v1";
@@ -38,6 +40,7 @@ const DEFAULT_SETTINGS: Settings = {
   enabledTemplates: ["工作日"],
   autoTemplate: { enabled: false, weekday: "工作日", weekend: "休息日" },
   lastAutoDate: "",
+  idle: { enabled: true, thresholdMin: 3 },
 };
 const loadSettings = (): Settings => {
   try {
@@ -120,6 +123,47 @@ export function App() {
     if (target) applyTemplate(target, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, settings.autoTemplate.enabled, settings.lastAutoDate]);
+
+  // 离座检测：桌面版每 10 秒问一次系统键鼠空闲时长；离开超阈值后开始盯，
+  // 归来（空闲回落）且离开时长达到阈值时弹「这段时间怎么算」。提示而非猜测。
+  useEffect(() => {
+    if (!ready || !settings.idle.enabled) return;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let stop = false;
+    let awayBeganAt: number | null = null;
+    const poll = async () => {
+      if (stop) return;
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const idle = await invoke<number | null>("idle_ms");
+        if (stop || idle == null) return;
+        const nowMs = Date.now();
+        const thresholdMs = settings.idle.thresholdMin * 60000;
+        if (idle >= thresholdMs) {
+          // 离座中：记下离座时刻（now - idle 就是最后一次键鼠输入的精确时刻）
+          if (core.active && awayBeganAt === null) awayBeganAt = Math.max(nowMs - idle, core.active.startMs);
+        } else if (awayBeganAt !== null) {
+          // 归来：idle 很小，returnAt 反推回来的精确时刻
+          const began = awayBeganAt;
+          const returnAt = nowMs - idle;
+          awayBeganAt = null;
+          const awayMs = returnAt - began;
+          if (core.active && awayMs >= thresholdMs) {
+            // 已有弹窗打开时不抢，下次轮询再说
+            setModal((m) => m ?? { kind: "idle", awayBeganAt: began, returnAt, minutes: Math.round(awayMs / 60000) });
+          }
+        }
+      } catch {
+        /* 后端没有 idle_ms（旧构建）→ 静默禁用 */
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 10_000);
+    void poll();
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [ready, settings.idle.enabled, settings.idle.thresholdMin]);
 
   const ui = useMemo<UiApi>(
     () => ({
@@ -440,6 +484,7 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
+  const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
   const ui = useUi();
 
   return (
@@ -543,6 +588,30 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
             <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
             操作音效
           </label>
+          <label className="chk">
+            <input
+              type="checkbox"
+              checked={settings.idle.enabled}
+              onChange={(e) => setIdle({ enabled: e.target.checked })}
+            />
+            离座检测（键鼠无输入超过阈值，归来后询问这段时间怎么算；仅桌面版可用）
+          </label>
+          {settings.idle.enabled && (
+            <label className="field">
+              离开多久后询问
+              <select
+                className="input"
+                value={settings.idle.thresholdMin}
+                onChange={(e) => setIdle({ thresholdMin: Number(e.target.value) })}
+              >
+                {[1, 2, 3, 5, 10, 15].map((m) => (
+                  <option key={m} value={m}>
+                    {m} 分钟
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="field">
             布局
             <div className="seg">
