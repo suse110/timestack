@@ -202,7 +202,7 @@ select {
   border-radius: 4px;
 }
 
-/* ---------- 顶栏 ---------- */
+/* ---------- 顶栏（纯操作区） ---------- */
 .topbar {
   height: 42px;
   flex-shrink: 0;
@@ -212,6 +212,33 @@ select {
   padding: 0 12px;
   background: #14171c;
   border-bottom: 1px solid var(--line);
+}
+.topbar .quick {
+  flex: 1;
+  min-width: 120px;
+  max-width: 340px;
+}
+
+/* ---------- 状态条：挂起栈 / 正在计时 ---------- */
+.statusbar {
+  min-height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 3px 10px;
+  background: #12151a;
+  border-bottom: 1px solid var(--line);
+  animation: statusIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes statusIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .trail {

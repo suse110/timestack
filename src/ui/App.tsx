@@ -213,39 +213,16 @@ export function App() {
         <div className="device full">
           <div className="screen">
             <header className="topbar">
-              <div className="trail">
-                {!active && !core.stack.length && <span className="idle-hint">点击方块开始 · 滚轮/上下滑浏览 · 右键编辑</span>}
-                {core.stack.map((e, i) => (
-                  <span key={e.sessionId} className="chip susp">
-                    <button onClick={() => core.resumeStackAt(i)} title="点击恢复">
-                      ⏸ {e.itemName} {fmtDurShort(e.accumulatedMs)}
-                    </button>
-                    <button className="x" onClick={() => core.removeStackAt(i)} title="移出挂起栈">
-                      ×
-                    </button>
-                  </span>
-                ))}
-                {active && (
-                  <button
-                    className="chip live"
-                    style={{ background: core.getSlot(active.slotId)?.accentBg, borderColor: core.getSlot(active.slotId)?.accent }}
-                    onClick={() => setPill({ kind: "backfill" })}
-                    title="点击调整开始时间或补备注"
-                  >
-                    ● {active.itemName} {fmtDurShort(active.accumulatedMs + now - active.startMs)}
-                  </button>
-                )}
-              </div>
+              <input
+                ref={quickRef}
+                className="quick"
+                value={quickAdd}
+                onChange={(e) => setQuickAdd(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
+                placeholder="＋ 加任务，可写「核心研发 补单测」指定方块"
+                title="回车加入方块（快捷键 F2）"
+              />
               <div className="topright">
-                <input
-                  ref={quickRef}
-                  className="quick"
-                  value={quickAdd}
-                  onChange={(e) => setQuickAdd(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                  placeholder="＋ 加任务，可写「核心研发 补单测」指定方块"
-                  title="回车加入方块（快捷键 F2）"
-                />
                 <span className="today-total" title="今天累计">
                   今日 {fmtDur(todayMs)}
                 </span>
@@ -277,6 +254,35 @@ export function App() {
                 </button>
               </div>
             </header>
+
+            {/* 状态条：挂起栈与正在计时。只在有内容时出现，不挤占顶栏操作区 */}
+            {(active || core.stack.length > 0) && (
+              <div className="statusbar">
+                <div className="trail">
+                  {!active && core.stack.length > 0 && <span className="idle-hint">挂起中，点按恢复：</span>}
+                  {core.stack.map((e, i) => (
+                    <span key={e.sessionId} className="chip susp">
+                      <button onClick={() => core.resumeStackAt(i)} title="点击恢复">
+                        ⏸ {e.itemName} {fmtDurShort(e.accumulatedMs)}
+                      </button>
+                      <button className="x" onClick={() => core.removeStackAt(i)} title="移出挂起栈">
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  {active && (
+                    <button
+                      className="chip live"
+                      style={{ background: core.getSlot(active.slotId)?.accentBg, borderColor: core.getSlot(active.slotId)?.accent }}
+                      onClick={() => setPill({ kind: "backfill" })}
+                      title="点击调整开始时间或补备注"
+                    >
+                      ● {active.itemName} {fmtDurShort(active.accumulatedMs + now - active.startMs)}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {!ready && <div className="loading">正在读取数据库…</div>}
             {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
