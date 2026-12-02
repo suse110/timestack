@@ -528,56 +528,127 @@ export class TimeStackCore {
     this.emit();
   }
 
+  /** 拖动排序：把 slotId 精确移动到 slots 数组的 toIndex 位置（0 ~ length-1） */
+  moveSlotTo(slotId: string, toIndex: number): boolean {
+    const from = this.slots.findIndex((s) => s.id === slotId);
+    if (from < 0) return false;
+    const to = Math.max(0, Math.min(toIndex, this.slots.length - 1));
+    if (from === to) return false;
+    const [s] = this.slots.splice(from, 1);
+    this.slots.splice(to, 0, s);
+    this.emit();
+    return true;
+  }
+
+  /** 按给定 id 顺序一次性重排方块（用于取消拖拽还原，避免多次 emit） */
+  setSlotOrder(ids: string[]) {
+    const byId = new Map(this.slots.map((s) => [s.id, s]));
+    const next: Slot[] = [];
+    for (const id of ids) {
+      const s = byId.get(id);
+      if (s) {
+        next.push(s);
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) next.push(rest);
+    if (next.every((s, i) => s === this.slots[i])) return;
+    this.slots = next;
+    this.emit();
+  }
+
   /** 拖动排序：把 slotId 移到 refSlotId 当前所在的位置 */
   insertSlotBefore(slotId: string, refSlotId: string) {
     if (slotId === refSlotId) return;
-    const from = this.slots.findIndex((s) => s.id === slotId);
-    if (from < 0) return;
-    const [s] = this.slots.splice(from, 1);
     const ri = this.slots.findIndex((x) => x.id === refSlotId);
-    if (ri < 0) this.slots.push(s);
-    else this.slots.splice(ri, 0, s);
-    this.emit();
+    if (ri < 0) return;
+    this.moveSlotTo(slotId, ri);
   }
 
   /** 组内重排子项（toVisIdx 是未完成子项列表里的目标下标） */
-  reorderItem(slotId: string, itemId: string, toVisIdx: number) {
+  reorderItem(slotId: string, itemId: string, toVisIdx: number): boolean {
     const slot = this.getSlot(slotId);
-    if (!slot) return;
+    if (!slot) return false;
     const vis = this.visibleItems(slot);
     const from = vis.findIndex((i) => i.id === itemId);
-    if (from < 0) return;
+    if (from < 0) return false;
+    const clamped = Math.max(0, Math.min(toVisIdx, vis.length - 1));
+    if (from === clamped) return false;
+    const curId = vis[Math.max(0, Math.min(slot.index, vis.length - 1))]?.id;
     const reordered = vis.filter((i) => i.id !== itemId);
-    const target = vis[from];
-    reordered.splice(Math.max(0, Math.min(toVisIdx, reordered.length)), 0, target);
+    reordered.splice(clamped, 0, vis[from]);
     slot.items = [...reordered, ...slot.items.filter((i) => i.done)];
-    slot.index = Math.max(0, Math.min(slot.index, reordered.length - 1));
+    // 重排后保持原来选中的子项不串位（运行中尤其不能飘到别的子项）
+    const kept = curId ? reordered.findIndex((i) => i.id === curId) : -1;
+    slot.index = kept >= 0 ? kept : Math.max(0, Math.min(slot.index, reordered.length - 1));
     this.emit();
+    return true;
   }
 
   /**
-   * 把子项移到另一个方块（跨组拖拽）。正在计时或挂起中的子项不允许移动。
-   * 用 itemId 精确判断（不同方块可能有同名子项，不能只比名字）。
-   * 返回 "ok" | "running" | "missing"
+   * 校验子项能否跨组移到目标方块（不改动状态，供拖拽实时预览提前判断）。
    */
-  moveItemAcross(fromSlotId: string, itemId: string, toSlotId: string, toFront = true): "ok" | "running" | "missing" {
+  canMoveItemAcross(
+    fromSlotId: string,
+    itemId: string,
+    toSlotId: string,
+  ): "ok" | "running" | "missing" | "duplicate" | "last_item" {
     const from = this.getSlot(fromSlotId);
     const to = this.getSlot(toSlotId);
-    if (!from || !to || fromSlotId === toSlotId) return fromSlotId === toSlotId ? "ok" : "missing";
-    const idx = from.items.findIndex((i) => i.id === itemId);
-    if (idx < 0) return "missing";
-    const target = from.items[idx];
+    if (!from || !to) return "missing";
+    if (fromSlotId === toSlotId) return "ok";
+    const visFrom = this.visibleItems(from);
+    const target = visFrom.find((i) => i.id === itemId);
+    if (!target) return "missing";
     if (this.active?.slotId === fromSlotId && this.active.itemName === target.text) return "running";
     if (this.stack.some((e) => e.slotId === fromSlotId && e.itemName === target.text)) return "running";
-    from.items.splice(idx, 1);
-    from.index = Math.max(0, Math.min(from.index, this.visibleItems(from).length - 1));
-    if (toFront) {
-      to.items.unshift(target);
+    if (visFrom.length <= 1) return "last_item";
+    if (this.visibleItems(to).some((i) => i.text === target.text)) return "duplicate";
+    return "ok";
+  }
+
+  /**
+   * 把子项移到另一个方块（跨组拖拽）。
+   * targetPos：true=插到开头并选中，false=插到未完成末尾，number=精确插到目标未完成列表的该下标。
+   * 正在计时/挂起、源组只剩 1 条、或目标已有同名子项时拒绝。
+   */
+  moveItemAcross(
+    fromSlotId: string,
+    itemId: string,
+    toSlotId: string,
+    targetPos: boolean | number = true,
+  ): "ok" | "running" | "missing" | "duplicate" | "last_item" {
+    const check = this.canMoveItemAcross(fromSlotId, itemId, toSlotId);
+    if (check !== "ok" || fromSlotId === toSlotId) return check;
+    const from = this.getSlot(fromSlotId)!;
+    const to = this.getSlot(toSlotId)!;
+    const fromVisBefore = this.visibleItems(from);
+    const fromCurId = fromVisBefore[Math.max(0, Math.min(from.index, fromVisBefore.length - 1))]?.id;
+    const toVisBefore = this.visibleItems(to);
+    const toCurId = toVisBefore[Math.max(0, Math.min(to.index, toVisBefore.length - 1))]?.id;
+
+    const idx = from.items.findIndex((i) => i.id === itemId);
+    const [target] = from.items.splice(idx, 1);
+
+    const fromVisAfter = this.visibleItems(from);
+    const fromKept = fromCurId ? fromVisAfter.findIndex((i) => i.id === fromCurId) : -1;
+    from.index = fromKept >= 0 ? fromKept : Math.max(0, Math.min(from.index, fromVisAfter.length - 1));
+
+    const toDone = to.items.filter((i) => i.done);
+    const toVis = [...toVisBefore];
+    let insertAt: number;
+    if (typeof targetPos === "number") insertAt = Math.max(0, Math.min(targetPos, toVis.length));
+    else insertAt = targetPos ? 0 : toVis.length;
+    toVis.splice(insertAt, 0, target);
+    to.items = [...toVis, ...toDone];
+
+    // 目标方块正在计时时必须锁住它的运行项，避免移入新项把它顶进预览态
+    const toRunning = this.active?.slotId === toSlotId;
+    if (targetPos === true && !toRunning) {
       to.index = 0;
     } else {
-      const insertAt = to.items.findIndex((i) => i.done); // 插到未完成区的末尾
-      if (insertAt === -1) to.items.push(target);
-      else to.items.splice(insertAt, 0, target);
+      const toKept = toCurId ? toVis.findIndex((i) => i.id === toCurId) : -1;
+      to.index = toKept >= 0 ? toKept : 0;
     }
     this.emit();
     return "ok";

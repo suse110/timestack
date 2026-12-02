@@ -1,36 +1,84 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { core } from "../store";
 import { longPressSlot, markDone, tapSlot } from "../store/actions";
 import { fmtClock, fmtDur, fmtDurShort } from "../core/format";
 import { sfx } from "../core/sound";
 import type { Slot } from "../core/types";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
+import {
+  FlipAnimator,
+  applyAutoScroll,
+  createDragOverlay,
+  findItemDropAction,
+  findSlotTargetIndex,
+  getRestRect,
+  type OverlayHandle,
+  type SwapStamp,
+} from "./dragEngine";
 
 const PREVIEW_BOUNCE_MS = 4500;
 const SWIPE_X = 42;
 const SWIPE_Y = 20;
+const DRAG_THRESHOLD = 6;
+const LIFT_HOLD_MS = 240;
+const LONG_PRESS_MS = 680;
+const BREAKOUT_PAD = 20;
+const BREAKOUT_DIST = 108;
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/** 拖拽后短暂抑制 click（防止拖完松手误触发计时） */
+const suppressClick = { v: false };
+
+interface DragBridge {
+  draggingSlotId: string | null;
+  draggingItemId: string | null;
+  absorbSlotId: string | null;
+  activeGroupId: string | null;
+  justReceivedId: string | null;
+  startSlotDrag: (slotId: string, sourceEl: HTMLElement, e: PointerEvent, startX: number, startY: number) => void;
+  captureFlip: () => void;
+}
+
+const NOOP_DRAG: DragBridge = {
+  draggingSlotId: null,
+  draggingItemId: null,
+  absorbSlotId: null,
+  activeGroupId: null,
+  justReceivedId: null,
+  startSlotDrag: () => {},
+  captureFlip: () => {},
+};
+
+const DragContext = createContext<DragBridge>(NOOP_DRAG);
 
 interface GestureState {
   dx: number;
   dy: number;
   pressing: boolean;
+  /** 长按 240ms 后的轻浮拎起预备态 */
+  liftReady: boolean;
+  /** 当前正处于跟手左右/上下滑动（为 true 时禁用回弹 transition 保证 0 延迟） */
+  swiping: boolean;
   /** 左右拖动时露出的提示方向 */
   swipe: null | "left" | "right";
   /** 最近一次滚轮方向，用于入场动画 */
   animDir: 0 | 1 | -1;
 }
 
-const IDLE_G = { dx: 0, dy: 0, pressing: false, swipe: null, animDir: 0 } as GestureState;
+const IDLE_G: GestureState = { dx: 0, dy: 0, pressing: false, liftReady: false, swiping: false, swipe: null, animDir: 0 };
 
 /**
- * 单个方块的全部手势：
- *  - 上下拖 / 滚轮：浏览子项（运行中只预览，不切走）
- *  - 左右拖：右滑备注 / 调时间，左滑标记完成
- *  - 单击：开始 / 打断 / 停止 / 确认切换
- *  - 长按：收工清栈 / 出栈 / 编辑
- *  - 右键：菜单
+ * 单个方块的全部手势 + 随意拖拽接入：
+ *  - 头部按下拖动（>6px）：0 延迟拎起整块自由拖动
+ *  - 主体按住 ~240ms 轻浮后再拖，或直接往外拖出方块边界：无缝升格为整块自由拖动
+ *  - 主体轻扫上下 / 滚轮：浏览子项（运行中只预览，不切走）
+ *  - 主体轻扫左右：右滑备注 / 调时间，左滑标记完成
+ *  - 单击（含头部）：开始 / 打断 / 停止 / 确认切换
+ *  - 长按（680ms 不动）：收工清栈 / 出栈 / 编辑
+ *  - 右键：完整快捷菜单
  */
-function useGestures(slotId: string) {
+function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>) {
   const ui = useUi();
   const ref = useRef<HTMLDivElement>(null);
   const [g, setG] = useState<GestureState>(IDLE_G);
@@ -41,11 +89,39 @@ function useGestures(slotId: string) {
     let pid = -1;
     let x0 = 0;
     let y0 = 0;
+    let rect0: DOMRect | null = null;
+    let onHead = false;
+    let liftReady = false;
     let axis: "x" | "y" | null = null;
     let dx = 0;
     let dy = 0;
+    let liftTimer = 0;
     let lpTimer = 0;
     let lastWheel = 0;
+
+    const clearTimers = () => {
+      clearTimeout(liftTimer);
+      clearTimeout(lpTimer);
+      liftTimer = 0;
+      lpTimer = 0;
+    };
+
+    const promoteToSlotDrag = (e: PointerEvent) => {
+      clearTimers();
+      const capId = pid;
+      pid = -1;
+      axis = null;
+      liftReady = false;
+      setG(IDLE_G);
+      if (capId !== -1) {
+        try {
+          el.releasePointerCapture(capId);
+        } catch {
+          /* ignore */
+        }
+      }
+      dragRef.current.startSlotDrag(slotId, el, e, x0, y0);
+    };
 
     const down = (e: PointerEvent) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -53,42 +129,105 @@ function useGestures(slotId: string) {
       pid = e.pointerId;
       x0 = e.clientX;
       y0 = e.clientY;
+      rect0 = el.getBoundingClientRect();
+      onHead = !!(e.target as HTMLElement).closest(".tile-head");
+      liftReady = false;
       axis = null;
       dx = dy = 0;
-      el.setPointerCapture(pid);
+      try {
+        el.setPointerCapture(pid);
+      } catch {
+        /* ignore */
+      }
+
+      if (onHead) {
+        // 头部按下：轻微按压感，移动超 6px 立刻拎起，不移动直接松手则走普通单击
+        setG({ ...IDLE_G, pressing: true });
+        return;
+      }
+
       setG({ ...IDLE_G, pressing: true });
+      liftTimer = window.setTimeout(() => {
+        if (pid === e.pointerId && !axis) {
+          liftReady = true;
+          setG({ ...IDLE_G, liftReady: true });
+        }
+      }, LIFT_HOLD_MS);
+
       lpTimer = window.setTimeout(() => {
         if (pid === e.pointerId && !axis) {
+          clearTimers();
           pid = -1;
+          liftReady = false;
           setG(IDLE_G);
           longPressSlot(core, ui, slotId);
         }
-      }, 550);
+      }, LONG_PRESS_MS);
     };
+
     const move = (e: PointerEvent) => {
       if (e.pointerId !== pid) return;
       dx = e.clientX - x0;
       dy = e.clientY - y0;
+      const dist = Math.hypot(dx, dy);
+
+      // 1. 头部拖动：0 延迟拎起
+      if (onHead) {
+        if (dist >= DRAG_THRESHOLD) promoteToSlotDrag(e);
+        return;
+      }
+
+      // 2. 主体停顿 240ms 进入轻浮态后一动即拖
+      if (liftReady) {
+        if (dist >= 5) promoteToSlotDrag(e);
+        return;
+      }
+
+      // 3. 主体直接拖出方块边界（或远距离拖拽）：自动升格为整块自由拖拽
+      if (rect0) {
+        const outside =
+          e.clientX < rect0.left - BREAKOUT_PAD ||
+          e.clientX > rect0.right + BREAKOUT_PAD ||
+          e.clientY < rect0.top - BREAKOUT_PAD ||
+          e.clientY > rect0.bottom + BREAKOUT_PAD;
+        if (outside || dist >= BREAKOUT_DIST) {
+          promoteToSlotDrag(e);
+          return;
+        }
+      }
+
+      // 4. 方块内部轻扫手势（上下浏览 / 左右快捷操作）
       if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
         axis = Math.abs(dy) >= Math.abs(dx) ? "y" : "x";
-        setG((s) => ({ ...s, pressing: false }));
+        clearTimers();
+        setG((s) => ({ ...s, pressing: false, liftReady: false, swiping: true }));
       }
-      if (axis === "y") setG((s) => ({ ...s, dy: Math.max(-30, Math.min(30, dy * 0.6)) }));
-      else if (axis === "x")
-        setG((s) => ({ ...s, dx: Math.max(-64, Math.min(64, dx * 0.55)), swipe: dx > 14 ? "right" : dx < -14 ? "left" : null }));
+      if (axis === "y") {
+        setG((s) => ({ ...s, swiping: true, dy: Math.max(-30, Math.min(30, dy * 0.58)) }));
+      } else if (axis === "x") {
+        setG((s) => ({
+          ...s,
+          swiping: true,
+          dx: Math.max(-68, Math.min(68, dx * 0.55)),
+          swipe: dx > 14 ? "right" : dx < -14 ? "left" : null,
+        }));
+      }
     };
+
     const browse = (delta: 1 | -1) => {
       sfx.wheel();
       if (core.scroll(slotId, delta)) setG({ ...IDLE_G, animDir: delta });
       else setG(IDLE_G);
     };
+
     const finish = (e: PointerEvent, cancelled: boolean) => {
       if (e.pointerId !== pid) return;
       pid = -1;
-      clearTimeout(lpTimer);
+      clearTimers();
       const a = axis;
+      liftReady = false;
       setG((s) => ({ ...IDLE_G, animDir: s.animDir }));
-      if (cancelled) return;
+      if (cancelled || suppressClick.v) return;
       if (a === "y") {
         if (Math.abs(dy) >= SWIPE_Y) browse(dy < 0 ? 1 : -1);
       } else if (a === "x") {
@@ -104,8 +243,11 @@ function useGestures(slotId: string) {
           if (core.isPreviewingOther(slotId)) core.bounceBack(slotId);
           else markDone(core, ui, slotId);
         }
-      } else tapSlot(core, ui, slotId);
+      } else {
+        tapSlot(core, ui, slotId);
+      }
     };
+
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const t = performance.now();
@@ -113,6 +255,7 @@ function useGestures(slotId: string) {
       lastWheel = t;
       browse(e.deltaY > 0 ? 1 : -1);
     };
+
     const ctx = (e: MouseEvent) => {
       e.preventDefault();
       const slot = core.getSlot(slotId);
@@ -153,13 +296,26 @@ function useGestures(slotId: string) {
         { label: "➕ 快速新增一条子项…", fn: () => ui.openItemAdd(slotId) },
         { label: "✎ 编辑方块（改名 / 配色 / 子项）", fn: () => ui.openSlotEditor(slotId) },
         "sep",
-        { label: "⬅ 前移一位", fn: () => core.moveSlot(slotId, -1) },
-        { label: "➡ 后移一位", fn: () => core.moveSlot(slotId, 1) },
+        {
+          label: "⬅ 前移一位",
+          fn: () => {
+            dragRef.current.captureFlip();
+            core.moveSlot(slotId, -1);
+          },
+        },
+        {
+          label: "➡ 后移一位",
+          fn: () => {
+            dragRef.current.captureFlip();
+            core.moveSlot(slotId, 1);
+          },
+        },
         {
           label: `🗑 删除方块「${slot.name}」`,
           danger: true,
           fn: () => {
             if (!window.confirm(`确定删除「${slot.name}」？历史记录会保留，但方块本身无法恢复。`)) return;
+            dragRef.current.captureFlip();
             const r = core.deleteSlot(slotId);
             ui.toast(r.ok ? `已删除「${r.name}」` : r.err);
           },
@@ -177,7 +333,7 @@ function useGestures(slotId: string) {
     el.addEventListener("wheel", wheel, { passive: false });
     el.addEventListener("contextmenu", ctx);
     return () => {
-      clearTimeout(lpTimer);
+      clearTimers();
       el.removeEventListener("pointerdown", down);
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
@@ -185,36 +341,25 @@ function useGestures(slotId: string) {
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("contextmenu", ctx);
     };
-  }, [slotId, ui]);
+  }, [slotId, ui, dragRef]);
 
   return { ref, ...g };
 }
 
-interface TileProps {
-  slot: Slot;
-  asym: boolean;
-}
-
-export const Tile = memo(function Tile({
-  slotId,
-  asym,
-  hoverKey,
-  dropHint,
-}: {
-  slotId: string;
-  asym: boolean;
-  hoverKey?: string;
-  dropHint?: (key: string, cls: string) => string;
-}) {
+export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym: boolean }) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} asym={asym} hoverKey={hoverKey} dropHint={dropHint} />;
+  return <TileBody slot={slot} asym={asym} />;
 });
-function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: string; dropHint?: (key: string, cls: string) => string }) {
+
+function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   const slotId = slot.id;
   const ui = useUi();
   const now = useNow();
-  const g = useGestures(slotId);
+  const drag = useContext(DragContext);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const g = useGestures(slotId, dragRef);
 
   const active = core.active;
   const running = active?.slotId === slotId;
@@ -226,11 +371,15 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
   const prev = items.length > 1 ? items[(idx - 1 + items.length) % items.length] : null;
   const next = items.length > 1 ? items[(idx + 1) % items.length] : null;
   const elapsed = running ? now - active!.startMs : 0;
-  const previewing = running && cur.text !== active!.itemName;
+  const previewing = running && !!cur && cur.text !== active!.itemName;
   const previewStackIdx = previewing ? core.stack.findIndex((e) => e.slotId === slotId && e.itemName === cur.text) : -1;
   const weekMin = Math.round(core.weekProgressMs(slotId) / 60000);
   const goalPct = slot.weeklyGoalMin ? Math.min(100, (weekMin / slot.weeklyGoalMin) * 100) : 0;
   const slotTotal = core.statsInRange(startOfToday(now), now + 1).bySlot.get(slotId) ?? 0;
+
+  const isSource = drag.draggingSlotId === slotId;
+  const isAbsorb = drag.absorbSlotId === slotId;
+  const justReceived = drag.justReceivedId === slotId;
 
   // 预览态超时自动弹回正在运行的子项
   useEffect(() => {
@@ -247,7 +396,6 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
       </button>
     );
   else if (previewing)
-    // 无论计时多久，都给出明确的两个选择；直接点方块本体才走「不足 1 分钟原地改名」
     foot = (
       <>
         <button className="act" onClick={() => tapSlot(core, ui, slotId, "interrupt")}>
@@ -262,15 +410,39 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
   else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
   else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
   else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>左滑完成 · ↕ 切项 · 右键管理</span>;
+  else foot = <span>左滑完成 · ↕ 切项 · 拖动排序</span>;
 
-  const cls = ["tile", running && "running", previewing && "previewing", suspended && "suspended", g.pressing && "pressing"].filter(Boolean).join(" ");
+  const wrapCls = [
+    "tile-wrap",
+    isSource && "is-dragging-source",
+    isAbsorb && "is-drop-absorb",
+    justReceived && "just-received",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const tileCls = [
+    "tile",
+    running && "running",
+    previewing && "previewing",
+    suspended && "suspended",
+    g.pressing && "pressing",
+    g.liftReady && "lift-ready",
+    g.swiping && "swiping",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div
-      className={`tile-wrap${dropHint && hoverKey ? dropHint(hoverKey, "drop-hint") : ""}`}
-      data-drop-slot={slotId}
-      style={asym && slot.isMajor ? { gridColumn: "span 1", gridRow: "span 2", height: "calc(2 * var(--tile-h) + 9px)" } : undefined}
+      className={wrapCls}
+      data-slot-id={slotId}
+      data-flip-id={`slot:${slotId}`}
+      style={{
+        ["--accent" as string]: slot.accent,
+        ["--accent-bg" as string]: slot.accentBg,
+        ...(asym && slot.isMajor ? { gridColumn: "span 1", gridRow: "span 2", height: "calc(2 * var(--tile-h) + 9px)" } : {}),
+      }}
     >
       <div className={`swipe-bg ${g.swipe === "right" ? "right" : g.swipe === "left" ? "left" : ""}`}>
         {g.swipe === "right" ? (
@@ -287,7 +459,7 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
       </div>
       <div
         ref={g.ref}
-        className={cls}
+        className={tileCls}
         style={{
           ["--accent" as string]: slot.accent,
           ["--accent-bg" as string]: slot.accentBg,
@@ -298,8 +470,8 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
           ui.openSlotEditor(slotId);
         }}
       >
-        <div className="tile-head">
-          <i className="grip" title="按住这里拖动可调整方块位置" />
+        <div className="tile-head" title="按住拖动可随意调整位置 · 单击开始计时">
+          <i className="grip" />
           <span className="tile-cat">
             {slot.name}
             {slot.weeklyGoalMin && (
@@ -326,9 +498,13 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
           </span>
         </div>
         <div className="wheel">
-          <div key={idx} className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}`} style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}>
+          <div
+            key={idx}
+            className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}${g.swiping ? " no-anim" : ""}`}
+            style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}
+          >
             <div className="neighbor top">{prev?.text ?? ""}</div>
-            <div className="current">{cur.text}</div>
+            <div className="current">{cur?.text ?? ""}</div>
             <div className="neighbor bottom">{next?.text ?? ""}</div>
           </div>
           <div className="dots">
@@ -346,8 +522,15 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
             <i style={{ width: `${goalPct}%` }} />
           </div>
         )}
-        <div className="lp-bar" style={{ width: g.pressing && !g.dx && !g.dy ? "100%" : "0%", transition: g.pressing ? "width 0.55s linear" : "none" }} />
+        <div
+          className="lp-bar"
+          style={{
+            width: g.pressing || g.liftReady ? "100%" : "0%",
+            transition: g.pressing || g.liftReady ? `width ${LONG_PRESS_MS}ms linear` : "none",
+          }}
+        />
       </div>
+      {isAbsorb && <div className="absorb-badge">＋ 移入「{slot.name}」</div>}
     </div>
   );
 }
@@ -360,22 +543,12 @@ function startOfToday(ms: number): number {
 
 /**
  * 拆分组：把一个方块的子项拆成独立的小方块，横排（h）或竖排（v）摆在网格里。
- * 所有小方块仍属于同一个方块（slot）：点某个小方块 = 对该子项开始 / 打断切换 / 停止恢复；
- * 运行中的小方块高亮；左滑小方块标记完成；右键出该子项的菜单。
+ * 组头 0 延迟拖动整组排序；小方块 0 延迟组内重排、跨组精准插入、或拖进折叠方块吸入。
  */
-export function SpreadGroup({
-  slot,
-  dir,
-  hoverKey,
-  dropHint,
-}: {
-  slot: Slot;
-  dir: "h" | "v";
-  hoverKey?: string;
-  dropHint?: (key: string, cls: string) => string;
-}) {
+export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   const ui = useUi();
   const now = useNow();
+  const drag = useContext(DragContext);
   const items = core.visibleItems(slot);
   const running = core.active?.slotId === slot.id;
   const activeName = running ? core.active!.itemName : null;
@@ -383,6 +556,9 @@ export function SpreadGroup({
   const slotTotal = core.statsInRange(startOfToday(now), now + 1).bySlot.get(slot.id) ?? 0;
   const weekMin = Math.round(core.weekProgressMs(slot.id) / 60000);
   const goalPct = slot.weeklyGoalMin ? Math.min(100, (weekMin / slot.weeklyGoalMin) * 100) : 0;
+
+  const isSource = drag.draggingSlotId === slot.id;
+  const isDropActive = drag.activeGroupId === slot.id;
 
   const tapItem = (idx: number) => {
     const it = items[idx];
@@ -401,6 +577,7 @@ export function SpreadGroup({
       ui.toast("正在计时的任务先停止再标记完成");
       return;
     }
+    drag.captureFlip();
     markDone(core, ui, slot.id);
   };
 
@@ -411,9 +588,7 @@ export function SpreadGroup({
     const runningThis = running && activeName === it.text;
     const last = [...core.segments].reverse().find((r) => r.slotId === slot.id && r.itemName === it.text);
     ui.openCtx(e.clientX, e.clientY, `${slot.name} · ${it.text}`, [
-      runningThis
-        ? { label: `⏹ 停止「${it.text}」`, fn: () => tapItem(idx) }
-        : { label: `▶ 开始「${it.text}」`, fn: () => tapItem(idx) },
+      runningThis ? { label: `⏹ 停止「${it.text}」`, fn: () => tapItem(idx) } : { label: `▶ 开始「${it.text}」`, fn: () => tapItem(idx) },
       { label: `✓ 标记「${it.text}」完成`, fn: () => doneItem(idx) },
       ...(last ? [{ label: "📝 给最近一段补备注…", fn: () => ui.openNote(last.id) } as CtxItem] : []),
       "sep" as const,
@@ -421,19 +596,49 @@ export function SpreadGroup({
     ]);
   };
 
+  const groupCls = [
+    "spread-group",
+    dir === "h" ? "sh" : "sv",
+    isSource && "is-dragging-source",
+    isDropActive && "is-drop-group-active",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
-      className={`spread-group ${dir === "h" ? "sh" : "sv"}${dropHint && hoverKey ? dropHint(hoverKey, "drop-hint") : ""}`}
-      data-drop-group={slot.id}
+      className={groupCls}
+      data-slot-id={slot.id}
+      data-flip-id={`slot:${slot.id}`}
       style={{ ["--accent" as string]: slot.accent, ["--accent-bg" as string]: slot.accentBg }}
     >
-      <div className="spread-head" onDoubleClick={() => ui.openSlotEditor(slot.id)} onContextMenu={(e) => {
-        e.preventDefault();
-        ui.openCtx(e.clientX, e.clientY, `${slot.name}（组）`, [
-          { label: "✎ 编辑方块（增删子项 / 拆分方向）", fn: () => ui.openSlotEditor(slot.id) },
-        ]);
-      }}>
-        <i className="grip" title="按住这里拖动可整组移动" />
+      <div
+        className="spread-head"
+        title="按住拖动可整组移动 · 双击编辑"
+        onDoubleClick={() => ui.openSlotEditor(slot.id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          ui.openCtx(e.clientX, e.clientY, `${slot.name}（组）`, [
+            { label: "✎ 编辑方块（增删子项 / 拆分方向）", fn: () => ui.openSlotEditor(slot.id) },
+            "sep",
+            {
+              label: "⬅ 前移一位",
+              fn: () => {
+                drag.captureFlip();
+                core.moveSlot(slot.id, -1);
+              },
+            },
+            {
+              label: "➡ 后移一位",
+              fn: () => {
+                drag.captureFlip();
+                core.moveSlot(slot.id, 1);
+              },
+            },
+          ]);
+        }}
+      >
+        <i className="grip" />
         <i className="spread-strip" />
         <span className="spread-name">
           {slot.name}
@@ -451,21 +656,31 @@ export function SpreadGroup({
           const runningThis = running && activeName === it.text;
           const suspendedThis = core.stack.findIndex((e2) => e2.slotId === slot.id && e2.itemName === it.text) !== -1;
           const dur = runningThis ? core.active!.accumulatedMs + elapsed : 0;
+          const itemDragging = drag.draggingItemId === it.id;
           return (
             <div
               key={it.id}
-              className={`spread-tile ${runningThis ? "running" : ""} ${suspendedThis && !runningThis ? "suspended" : ""}${dropHint && hoverKey ? dropHint(`item:${slot.id}:${i}`, "drop-hint") : ""}`}
-              data-drop-item={slot.id}
-              data-idx={i}
+              className={[
+                "spread-tile",
+                runningThis && "running",
+                suspendedThis && !runningThis && "suspended",
+                itemDragging && "is-dragging-source",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              data-item-slot={slot.id}
+              data-item-id={it.id}
+              data-item-idx={i}
+              data-flip-id={`item:${it.id}`}
               onClick={() => {
                 if (suppressClick.v) return;
                 tapItem(i);
               }}
               onContextMenu={(e) => itemCtx(e, i)}
-              title={runningThis ? "点击停止 · 拖动可移到其他组" : "点击开始 · 拖动可重排 / 移到其他组"}
+              title={runningThis ? "点击停止 · 拖动可组内重排" : "点击开始 · 拖动可自由排序或移到其他组"}
             >
               <div className="spread-item-name">
-                <i className="grip sm" title="按住拖动：组内重排，或拖到其他组" />
+                <i className="grip sm" />
                 <span className="spread-item-text">{it.text}</span>
               </div>
               <div className="spread-item-foot">
@@ -493,167 +708,500 @@ export function SpreadGroup({
   );
 }
 
-/** 拖拽后短暂抑制小方块的 click（防止拖完松手误触发计时） */
-const suppressClick = { v: false };
-
-type DropTarget =
-  | { type: "slot"; slotId: string }
-  | { type: "group"; slotId: string }
-  | { type: "item"; slotId: string; idx: number };
-
-interface DragInfo {
+interface PendingDrag {
   kind: "slot" | "item";
   slotId: string;
   itemId?: string;
-  idx?: number;
-  label: string;
-  accent: string;
+  sourceEl: HTMLElement;
+  startX: number;
+  startY: number;
+}
+
+interface ActiveDragSession {
+  kind: "slot" | "item";
+  /** 正在拖动的 slotId；item 模式下跨组后会随之更新为最新所在组 */
+  slotId: string;
+  itemId?: string;
+  itemText?: string;
+  origSlotOrder?: string[];
+  origFromSlotId?: string;
+  origFromIdx?: number;
+  grabX: number;
+  grabY: number;
+  px: number;
+  py: number;
+  prevPx: number;
+  velX: number;
+  overlay: OverlayHandle;
+  lastSwap: SwapStamp | null;
+  absorbSlotId: string | null;
+  activeGroupId: string | null;
+  rejectReason: string | null;
+  rafId: number;
+}
+
+function rejectMessage(code: "running" | "missing" | "duplicate" | "last_item", targetName: string): string {
+  if (code === "running") return "正在计时或挂起中的子项不能跨组移动";
+  if (code === "last_item") return "每个方块至少保留 1 条子项，不能移空";
+  if (code === "duplicate") return `「${targetName}」里已有同名子项`;
+  return "无法移动该子项";
+}
+
+function shortRejectBadge(code: "running" | "missing" | "duplicate" | "last_item"): string {
+  if (code === "running") return "计时/挂起中不可跨组";
+  if (code === "last_item") return "组内至少保留 1 项";
+  if (code === "duplicate") return "目标组已有同名项";
+  return "不可移入";
 }
 
 export function TileGrid({ asym }: { asym: boolean }) {
   const ui = useUi();
+  const uiRef = useRef(ui);
+  uiRef.current = ui;
+
   const slots = useCore().slots;
   const gridRef = useRef<HTMLDivElement>(null);
-  const [ghost, setGhost] = useState<{ x: number; y: number; info: DragInfo } | null>(null);
-  const [hover, setHover] = useState<string | null>(null); // 用于高亮：'slot:ID' / 'item:ID:idx'
-  const drag = useRef<null | (DragInfo & { startX: number; startY: number; moved: boolean })>(null);
-  const hoverRef = useRef<DropTarget | null>(null);
+  const flipRef = useRef<FlipAnimator | null>(null);
+  if (!flipRef.current) flipRef.current = new FlipAnimator();
+
+  const [draggingSlotId, setDraggingSlotId] = useState<string | null>(null);
+  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
+  const [absorbSlotId, setAbsorbSlotId] = useState<string | null>(null);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [justReceivedId, setJustReceivedId] = useState<string | null>(null);
+
+  const pendingRef = useRef<PendingDrag | null>(null);
+  const sessionRef = useRef<ActiveDragSession | null>(null);
+  const settleCancelRef = useRef<(() => void) | null>(null);
+  const receivedTimerRef = useRef(0);
+
+  // 布局指纹：方块顺序 / 拆分方向 / 每个方块的可见子项顺序变化时，自动播放 FLIP 过渡
+  const layoutSig = slots
+    .map((s) => `${s.id}:${s.spread}:${s.items.filter((i) => !i.done).map((i) => i.id).join(",")}`)
+    .join("|");
+
+  useIsomorphicLayoutEffect(() => {
+    const active = sessionRef.current;
+    const skipId = active ? (active.kind === "slot" ? `slot:${active.slotId}` : `item:${active.itemId}`) : null;
+    flipRef.current?.play(gridRef.current, skipId);
+  }, [layoutSig, asym]);
 
   useEffect(() => {
-    const findTarget = (x: number, y: number): DropTarget | null => {
-      const el = document.elementFromPoint(x, y);
-      if (!el) return null;
-      const item = el.closest("[data-drop-item]");
-      if (item) {
-        const slotId = item.getAttribute("data-drop-item")!;
-        const idx = Number(item.getAttribute("data-idx"));
-        return { type: "item", slotId, idx };
+    return () => {
+      flipRef.current?.dispose();
+      clearTimeout(receivedTimerRef.current);
+      if (sessionRef.current) {
+        cancelAnimationFrame(sessionRef.current.rafId);
+        sessionRef.current.overlay.destroy();
+        document.body.classList.remove("is-dragging");
       }
-      const group = el.closest("[data-drop-group]");
-      if (group) return { type: "group", slotId: group.getAttribute("data-drop-group")! };
-      const tile = el.closest("[data-drop-slot]");
-      if (tile) return { type: "slot", slotId: tile.getAttribute("data-drop-slot")! };
-      return null;
+      settleCancelRef.current?.();
+    };
+  }, []);
+
+  const captureFlip = useCallback(() => {
+    flipRef.current?.capture(gridRef.current, null);
+  }, []);
+
+  const evaluateHit = useCallback((s: ActiveDragSession) => {
+    const gridEl = gridRef.current;
+    if (!gridEl) return;
+
+    if (s.kind === "slot") {
+      const slotIds = core.slots.map((x) => x.id);
+      const hit = findSlotTargetIndex(gridEl, s.slotId, slotIds, s.px, s.py, s.lastSwap);
+      if (hit) {
+        flipRef.current?.capture(gridEl, `slot:${s.slotId}`);
+        if (core.moveSlotTo(s.slotId, hit.toIndex)) {
+          s.lastSwap = { id: hit.swappedId, px: s.px, py: s.py, time: performance.now() };
+          sfx.wheel();
+        }
+      }
+      return;
+    }
+
+    // item 拖拽：同组重排 / 跨拆分组精准插槽 / 折叠方块吸入
+    const act = findItemDropAction(gridEl, s.slotId, s.itemId!, s.px, s.py, s.lastSwap);
+    if (act.type === "reorder") {
+      if (s.absorbSlotId !== null) {
+        s.absorbSlotId = null;
+        setAbsorbSlotId(null);
+      }
+      if (s.rejectReason !== null) {
+        s.rejectReason = null;
+        s.overlay.setReject(false);
+      }
+      flipRef.current?.capture(gridEl, `item:${s.itemId}`);
+      if (core.reorderItem(act.slotId, s.itemId!, act.toIdx)) {
+        s.lastSwap = { id: act.swappedId, px: s.px, py: s.py, time: performance.now() };
+        sfx.wheel();
+      }
+      return;
+    }
+
+    if (act.type === "move_into_group") {
+      if (s.absorbSlotId !== null) {
+        s.absorbSlotId = null;
+        setAbsorbSlotId(null);
+      }
+      const targetName = core.getSlot(act.toSlotId)?.name ?? "";
+      const check = core.canMoveItemAcross(s.slotId, s.itemId!, act.toSlotId);
+      if (check === "ok") {
+        s.rejectReason = null;
+        s.overlay.setReject(false);
+        flipRef.current?.capture(gridEl, `item:${s.itemId}`);
+        const res = core.moveItemAcross(s.slotId, s.itemId!, act.toSlotId, act.toIdx);
+        if (res === "ok") {
+          s.slotId = act.toSlotId;
+          s.lastSwap = { id: act.toSlotId, px: s.px, py: s.py, time: performance.now() };
+          if (s.activeGroupId !== act.toSlotId) {
+            s.activeGroupId = act.toSlotId;
+            setActiveGroupId(act.toSlotId);
+          }
+          sfx.ui();
+        }
+      } else {
+        s.rejectReason = rejectMessage(check, targetName);
+        s.overlay.setReject(true, shortRejectBadge(check));
+      }
+      return;
+    }
+
+    if (act.type === "absorb_tile") {
+      if (s.activeGroupId !== null) {
+        s.activeGroupId = null;
+        setActiveGroupId(null);
+      }
+      const targetName = core.getSlot(act.toSlotId)?.name ?? "";
+      const check = core.canMoveItemAcross(s.slotId, s.itemId!, act.toSlotId);
+      if (check === "ok") {
+        s.rejectReason = null;
+        s.overlay.setReject(false);
+        if (s.absorbSlotId !== act.toSlotId) {
+          s.absorbSlotId = act.toSlotId;
+          setAbsorbSlotId(act.toSlotId);
+        }
+      } else {
+        if (s.absorbSlotId !== null) {
+          s.absorbSlotId = null;
+          setAbsorbSlotId(null);
+        }
+        s.rejectReason = rejectMessage(check, targetName);
+        s.overlay.setReject(true, shortRejectBadge(check));
+      }
+      return;
+    }
+
+    // none
+    if (s.absorbSlotId !== null) {
+      s.absorbSlotId = null;
+      setAbsorbSlotId(null);
+    }
+    if (s.rejectReason !== null) {
+      s.rejectReason = null;
+      s.overlay.setReject(false);
+    }
+    if (s.activeGroupId !== null && s.activeGroupId !== s.slotId) {
+      s.activeGroupId = null;
+      setActiveGroupId(null);
+    }
+  }, []);
+
+  const beginDrag = useCallback(
+    (
+      kind: "slot" | "item",
+      slotId: string,
+      sourceEl: HTMLElement,
+      curX: number,
+      curY: number,
+      startX: number,
+      startY: number,
+      itemId?: string,
+    ) => {
+      // 如果上一次松手飞回动画还在进行，立刻结束并清场
+      if (settleCancelRef.current) {
+        settleCancelRef.current();
+        settleCancelRef.current = null;
+      }
+      const slot = core.getSlot(slotId);
+      if (!slot) return;
+
+      let itemText: string | undefined;
+      let origFromIdx: number | undefined;
+      if (kind === "item") {
+        const vis = core.visibleItems(slot);
+        origFromIdx = vis.findIndex((i) => i.id === itemId);
+        if (origFromIdx < 0) return;
+        itemText = vis[origFromIdx].text;
+      }
+
+      const rect = sourceEl.getBoundingClientRect();
+      const grabX = Math.max(0, Math.min(rect.width, startX - rect.left));
+      const grabY = Math.max(0, Math.min(rect.height, startY - rect.top));
+      const overlay = createDragOverlay(sourceEl, rect, slot.accent, grabX, grabY);
+
+      const session: ActiveDragSession = {
+        kind,
+        slotId,
+        itemId,
+        itemText,
+        origSlotOrder: kind === "slot" ? core.slots.map((s) => s.id) : undefined,
+        origFromSlotId: kind === "item" ? slotId : undefined,
+        origFromIdx,
+        grabX,
+        grabY,
+        px: curX,
+        py: curY,
+        prevPx: curX,
+        velX: 0,
+        overlay,
+        lastSwap: null,
+        absorbSlotId: null,
+        activeGroupId: null,
+        rejectReason: null,
+        rafId: 0,
+      };
+      sessionRef.current = session;
+      document.body.classList.add("is-dragging");
+      if (kind === "slot") setDraggingSlotId(slotId);
+      else setDraggingItemId(itemId!);
+
+      const tick = () => {
+        const s = sessionRef.current;
+        if (!s || s !== session) return;
+        const deltaX = s.px - s.prevPx;
+        s.prevPx = s.px;
+        s.velX = s.velX * 0.72 + deltaX * 0.28;
+        const tilt = Math.max(-4.5, Math.min(4.5, s.velX * 0.36));
+        s.overlay.setPose(s.px - s.grabX, s.py - s.grabY, tilt);
+
+        const gridEl = gridRef.current;
+        if (gridEl) {
+          const prevScroll = gridEl.scrollTop;
+          applyAutoScroll(gridEl, s.px, s.py);
+          if (gridEl.scrollTop !== prevScroll) evaluateHit(s);
+        }
+        s.rafId = requestAnimationFrame(tick);
+      };
+      session.rafId = requestAnimationFrame(tick);
+      evaluateHit(session);
+    },
+    [evaluateHit],
+  );
+
+  const finishDrag = useCallback((cancelled: boolean) => {
+    pendingRef.current = null;
+    const s = sessionRef.current;
+    if (!s) return;
+    sessionRef.current = null;
+    cancelAnimationFrame(s.rafId);
+    document.body.classList.remove("is-dragging");
+    setAbsorbSlotId(null);
+    setActiveGroupId(null);
+
+    suppressClick.v = true;
+    window.setTimeout(() => (suppressClick.v = false), 160);
+
+    const gridEl = gridRef.current;
+
+    // 1. Esc / cancel：丝滑恢复到拖拽前原位
+    if (cancelled) {
+      if (s.kind === "slot" && s.origSlotOrder) {
+        flipRef.current?.capture(gridEl, `slot:${s.slotId}`);
+        core.setSlotOrder(s.origSlotOrder);
+      } else if (s.kind === "item" && s.origFromSlotId && s.itemId) {
+        flipRef.current?.capture(gridEl, `item:${s.itemId}`);
+        if (s.slotId !== s.origFromSlotId) {
+          core.moveItemAcross(s.slotId, s.itemId, s.origFromSlotId, s.origFromIdx ?? 0);
+        } else {
+          core.reorderItem(s.origFromSlotId, s.itemId, s.origFromIdx ?? 0);
+        }
+      }
+    }
+
+    // 2. 小方块吸入普通折叠方块
+    if (!cancelled && s.kind === "item" && s.absorbSlotId && s.itemId) {
+      const targetId = s.absorbSlotId;
+      const targetName = core.getSlot(targetId)?.name ?? "";
+      const targetEl = gridEl?.querySelector<HTMLElement>(`.tile-wrap[data-slot-id="${targetId}"]`);
+      const targetRect = targetEl ? getRestRect(targetEl) : null;
+      flipRef.current?.capture(gridEl, `item:${s.itemId}`);
+      const res = core.moveItemAcross(s.slotId, s.itemId, targetId, true);
+      if (res === "ok") {
+        sfx.done();
+        uiRef.current.toast(`已将「${s.itemText}」移入「${targetName}」`);
+        setJustReceivedId(targetId);
+        clearTimeout(receivedTimerRef.current);
+        receivedTimerRef.current = window.setTimeout(() => setJustReceivedId(null), 420);
+        const clearDone = () => {
+          settleCancelRef.current = null;
+          setDraggingItemId(null);
+        };
+        if (targetRect) {
+          settleCancelRef.current = () => {
+            s.overlay.destroy();
+            clearDone();
+          };
+          s.overlay.settle(targetRect, "absorb", clearDone);
+        } else {
+          s.overlay.destroy();
+          clearDone();
+        }
+        return;
+      }
+    }
+
+    // 3. 若松手时停在不可跨组的目标上，轻声提示并弹回原位
+    if (!cancelled && s.rejectReason) {
+      uiRef.current.toast(s.rejectReason);
+    }
+
+    // 4. 常规松手：卡片弹簧滑翔精准落入占位槽
+    const clearDone = () => {
+      settleCancelRef.current = null;
+      setDraggingSlotId(null);
+      setDraggingItemId(null);
+    };
+
+    const landNow = () => {
+      const targetEl =
+        s.kind === "slot"
+          ? gridRef.current?.querySelector<HTMLElement>(`[data-slot-id="${s.slotId}"]`)
+          : gridRef.current?.querySelector<HTMLElement>(`.spread-tile[data-item-id="${s.itemId}"]`);
+      if (!targetEl) {
+        s.overlay.destroy();
+        clearDone();
+        return;
+      }
+      const targetRect = getRestRect(targetEl);
+      settleCancelRef.current = () => {
+        s.overlay.destroy();
+        clearDone();
+      };
+      s.overlay.settle(targetRect, "land", clearDone);
+    };
+
+    // 若刚触发了 Esc 还原，等 React 提交新 DOM 后再测落点坐标
+    if (cancelled) requestAnimationFrame(landNow);
+    else landNow();
+  }, []);
+
+  const startSlotDrag = useCallback(
+    (slotId: string, sourceEl: HTMLElement, e: PointerEvent, startX: number, startY: number) => {
+      pendingRef.current = null;
+      beginDrag("slot", slotId, sourceEl, e.clientX, e.clientY, startX, startY);
+    },
+    [beginDrag],
+  );
+
+  // 稳定的全局指针事件监听（依赖项稳定，绝不在拖拽时反复解绑重绑）
+  useEffect(() => {
+    const gridEl = gridRef.current;
+
+    const onDownGrid = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      // 拆分组组头 → 0 延迟整组拖拽
+      const sHead = target.closest(".spread-head") as HTMLElement | null;
+      if (sHead) {
+        const group = sHead.closest(".spread-group[data-slot-id]") as HTMLElement | null;
+        const slotId = group?.getAttribute("data-slot-id");
+        if (!group || !slotId) return;
+        pendingRef.current = { kind: "slot", slotId, sourceEl: group, startX: e.clientX, startY: e.clientY };
+        return;
+      }
+      // 拆分组小方块 → 0 延迟组内/跨组拖拽
+      const sTile = target.closest(".spread-tile[data-item-id]") as HTMLElement | null;
+      if (sTile) {
+        const slotId = sTile.getAttribute("data-item-slot");
+        const itemId = sTile.getAttribute("data-item-id");
+        if (!slotId || !itemId) return;
+        pendingRef.current = { kind: "item", slotId, itemId, sourceEl: sTile, startX: e.clientX, startY: e.clientY };
+      }
     };
 
     const onMove = (e: PointerEvent) => {
-      const d = drag.current;
-      if (!d) return;
-      if (!d.moved) {
-        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 8) return;
-        d.moved = true;
+      const s = sessionRef.current;
+      if (s) {
+        s.px = e.clientX;
+        s.py = e.clientY;
+        evaluateHit(s);
+        e.preventDefault();
+        return;
       }
-      setGhost({ x: e.clientX, y: e.clientY, info: d });
-      const t = findTarget(e.clientX, e.clientY);
-      hoverRef.current = t;
-      const key = t?.type === "item" ? `item:${t.slotId}:${t.idx}` : t ? `${t.type}:${t.slotId}` : null;
-      setHover(key);
-      e.preventDefault();
-    };
-
-    const onUp = () => {
-      const d = drag.current;
-      drag.current = null;
-      setGhost(null);
-      setHover(null);
-      if (!d || !d.moved) return;
-      suppressClick.v = true;
-      setTimeout(() => (suppressClick.v = false), 150);
-      const t = hoverRef.current;
-      hoverRef.current = null;
-      if (!t) return;
-      if (d.kind === "slot") {
-        if ((t.type === "slot" || t.type === "group") && t.slotId !== d.slotId) {
-          core.insertSlotBefore(d.slotId, t.slotId);
-          sfx.ui();
-        }
-      } else if (d.itemId !== undefined) {
-        if (t.type === "item") {
-          if (t.slotId === d.slotId) {
-            core.reorderItem(d.slotId, d.itemId, t.idx);
-            sfx.ui();
-          } else {
-            const r = core.moveItemAcross(d.slotId, d.itemId, t.slotId, false);
-            if (r === "ok") sfx.done();
-            else ui.toast("正在计时或挂起中的子项不能移动");
-          }
-        } else if ((t.type === "slot" || t.type === "group") && t.slotId !== d.slotId) {
-          const r = core.moveItemAcross(d.slotId, d.itemId, t.slotId, true);
-          if (r === "ok") sfx.done();
-          else ui.toast("正在计时或挂起中的子项不能移动");
-        }
+      const p = pendingRef.current;
+      if (!p) return;
+      if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) >= DRAG_THRESHOLD) {
+        pendingRef.current = null;
+        beginDrag(p.kind, p.slotId, p.sourceEl, e.clientX, e.clientY, p.startX, p.startY, p.itemId);
+        e.preventDefault();
       }
     };
 
-    // 捕获阶段：拖拽手柄（方块头部 / 组头）抢先接管，屏蔽方块自身的手势
-    const onDownCapture = (e: PointerEvent) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      const head = (e.target as HTMLElement).closest(".tile-head, .spread-head") as HTMLElement | null;
-      const sub = (e.target as HTMLElement).closest(".spread-tile") as HTMLElement | null;
-      if (!head && !sub) return;
-      let info: DragInfo | null = null;
-      if (head) {
-        // data-drop-slot 在 .tile-wrap 上（组头在 .spread-group 上，data-drop-group 同值）
-        const host = head.closest("[data-drop-slot], [data-drop-group]") as HTMLElement | null;
-        const slotId = host?.getAttribute("data-drop-slot") ?? host?.getAttribute("data-drop-group");
-        const name = slotId ? core.getSlot(slotId)?.name : undefined;
-        if (!slotId || !name) return;
-        info = { kind: "slot", slotId, label: name, accent: core.getSlot(slotId)!.accent };
-        e.stopPropagation(); // 头部拖动不触发方块自身的开始/浏览手势
-      } else if (sub) {
-        const slotId = sub.getAttribute("data-drop-item")!;
-        const idx = Number(sub.getAttribute("data-idx"));
-        const slot = core.getSlot(slotId);
-        const it = slot ? core.visibleItems(slot)[idx] : undefined;
-        if (!slot || !it) return;
-        info = { kind: "item", slotId, itemId: it.id, idx, label: it.text, accent: slot.accent };
+    const onUp = () => finishDrag(false);
+    const onCancel = () => finishDrag(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && sessionRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        finishDrag(true);
       }
-      drag.current = { ...info!, startX: e.clientX, startY: e.clientY, moved: false };
     };
 
-    window.addEventListener("pointermove", onMove);
+    gridEl?.addEventListener("pointerdown", onDownGrid);
+    window.addEventListener("pointermove", onMove, { passive: false });
     window.addEventListener("pointerup", onUp);
-    gridRef.current?.addEventListener("pointerdown", onDownCapture, true);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      gridEl?.removeEventListener("pointerdown", onDownGrid);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      gridRef.current?.removeEventListener("pointerdown", onDownCapture, true);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  });
+  }, [beginDrag, evaluateHit, finishDrag]);
 
-  const dropHint = (key: string, cls: string) => (hover === key ? ` ${cls}` : "");
+  const bridge = useMemo<DragBridge>(
+    () => ({
+      draggingSlotId,
+      draggingItemId,
+      absorbSlotId,
+      activeGroupId,
+      justReceivedId,
+      startSlotDrag,
+      captureFlip,
+    }),
+    [draggingSlotId, draggingItemId, absorbSlotId, activeGroupId, justReceivedId, startSlotDrag, captureFlip],
+  );
 
   return (
-    <div
-      ref={gridRef}
-      className="tile-grid"
-      onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
-        e.preventDefault();
-        ui.openCtx(e.clientX, e.clientY, "面板", [
-          { label: "＋ 新增一个方块", fn: () => ui.openSlotEditor(null) },
-          { label: "📥 导入今日任务（表格 / CSV / MD）", fn: () => ui.openImport() },
-        ]);
-      }}
-    >
-      {slots.map((s) =>
-        s.spread === "h" || s.spread === "v" ? (
-          <SpreadGroup key={s.id} slot={s} dir={s.spread} hoverKey={`group:${s.id}`} dropHint={dropHint} />
-        ) : (
-          <Tile key={s.id} slotId={s.id} asym={asym} hoverKey={`slot:${s.id}`} dropHint={dropHint} />
-        ),
-      )}
-      {slots.length < 12 && (
-        <button className="tile-add" onClick={() => ui.openSlotEditor(null)}>
-          <span>＋</span>新增方块
-        </button>
-      )}
-      {ghost && (
-        <div className="drag-ghost" style={{ left: ghost.x + 10, top: ghost.y + 8, borderColor: ghost.info.accent }}>
-          {ghost.info.label}
-        </div>
-      )}
-    </div>
+    <DragContext.Provider value={bridge}>
+      <div
+        ref={gridRef}
+        className="tile-grid"
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
+          e.preventDefault();
+          ui.openCtx(e.clientX, e.clientY, "面板", [
+            { label: "＋ 新增一个方块", fn: () => ui.openSlotEditor(null) },
+            { label: "📥 导入今日任务（表格 / CSV / MD）", fn: () => ui.openImport() },
+          ]);
+        }}
+      >
+        {slots.map((s) =>
+          s.spread === "h" || s.spread === "v" ? (
+            <SpreadGroup key={s.id} slot={s} dir={s.spread} />
+          ) : (
+            <Tile key={s.id} slotId={s.id} asym={asym} />
+          ),
+        )}
+        {slots.length < 12 && (
+          <button className="tile-add" data-flip-id="tile-add" onClick={() => ui.openSlotEditor(null)}>
+            <span>＋</span>新增方块
+          </button>
+        )}
+      </div>
+    </DragContext.Provider>
   );
 }

@@ -333,10 +333,10 @@ export function App() {
             <span className="kbd">长按</span> 运行格收工清栈 · 空闲格编辑
           </span>
           <span className="cheat">
-            <span className="kbd">拖方块头部</span> 调整方块 / 整组位置
+            <span className="kbd">拖动方块 / 组头</span> 随意排位（拖头部立刻起，主体长按微浮或拖出边界也可拖，Esc 取消）
           </span>
           <span className="cheat">
-            <span className="kbd">拖小方块</span> 组内重排，或拖到别的组
+            <span className="kbd">拖小方块</span> 组内重排 · 拖进别组精准插位 · 拖进折叠方块吸入
           </span>
           <span className="cheat">
             <span className="kbd">双击方块 / 组头</span> 编辑（含子项拆分方向）

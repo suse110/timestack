@@ -142,5 +142,31 @@ const added2 = c.addSlot({ name: "临时方块", accent: "#fff", accentBg: "#000
 check("addSlot 带全部参数", added2.spread === "h" && added2.weeklyGoalMin === 120 && added2.items.length === 2);
 c.deleteSlot(added2.id);
 
+// 12. 自由拖拽排序：moveSlotTo（相邻后移 / 拖到末尾 / 拖回首位）/ setSlotOrder
+const origOrder = c.slots.map((s) => s.id);
+const firstId = origOrder[0];
+const secondId = origOrder[1];
+check("相邻后移（0→1）互换成功", c.moveSlotTo(firstId, 1) && c.slots[0].id === secondId && c.slots[1].id === firstId);
+check("拖到末尾成功", c.moveSlotTo(firstId, c.slots.length - 1) && c.slots[c.slots.length - 1].id === firstId);
+check("拖回首位成功", c.moveSlotTo(firstId, 0) && c.slots[0].id === firstId);
+check("同位置移动返回 false 不空触发", c.moveSlotTo(firstId, 0) === false);
+c.moveSlotTo(firstId, 2);
+c.setSlotOrder(origOrder);
+check("setSlotOrder 一键还原顺序", c.slots.map((s) => s.id).join(",") === origOrder.join(","));
+
+// 13. 组内重排保持选中项 + 跨组精准下标 / 重名拦截 / 末项防移空
+const solo = c.addSlot({ name: "单子项组", accent: "#aaa", accentBg: "#111", items: ["独苗"] });
+const targetSlot = c.slots[0];
+check("仅剩 1 条子项的方块不能移空", c.moveItemAcross(solo.id, solo.items[0].id, targetSlot.id, 0) === "last_item");
+const dupItem = c.addItem(solo.id, c.visibleItems(targetSlot)[0].text);
+check("目标组已有同名子项被拦截", !!dupItem && c.moveItemAcross(solo.id, dupItem.id, targetSlot.id, 0) === "duplicate");
+const uniqueItem = c.addItem(solo.id, "精准插入测试项");
+check("跨组按数字下标精准插入到第 1 位", !!uniqueItem && c.moveItemAcross(solo.id, uniqueItem.id, targetSlot.id, 1) === "ok" && c.visibleItems(targetSlot)[1].id === uniqueItem.id);
+// 组内重排：把刚插在第 1 位的项移到第 0 位，且若目标方块正在选中原第 0 项则保持指向它
+const keptId = c.visibleItems(targetSlot)[0].id;
+targetSlot.index = 0;
+check("reorderItem 移动且保持选中项不串位", c.reorderItem(targetSlot.id, uniqueItem.id, 0) && c.visibleItems(targetSlot)[0].id === uniqueItem.id && c.currentItem(targetSlot).id === keptId);
+c.deleteSlot(solo.id);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
