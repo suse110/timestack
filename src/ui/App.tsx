@@ -10,6 +10,7 @@ import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
 import { Modals, type ModalState } from "./Modals";
 import { tapSlot } from "../store/actions";
+import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
@@ -18,14 +19,28 @@ interface Settings {
   sound: boolean;
   layout: Layout;
   ai: typeof DEFAULT_AI_CONFIG;
+  /** 用户保存的自定义模板（内置模板不在这里） */
+  userTemplates: Template[];
+  /** 按星期自动切换：工作日与周末分别用哪个模板名 */
+  autoTemplate: { enabled: boolean; weekday: string; weekend: string };
+  /** 上次自动应用模板的日期，避免一天内反复重置 */
+  lastAutoDate: string;
 }
 
 const SETTINGS_KEY = "timestack.settings.v1";
+const DEFAULT_SETTINGS: Settings = {
+  sound: true,
+  layout: "normal",
+  ai: DEFAULT_AI_CONFIG,
+  userTemplates: [],
+  autoTemplate: { enabled: false, weekday: "工作日", weekend: "休息日" },
+  lastAutoDate: "",
+};
 const loadSettings = (): Settings => {
   try {
-    return { sound: true, layout: "normal", ai: DEFAULT_AI_CONFIG, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
   } catch {
-    return { sound: true, layout: "normal", ai: DEFAULT_AI_CONFIG };
+    return { ...DEFAULT_SETTINGS };
   }
 };
 
@@ -51,11 +66,38 @@ export function App() {
   useEffect(() => setSoundEnabled(settings.sound), [settings.sound]);
   useEffect(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)), [settings]);
 
+  const allTemplates = useMemo(() => [...BUILTIN_TEMPLATES, ...settings.userTemplates], [settings.userTemplates]);
+
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(null), 2500);
   }, []);
+
+  const applyTemplate = useCallback(
+    (name: string) => {
+      const t = [...BUILTIN_TEMPLATES, ...settings.userTemplates].find((x) => x.name === name);
+      if (!t) {
+        toast(`找不到模板「${name}」`);
+        return;
+      }
+      core.replaceSlots(structuredClone(t.slots).map((s) => ({ ...s, id: `${t.name}_${s.id}` })));
+      sfx.done();
+      toast(`已应用模板「${name}」（${t.slots.length} 个方块）`);
+    },
+    [settings.userTemplates, toast],
+  );
+
+  // 按星期自动切换模板：每天首次打开时应用对应模板
+  useEffect(() => {
+    if (!ready || !settings.autoTemplate.enabled) return;
+    const today = dateKey(Date.now());
+    if (settings.lastAutoDate === today) return;
+    const target = isWeekend() ? settings.autoTemplate.weekend : settings.autoTemplate.weekday;
+    setSettings((s) => ({ ...s, lastAutoDate: today }));
+    if (target) applyTemplate(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, settings.autoTemplate.enabled, settings.lastAutoDate]);
 
   const ui = useMemo<UiApi>(
     () => ({
@@ -258,7 +300,7 @@ export function App() {
         </div>
 
         {modal && <Modals state={modal} />}
-        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
+        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} applyTemplate={applyTemplate} toast={toast} />}
 
         {ctx && (
           <div
@@ -290,10 +332,23 @@ export function App() {
   );
 }
 
-function SettingsDialog({ settings, onChange, onClose }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void }) {
+function SettingsDialog({ settings, onChange, onClose, allTemplates, applyTemplate, toast }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; applyTemplate: (name: string) => void; toast: (m: string) => void }) {
   const core2 = useCore();
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
+  const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
+
+  const saveCurrentAsTemplate = () => {
+    const name = window.prompt("模板名称：", `自定义 ${settings.userTemplates.length + 1}`);
+    if (!name?.trim()) return;
+    if ([...BUILTIN_TEMPLATES, ...settings.userTemplates].some((t) => t.name === name.trim())) {
+      toast("已有同名模板");
+      return;
+    }
+    set({ userTemplates: [...settings.userTemplates, { name: name.trim(), builtin: false, slots: structuredClone(core2.slots) }] });
+    toast(`已保存模板「${name.trim()}」`);
+  };
+
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
@@ -304,6 +359,64 @@ function SettingsDialog({ settings, onChange, onClose }: { settings: Settings; o
           </button>
         </div>
         <div className="modal-body">
+          <div className="field">
+            模板（应用会整体替换方块；历史记录保留，按名称快照统计）
+            <div className="tpl-list">
+              {allTemplates.map((t) => (
+                <div key={t.name} className="tpl-row">
+                  <button className="mini" onClick={() => applyTemplate(t.name)} title={`应用「${t.name}」（${t.slots.length} 个方块）`}>
+                    应用
+                  </button>
+                  <span className="tpl-name">
+                    {t.name}
+                    <span className="muted"> {t.slots.length} 方块{t.builtin ? " · 内置" : ""}</span>
+                  </span>
+                  {!t.builtin && (
+                    <button
+                      className="mini danger"
+                      onClick={() => {
+                        set({ userTemplates: settings.userTemplates.filter((x) => x.name !== t.name) });
+                        toast(`已删除模板「${t.name}」`);
+                      }}
+                    >
+                      删
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <button className="mini" onClick={saveCurrentAsTemplate}>
+              ＋ 把当前方块保存为模板
+            </button>
+          </div>
+          <label className="chk">
+            <input
+              type="checkbox"
+              checked={settings.autoTemplate.enabled}
+              onChange={(e) => setAuto({ enabled: e.target.checked })}
+            />
+            按星期自动切换（周一至周五用工作日模板，周六日用休息日模板；当天首次打开时应用）
+          </label>
+          {settings.autoTemplate.enabled && (
+            <div className="row">
+              <label className="field">
+                工作日模板
+                <select className="input" value={settings.autoTemplate.weekday} onChange={(e) => setAuto({ weekday: e.target.value })}>
+                  {allTemplates.map((t) => (
+                    <option key={t.name}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                休息日模板
+                <select className="input" value={settings.autoTemplate.weekend} onChange={(e) => setAuto({ weekend: e.target.value })}>
+                  {allTemplates.map((t) => (
+                    <option key={t.name}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <label className="chk">
             <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
             操作音效

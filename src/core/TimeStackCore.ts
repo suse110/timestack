@@ -523,6 +523,15 @@ export class TimeStackCore {
     this.emit();
   }
 
+  /** 用一套模板整体替换方块。正在计时/挂起的任务若属于被替换掉的方块则先落盘再清掉 */
+  replaceSlots(newSlots: Slot[]) {
+    if (this.active) this.commitActive(this.now(), true);
+    const keepIds = new Set(newSlots.map((s) => s.id));
+    this.stack = this.stack.filter((e) => keepIds.has(e.slotId));
+    this.slots = newSlots;
+    this.emit();
+  }
+
   /* ------------------------------------------------------------------ */
   /* 时间校准                                                            */
   /* ------------------------------------------------------------------ */

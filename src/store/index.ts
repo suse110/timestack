@@ -69,7 +69,8 @@ export async function initStore(): Promise<"tauri" | "localStorage"> {
     repo = new LocalStorageRepo();
   }
   const snapshot = await repo.load();
-  core.load(snapshot ?? emptySnapshot());
+  // 数据库里还没有方块（首次使用或旧版本从未保存成功）时，用默认模板兜底
+  core.load(snapshot && snapshot.slots.length > 0 ? snapshot : emptySnapshot());
   knownSegmentIds = new Set(core.segments.map((s) => s.id));
   core.subscribe(schedulePersist);
   return repo instanceof TauriRepo ? "tauri" : "localStorage";

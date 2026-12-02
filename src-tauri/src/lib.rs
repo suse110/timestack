@@ -3,18 +3,11 @@
 //! 不含任何业务规则 —— 规则全部在前端 `src/core` 的状态机里，手机端和硬件端以后共用。
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{Manager, State};
 
 struct Db(Mutex<Connection>);
-
-#[derive(Deserialize)]
-struct SaveArgs {
-    snapshot: Value,
-    deleted_segment_ids: Vec<String>,
-}
 
 struct SegRow {
     id: String,
@@ -139,10 +132,11 @@ fn db_load(db: State<'_, Db>) -> Result<Value, String> {
     }))
 }
 
-/// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行
+/// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行。
+/// Tauri 自动把前端传的 camelCase `deletedSegmentIds` 映射到 `deleted_segment_ids`。
 #[tauri::command]
-fn db_save(db: State<'_, Db>, args: SaveArgs) -> Result<(), String> {
-    let s = args.snapshot;
+fn db_save(db: State<'_, Db>, snapshot: Value, deleted_segment_ids: Vec<String>) -> Result<(), String> {
+    let s = snapshot;
     let mut conn = db.0.lock().map_err(|e| e.to_string())?;
     init_db(&conn).map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -184,7 +178,7 @@ fn db_save(db: State<'_, Db>, args: SaveArgs) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         }
     }
-    for id in &args.deleted_segment_ids {
+    for id in &deleted_segment_ids {
         tx.execute("DELETE FROM segments WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
     }
 

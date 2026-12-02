@@ -1011,6 +1011,26 @@ select.field,
   font-size: 11.5px;
   color: var(--text2);
 }
+.tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.tpl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tpl-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .swatches {
   display: flex;
   gap: 8px;
