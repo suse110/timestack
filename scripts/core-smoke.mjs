@@ -96,5 +96,51 @@ check("报表有分类汇总", rep.slotTotals.length > 0 && rep.totalMs > 0);
 const rows = m.parseTasks("核心研发\t补单测\n临时答疑\t回消息\n随便一条", c.slots);
 check("导入按分类匹配方块", rows[0].targetSlotId === "dev" && rows[1].targetSlotId === "interrupt" && rows[2].targetSlotId === c.slots[0].id);
 
+// 8. 同名子项防串：addItem 拒绝同方块重名；跨方块同名互不影响
+const dup = c.addItem("study", "看技术书");
+check("同方块重名子项被拒绝", dup === null);
+const okSame = c.addItem("dev", "看技术书");
+check("跨方块同名允许", okSame !== null);
+
+// 9. 跨组移动：正在计时/挂起的子项按方块 id 精确拦截（不能只比名字）
+// 清场：结束一切活动和挂起（走正规入口，避免状态残留）
+c.tap("study"); // 结束当前 study 计时
+c.stack = []; c.active = null;
+const nameShared = "看技术书";
+// study 里此时应有一条空闲的「看技术书」（用例 8 从 dev 加进来同名后原有一条）
+const studyShared = c.visibleItems(c.getSlot("study")).find((it) => it.text === nameShared);
+check("study 里有同名子项且空闲", !!studyShared);
+// 计时它 → 挂起它 → 移动应被拦
+c.tap("study"); adv(1);
+const si2 = c.visibleItems(c.getSlot("study")).findIndex((it) => it.id === studyShared.id);
+while (c.getSlot("study").index !== si2) c.scroll("study", 1);
+check("滚轮已对准目标子项", c.currentItem(c.getSlot("study")).text === nameShared);
+// 对准后单点 = 切到该子项（计时中切走会被当作切换，这里直接打断产生挂起）
+c.tap("study", "interrupt"); // 原活动项挂起，看技术书成为活动
+check("看技术书正在计时", c.active?.itemName === nameShared);
+check("计时中的子项不能移动", c.moveItemAcross("study", studyShared.id, "dev") === "running");
+c.stack = []; c.active = null;
+
+// 10. replaceSlots：应用模板不中断正在计时的任务（按方块名+子项名接力）
+c.tap("dev"); adv(5);
+const beforeName = c.active.itemName;
+const beforeStart = c.active.startMs;
+const fresh = m.defaultSlots();
+c.replaceSlots(fresh.map((s) => ({ ...s, id: "tpl_" + s.id })));
+check(
+  "应用模板时正在计时的任务被接力",
+  c.active !== null && c.active.itemName === beforeName && c.active.startMs === beforeStart && c.active.slotId.startsWith("tpl_"),
+  `active=${c.active?.itemName}/${c.active?.slotId}`,
+);
+check("接力后方块存在且滚轮对准运行项", c.getSlot(c.active.slotId) !== undefined && c.getSlot(c.active.slotId).index >= 0);
+c.discardActive();
+
+// 11. 编辑方块路径（updateSlot spread / weeklyGoal / addSlot 扩展参数）
+c.updateSlot("tpl_dev", { spread: "v", weeklyGoalMin: 600 });
+check("updateSlot 支持拆分与周目标", c.getSlot("tpl_dev").spread === "v" && c.getSlot("tpl_dev").weeklyGoalMin === 600);
+const added2 = c.addSlot({ name: "临时方块", accent: "#fff", accentBg: "#000", items: ["a", "b"], isMajor: false, spread: "h", weeklyGoalMin: 120 });
+check("addSlot 带全部参数", added2.spread === "h" && added2.weeklyGoalMin === 120 && added2.items.length === 2);
+c.deleteSlot(added2.id);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

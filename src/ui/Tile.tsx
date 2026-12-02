@@ -159,6 +159,7 @@ function useGestures(slotId: string) {
           label: `🗑 删除方块「${slot.name}」`,
           danger: true,
           fn: () => {
+            if (!window.confirm(`确定删除「${slot.name}」？历史记录会保留，但方块本身无法恢复。`)) return;
             const r = core.deleteSlot(slotId);
             ui.toast(r.ok ? `已删除「${r.name}」` : r.err);
           },

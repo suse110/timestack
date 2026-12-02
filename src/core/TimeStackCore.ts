@@ -182,7 +182,8 @@ export class TimeStackCore {
     return `S${this.sessionSeq}`;
   }
 
-  private syncSlotToItem(slotId: string, itemName: string) {
+  /** 把滚轮同步定位到指定子项名（供编辑方块后恢复位置） */
+  syncSlotToItem(slotId: string, itemName: string) {
     const slot = this.getSlot(slotId);
     if (!slot) return;
     const idx = this.visibleItems(slot).findIndex((it) => it.text === itemName);
@@ -448,11 +449,14 @@ export class TimeStackCore {
     this.emit();
   }
 
-  /** 在方块里加一条子项。toFront 时放到滚轮最前并选中 */
+  /** 在方块里加一条子项。toFront 时放到滚轮最前并选中。
+   *  返回 null 的情况：方块不存在 / 名字为空 / 与本方块现有未完成子项重名。
+   *  重名必须拒绝：计时与挂起状态靠「方块 id + 子项名」识别，重名会串。 */
   addItem(slotId: string, text: string, opts: { source?: SubItem["source"]; toFront?: boolean } = {}): SubItem | null {
     const slot = this.getSlot(slotId);
     const clean = text.trim();
     if (!slot || !clean) return null;
+    if (this.visibleItems(slot).some((it) => it.text === clean)) return null;
     const item: SubItem = {
       id: uid("I"),
       text: clean,
@@ -470,15 +474,15 @@ export class TimeStackCore {
     return item;
   }
 
-  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean }): Slot {
+  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
     const slot: Slot = {
       id: uid("slot_"),
       name: input.name.trim() || "新方块",
       accent: input.accent,
       accentBg: input.accentBg,
       isMajor: !!input.isMajor,
-      weeklyGoalMin: null,
-      spread: "none",
+      weeklyGoalMin: input.weeklyGoalMin ?? null,
+      spread: input.spread ?? "none",
       items: (input.items?.length ? input.items : [input.name]).map((text) => ({
         id: uid("I"),
         text,
@@ -553,6 +557,7 @@ export class TimeStackCore {
 
   /**
    * 把子项移到另一个方块（跨组拖拽）。正在计时或挂起中的子项不允许移动。
+   * 用 itemId 精确判断（不同方块可能有同名子项，不能只比名字）。
    * 返回 "ok" | "running" | "missing"
    */
   moveItemAcross(fromSlotId: string, itemId: string, toSlotId: string, toFront = true): "ok" | "running" | "missing" {
@@ -562,8 +567,8 @@ export class TimeStackCore {
     const idx = from.items.findIndex((i) => i.id === itemId);
     if (idx < 0) return "missing";
     const target = from.items[idx];
-    if (this.active?.itemName === target.text) return "running";
-    if (this.stack.some((e) => e.itemName === target.text)) return "running";
+    if (this.active?.slotId === fromSlotId && this.active.itemName === target.text) return "running";
+    if (this.stack.some((e) => e.slotId === fromSlotId && e.itemName === target.text)) return "running";
     from.items.splice(idx, 1);
     from.index = Math.max(0, Math.min(from.index, this.visibleItems(from).length - 1));
     if (toFront) {
@@ -588,9 +593,24 @@ export class TimeStackCore {
 
   /** 用一套模板整体替换方块。正在计时/挂起的任务若属于被替换掉的方块则先落盘再清掉 */
   replaceSlots(newSlots: Slot[]) {
-    if (this.active) this.commitActive(this.now(), true);
-    const keepIds = new Set(newSlots.map((s) => s.id));
-    this.stack = this.stack.filter((e) => keepIds.has(e.slotId));
+    // 尽量保住正在进行的计时：新方块里若有同名子项则接力，否则才落盘
+    if (this.active) {
+      const heir = newSlots.find((s) => s.name === this.active!.slotName && s.items.some((it) => !it.done && it.text === this.active!.itemName));
+      if (heir) {
+        this.active.slotId = heir.id;
+        this.syncSlotToItem(heir.id, this.active.itemName);
+      } else {
+        this.commitActive(this.now(), false);
+      }
+    }
+    // 挂起栈同理：找得到接力的就留着，找不到的直接丢弃（不落盘，因为它们本来就没结束）
+    const byName = new Map(newSlots.map((s) => [s.name, s]));
+    this.stack = this.stack
+      .map((e) => {
+        const heir = byName.get(e.slotName);
+        return heir && heir.items.some((it) => !it.done && it.text === e.itemName) ? { ...e, slotId: heir.id } : null;
+      })
+      .filter((x): x is StackEntry => x !== null);
     this.slots = newSlots;
     this.emit();
   }

@@ -21,7 +21,7 @@ function findGaps(list: Segment[], spanStart: number, spanEnd: number): Gap[] {
   return gaps;
 }
 
-export function TodayView({ dayStart, onPrevDay, onNextDay }: { dayStart: number; onPrevDay: () => void; onNextDay: () => void }) {
+export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStart: number; onPrevDay: () => void; onNextDay: () => void; onToday: () => void }) {
   const c = useCore();
   const ui = useUi();
   const now = useNow();
@@ -84,6 +84,11 @@ export function TodayView({ dayStart, onPrevDay, onNextDay }: { dayStart: number
           <button className="mini" disabled={isToday} onClick={onNextDay}>
             后一天 ›
           </button>
+          {!isToday && (
+            <button className="mini accent" onClick={onToday}>
+              回到今天
+            </button>
+          )}
           <button className="mini" onClick={() => setDetailOpen((v) => !v)}>
             {detailOpen ? "收起明细" : "逐段明细"}
           </button>
@@ -226,6 +231,8 @@ function SegmentRow({ seg, color, slotLabel, flash }: { seg: Segment; color: str
           <button
             className="mini danger"
             onClick={() => {
+              // 删除的是一条真实的时间记录，不可撤销，确认一下
+              if (!window.confirm(`删除这段记录？\n${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)} ${seg.itemName}（${fmtDur(seg.endMs - seg.startMs)}）`)) return;
               core.deleteSegment(seg.id);
               ui.toast("已删除这段记录");
             }}

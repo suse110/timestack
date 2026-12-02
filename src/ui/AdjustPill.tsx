@@ -68,7 +68,8 @@ export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>
       hint = p.hint;
       warn = p.mode !== "free" && p.mode !== "fill_gap";
     }
-    btn = min > 0 && plan ? (plan.borrowMin > 0 && plan.mode !== "gap_plus_borrow" ? `确认划出 ${plan.effectiveMin}m` : `确认往前补 ${plan.effectiveMin}m`) : "往前补 0m";
+    // 只要这次操作会改动上一条记录（borrowMin > 0），按钮就明说「划出」，让副作用可见
+    btn = min > 0 && plan ? (plan.borrowMin > 0 ? `确认划出 ${plan.effectiveMin}m` : `确认往前补 ${plan.effectiveMin}m`) : "往前补 0m";
   } else if (seg) {
     if (min > 0) hint = `结束时间从 ${fmtClock(seg.endMs)} 扣到 ${fmtClock(Math.max(seg.startMs + 60000, seg.endMs - min * 60000))}`;
     else hint = maxMin > 0 ? `最多可扣回 ${maxMin}m` : "这段太短，无需调整";

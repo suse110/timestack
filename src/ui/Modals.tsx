@@ -22,7 +22,8 @@ function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
   children: ReactNode;
   footer?: ReactNode;
   saveText: string;
-  onSave: () => void | false;
+  /** 返回 false（或假值）= 校验未过，弹窗保留；其余视为保存成功并自动关闭 */
+  onSave: () => void | boolean;
   wide?: boolean;
 }) {
   const ui = useUi();
@@ -43,7 +44,14 @@ function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
             <button className="mini" onClick={ui.closeModal}>
               取消
             </button>
-            <button className="primary" onClick={onSave}>
+            <button
+              className="primary"
+              onClick={() => {
+                // onSave 返回 false = 校验未过，弹窗保留让用户修改；否则保存后自动关闭
+                if (onSave() === false) return;
+                ui.closeModal();
+              }}
+            >
               {saveText}
             </button>
           </div>
@@ -74,6 +82,19 @@ export function Modals({ state }: { state: ModalState }) {
 interface TplTileDraft {
   name: string;
   itemsText: string;
+}
+
+/** 时间输入框 <-> 当天时间戳（补录空白用） */
+function toTimeInput(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function fromTimeInput(v: string, fallback: number): number {
+  const m = /^(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return fallback;
+  const d = new Date(fallback);
+  d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  return d.getTime();
 }
 
 /** 模板编辑器：可编辑任意模板（内置模板编辑后会保存为同名用户模板并优先生效） */
@@ -176,7 +197,21 @@ function NoteModal({ segId }: { segId: string }) {
         ui.toast("备注已保存");
       }}
     >
-      <input className="input" autoFocus value={val} onChange={(e) => setVal(e.target.value)} placeholder="例如：定位到 DMA 抢占根因，已验证" onKeyDown={(e) => e.key === "Enter" && core.setNote(segId, val)} />
+      <input
+        className="input"
+        autoFocus
+        value={val}
+        onChange={(e) => setVal(e.target.value)}
+        placeholder="例如：定位到 DMA 抢占根因，已验证"
+        onKeyDown={(e) => {
+          // Enter = 保存并关闭，和点「保存备注」一致
+          if (e.key === "Enter") {
+            core.setNote(segId, val);
+            ui.toast("备注已保存");
+            ui.closeModal();
+          }
+        }}
+      />
     </Modal>
   );
 }
@@ -197,6 +232,9 @@ function ImportModal({ prefill }: { prefill?: string }) {
     setRows(parseTasks(text, core.slots));
   };
 
+  // 预览里把「会新建几个方块」说清楚，别让用户点完才发现面板多了一堆方块
+  const newSlots = [...new Set(rows.filter((r) => r.targetSlotId.startsWith("__NEW__:")).map((r) => r.category))];
+
   return (
     <Modal
       wide
@@ -208,8 +246,10 @@ function ImportModal({ prefill }: { prefill?: string }) {
           ui.toast("没有可导入的任务");
           return false;
         }
+        if (newSlots.length && !window.confirm(`有 ${newSlots.length} 个分类在现有方块里找不到，将自动新建方块：\n${newSlots.join("、")}\n\n继续？`)) return false;
         const created = new Map<string, string>();
-        // 倒序插到最前，保持粘贴时的上下顺序
+        let skipped = 0;
+        // 倒序插到最前，保持粘贴时的上下顺序；与目标方块现有子项重名的条目会被跳过
         for (let i = rows.length - 1; i >= 0; i--) {
           const r = rows[i];
           let id = r.targetSlotId;
@@ -221,10 +261,14 @@ function ImportModal({ prefill }: { prefill?: string }) {
             }
             id = created.get(name)!;
           }
-          core.addItem(id, r.task, { source: "import", toFront: true });
+          if (!core.addItem(id, r.task, { source: "import", toFront: true })) skipped++;
         }
         sfx.done();
-        ui.toast(`已导入 ${rows.length} 条任务`);
+        ui.toast(
+          skipped
+            ? `导入 ${rows.length - skipped} 条，${skipped} 条与方块里已有子项重名被跳过`
+            : `已导入 ${rows.length} 条任务${created.size ? `，新建 ${created.size} 个方块` : ""}`,
+        );
       }}
       footer={
         <button className="mini" onClick={() => rebuild(SAMPLE)}>
@@ -233,6 +277,20 @@ function ImportModal({ prefill }: { prefill?: string }) {
       }
     >
       <textarea className="textarea" value={raw} onChange={(e) => rebuild(e.target.value)} placeholder={"在这里 Ctrl+V 粘贴\n核心研发<Tab>排查 SPI DMA 丢包\n会议同步<Tab>需求评审会"} />
+      {rows.length > 0 && newSlots.length > 0 && (
+        <div className="imp-notice">
+          <span>
+            有 <b>{newSlots.length}</b> 个分类在现有方块里找不到，会自动新建：{newSlots.join("、")}
+          </span>
+          <button
+            className="mini"
+            onClick={() => setRows(rows.map((r) => (r.targetSlotId.startsWith("__NEW__:") ? { ...r, targetSlotId: core.slots[0]?.id ?? "" } : r)))}
+            title={`把这些任务全部归入「${core.slots[0]?.name ?? ""}」`}
+          >
+            不新建，全部归入「{core.slots[0]?.name ?? "第一个方块"}」
+          </button>
+        </div>
+      )}
       <div className="imp-list">
         {rows.length === 0 && <span className="muted pad">粘贴后这里会显示每条任务将进入哪个方块</span>}
         {rows.map((r, i) => (
@@ -265,18 +323,36 @@ function GapModal({ startMs, endMs }: { startMs: number; endMs: number }) {
   const [slotId, setSlotId] = useState(core.slots[0]?.id ?? "");
   const [item, setItem] = useState(() => (core.slots[0] ? core.currentItem(core.slots[0]).text : ""));
   const [note, setNote] = useState("");
+  // 空白段往往不是整段都在干活（比如 40 分钟空白里只有 25 分钟在做事），允许微调起止
+  const [start, setStart] = useState(startMs);
+  const [end, setEnd] = useState(endMs);
+  const clampStart = (v: number) => setStart(Math.max(startMs, Math.min(v, end - 60000)));
+  const clampEnd = (v: number) => setEnd(Math.max(start + 60000, Math.min(v, endMs)));
   return (
     <Modal
-      title={`补录 ${fmtClock(startMs)}–${fmtClock(endMs)}`}
-      desc={`这段 ${fmtDur(endMs - startMs)} 没有记录，直接补到某个方块：`}
+      title={`补录 ${fmtClock(startMs)}–${fmtClock(endMs)} 的空白`}
+      desc={`这段共 ${fmtDur(endMs - startMs)} 没有记录。补进来多少由下面的起止时间决定：`}
       saveText="补录"
       onSave={() => {
         if (!item.trim()) return false;
-        core.insertSegment({ startMs, endMs, slotId, itemName: item.trim(), note });
+        core.insertSegment({ startMs: start, endMs: end, slotId, itemName: item.trim(), note });
         sfx.done();
-        ui.toast("已补录");
+        ui.toast(`已补录 ${fmtDur(end - start)} 的「${item.trim()}」`);
       }}
     >
+      <div className="field">
+        实际时间段（可拖动微调；空白里没做事的部分留空即可）
+        <div className="row">
+          <input type="time" className="input" value={toTimeInput(start)} onChange={(e) => clampStart(fromTimeInput(e.target.value, start))} step={60} />
+          <span className="muted" style={{ alignSelf: "center" }}>
+            至
+          </span>
+          <input type="time" className="input" value={toTimeInput(end)} onChange={(e) => clampEnd(fromTimeInput(e.target.value, end))} step={60} />
+          <span className="mono muted" style={{ alignSelf: "center", whiteSpace: "nowrap" }}>
+            {fmtDur(end - start)}
+          </span>
+        </div>
+      </div>
       <select
         className="input"
         value={slotId}
@@ -304,16 +380,21 @@ function ItemModal({ slotId }: { slotId: string }) {
   const slot = core.getSlot(slotId);
   const [text, setText] = useState("");
   const [toFront, setToFront] = useState(true);
+  const add = (): boolean => {
+    if (!text.trim()) return false;
+    if (!core.addItem(slotId, text, { toFront })) {
+      ui.toast(`「${slot?.name}」里已经有一条「${text.trim()}」了，换个名字`);
+      return false;
+    }
+    sfx.done();
+    ui.toast(`已添加到「${slot?.name}」`);
+    return true;
+  };
   return (
     <Modal
       title={`给「${slot?.name ?? ""}」新增一条子项`}
       saveText="添加"
-      onSave={() => {
-        if (!text.trim()) return false;
-        core.addItem(slotId, text, { toFront });
-        sfx.done();
-        ui.toast(`已添加到「${slot?.name}」`);
-      }}
+      onSave={add}
     >
       <input
         className="input"
@@ -322,11 +403,7 @@ function ItemModal({ slotId }: { slotId: string }) {
         onChange={(e) => setText(e.target.value)}
         placeholder="输入具体任务名，回车确认"
         onKeyDown={(e) => {
-          if (e.key === "Enter" && text.trim()) {
-            core.addItem(slotId, text, { toFront });
-            sfx.done();
-            ui.closeModal();
-          }
+          if (e.key === "Enter" && add()) ui.closeModal();
         }}
       />
       <label className="chk">
@@ -355,19 +432,34 @@ function SlotModal({ slotId }: { slotId: string | null }) {
       return false;
     }
     const lines = itemsText.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) {
+      ui.toast("至少保留一条子项");
+      return false;
+    }
+    // 子项重名会导致计时/挂起状态无法区分，直接拒绝
+    const dup = lines.find((t, i) => lines.indexOf(t) !== i);
+    if (dup) {
+      ui.toast(`子项「${dup}」重复了，请改成不同的名字`);
+      return false;
+    }
     const weeklyGoalMin = goal.trim() ? Math.max(1, Number(goal) || 0) : null;
     if (isNew) {
-      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, isMajor: major });
-      core.updateSlot(core.slots[core.slots.length - 1].id, { weeklyGoalMin });
+      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, isMajor: major, spread, weeklyGoalMin });
       ui.toast(`已新增「${n}」`);
     } else {
-      // 保留旧子项的完成状态：同名行复用旧对象，新名字作为新子项
+      // 同名行复用旧对象（保留完成状态以外的信息）；被删掉的行若正在计时/挂起则拒绝保存
       const old = new Map(slot!.items.filter((it) => !it.done).map((it) => [it.text, it]));
+      const removed = slot!.items.filter((it) => !it.done && !lines.includes(it.text));
+      const busy = removed.find((it) => (core.active?.slotId === slotId && core.active.itemName === it.text) || core.stack.some((e) => e.slotId === slotId && e.itemName === it.text));
+      if (busy) {
+        ui.toast(`「${busy.text}」正在计时或挂起中，先停止再删除`);
+        return false;
+      }
       const next = lines.map((t) => old.get(t) ?? item(t));
-      const matched = new Set(next);
-      slot!.items = [...next, ...slot!.items.filter((it) => !matched.has(it))];
+      slot!.items = [...next, ...slot!.items.filter((it) => it.done)];
       core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: major, weeklyGoalMin, spread });
-      slot!.index = Math.min(slot!.index, Math.max(0, next.length - 1));
+      // 编辑后滚轮停回正在运行的那条；没有运行项则停在原来的位置
+      core.syncSlotToItem(slotId!, core.active?.slotId === slotId ? core.active.itemName : next[Math.min(slot!.index, next.length - 1)].text);
       ui.toast(`已更新「${n}」`);
     }
     return undefined;
@@ -384,9 +476,15 @@ function SlotModal({ slotId }: { slotId: string | null }) {
           <button
             className="mini danger"
             onClick={() => {
+              // 删除不可撤销，二次确认；正在计时或挂起时提示先处理
+              const busy = (core.active?.slotId === slot.id ? 1 : 0) + core.stack.filter((e) => e.slotId === slot.id).length;
+              const msg = busy
+                ? `「${slot.name}」有 ${busy} 项正在计时或挂起，删除会先把这些记录落盘。确定删除吗？`
+                : `确定删除「${slot.name}」？历史记录会保留，但方块本身无法恢复。`;
+              if (!window.confirm(msg)) return;
               const r = core.deleteSlot(slot.id);
               ui.toast(r.ok ? `已删除「${r.name}」` : r.err);
-              ui.closeModal();
+              if (r.ok) ui.closeModal();
             }}
           >
             删除此方块

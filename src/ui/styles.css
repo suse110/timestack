@@ -1276,6 +1276,25 @@ select.field,
   border-radius: 7px;
   padding: 7px;
 }
+.imp-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #e8be6c;
+  background: #2b2314;
+  border: 1px solid #5a4a1e;
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+.imp-notice b {
+  color: #ffd87d;
+}
+.imp-notice .mini {
+  flex-shrink: 0;
+}
 .imp-row {
   display: flex;
   align-items: center;

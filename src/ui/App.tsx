@@ -82,12 +82,14 @@ export function App() {
   }, []);
 
   const applyTemplate = useCallback(
-    (name: string) => {
+    (name: string, silent = false) => {
       const t = allTemplates.find((x) => x.name === name);
       if (!t) {
         toast(`找不到模板「${name}」`);
         return;
       }
+      // 应用模板会整体替换当前所有方块（含拖拽排序、拆分方向等自定义），手动应用时二次确认
+      if (!silent && !window.confirm(`应用「${name}」会替换当前全部 ${core.slots.length} 个方块（排序、拆分等自定义会丢失，历史记录保留）。继续？`)) return;
       core.replaceSlots(structuredClone(t.slots).map((s) => ({ ...s, id: `${t.name}_${s.id}` })));
       sfx.done();
       toast(`已应用模板「${name}」（${t.slots.length} 个方块）`);
@@ -102,7 +104,7 @@ export function App() {
     if (settings.lastAutoDate === today) return;
     const target = isWeekend() ? settings.autoTemplate.weekend : settings.autoTemplate.weekday;
     setSettings((s) => ({ ...s, lastAutoDate: today }));
-    if (target) applyTemplate(target);
+    if (target) applyTemplate(target, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, settings.autoTemplate.enabled, settings.lastAutoDate]);
 
@@ -164,9 +166,11 @@ export function App() {
         setModal(null);
         setSettingsOpen(false);
       }
-      if (e.key === "F2") {
+      if (e.key === "F2" && !modal && !settingsOpen && !ctx) {
+        // 弹窗/菜单打开时不抢焦点，避免打断正在输入的内容
         e.preventDefault();
         quickRef.current?.focus();
+        quickRef.current?.select();
       }
     };
     window.addEventListener("paste", onPaste);
@@ -175,7 +179,7 @@ export function App() {
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
     };
-  }, [modal, pill]);
+  }, [modal, pill, settingsOpen, ctx]);
 
   /** 顶栏快速加任务：「核心研发 补单测」归到该方块，否则进正在计时的方块 */
   const submitQuickAdd = () => {
@@ -191,8 +195,11 @@ export function App() {
     if (added) {
       sfx.done();
       toast(`已加到「${slot.name}」：${added.text}`);
+      setQuickAdd("");
+    } else {
+      // 重名被拒：保留输入并提示，别让用户以为加了
+      toast(`「${slot.name}」里已经有「${task || text}」了，换个名字或先指定别的方块`);
     }
-    setQuickAdd("");
   };
 
   const active = core.active;
@@ -281,6 +288,7 @@ export function App() {
                   dayStart={dayStart}
                   onPrevDay={() => setDayStart((d) => d - DAY)}
                   onNextDay={() => setDayStart((d) => Math.min(startOfDay(Date.now()), d + DAY))}
+                  onToday={() => setDayStart(startOfDay(Date.now()))}
                 />
               )}
               {view === "reports" && <Reports />}
