@@ -870,6 +870,29 @@ select {
 .spread-tile.running .spread-item-foot {
   color: rgba(255, 255, 255, 0.8);
 }
+
+/* ---------- 拖拽 ---------- */
+.drag-ghost {
+  position: fixed;
+  z-index: 300;
+  pointer-events: none;
+  background: #20262f;
+  border: 1.5px solid #5b8cb2;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+}
+.drop-hint {
+  outline: 2px dashed #7db2d8;
+  outline-offset: 2px;
+}
+.spread-tile.drop-hint {
+  outline-offset: 0;
+}
+
 .lp-bar {
   position: absolute;
   left: 0;

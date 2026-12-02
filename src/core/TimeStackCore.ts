@@ -524,6 +524,60 @@ export class TimeStackCore {
     this.emit();
   }
 
+  /** 拖动排序：把 slotId 移到 refSlotId 当前所在的位置 */
+  insertSlotBefore(slotId: string, refSlotId: string) {
+    if (slotId === refSlotId) return;
+    const from = this.slots.findIndex((s) => s.id === slotId);
+    if (from < 0) return;
+    const [s] = this.slots.splice(from, 1);
+    const ri = this.slots.findIndex((x) => x.id === refSlotId);
+    if (ri < 0) this.slots.push(s);
+    else this.slots.splice(ri, 0, s);
+    this.emit();
+  }
+
+  /** 组内重排子项（toVisIdx 是未完成子项列表里的目标下标） */
+  reorderItem(slotId: string, itemId: string, toVisIdx: number) {
+    const slot = this.getSlot(slotId);
+    if (!slot) return;
+    const vis = this.visibleItems(slot);
+    const from = vis.findIndex((i) => i.id === itemId);
+    if (from < 0) return;
+    const reordered = vis.filter((i) => i.id !== itemId);
+    const target = vis[from];
+    reordered.splice(Math.max(0, Math.min(toVisIdx, reordered.length)), 0, target);
+    slot.items = [...reordered, ...slot.items.filter((i) => i.done)];
+    slot.index = Math.max(0, Math.min(slot.index, reordered.length - 1));
+    this.emit();
+  }
+
+  /**
+   * 把子项移到另一个方块（跨组拖拽）。正在计时或挂起中的子项不允许移动。
+   * 返回 "ok" | "running" | "missing"
+   */
+  moveItemAcross(fromSlotId: string, itemId: string, toSlotId: string, toFront = true): "ok" | "running" | "missing" {
+    const from = this.getSlot(fromSlotId);
+    const to = this.getSlot(toSlotId);
+    if (!from || !to || fromSlotId === toSlotId) return fromSlotId === toSlotId ? "ok" : "missing";
+    const idx = from.items.findIndex((i) => i.id === itemId);
+    if (idx < 0) return "missing";
+    const target = from.items[idx];
+    if (this.active?.itemName === target.text) return "running";
+    if (this.stack.some((e) => e.itemName === target.text)) return "running";
+    from.items.splice(idx, 1);
+    from.index = Math.max(0, Math.min(from.index, this.visibleItems(from).length - 1));
+    if (toFront) {
+      to.items.unshift(target);
+      to.index = 0;
+    } else {
+      const insertAt = to.items.findIndex((i) => i.done); // 插到未完成区的末尾
+      if (insertAt === -1) to.items.push(target);
+      else to.items.splice(insertAt, 0, target);
+    }
+    this.emit();
+    return "ok";
+  }
+
   /** 把滚轮定位到指定子项（列表布局里点某一行 = 选中它） */
   setSlotIndex(slotId: string, idx: number) {
     const slot = this.getSlot(slotId);

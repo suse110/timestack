@@ -194,12 +194,22 @@ interface TileProps {
   asym: boolean;
 }
 
-export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym: boolean }) {
+export const Tile = memo(function Tile({
+  slotId,
+  asym,
+  hoverKey,
+  dropHint,
+}: {
+  slotId: string;
+  asym: boolean;
+  hoverKey?: string;
+  dropHint?: (key: string, cls: string) => string;
+}) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} asym={asym} />;
+  return <TileBody slot={slot} asym={asym} hoverKey={hoverKey} dropHint={dropHint} />;
 });
-function TileBody({ slot, asym }: TileProps) {
+function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: string; dropHint?: (key: string, cls: string) => string }) {
   const slotId = slot.id;
   const ui = useUi();
   const now = useNow();
@@ -257,7 +267,8 @@ function TileBody({ slot, asym }: TileProps) {
 
   return (
     <div
-      className="tile-wrap"
+      className={`tile-wrap${dropHint && hoverKey ? dropHint(hoverKey, "drop-hint") : ""}`}
+      data-drop-slot={slotId}
       style={asym && slot.isMajor ? { gridColumn: "span 1", gridRow: "span 2", height: "calc(2 * var(--tile-h) + 9px)" } : undefined}
     >
       <div className={`swipe-bg ${g.swipe === "right" ? "right" : g.swipe === "left" ? "left" : ""}`}>
@@ -350,7 +361,17 @@ function startOfToday(ms: number): number {
  * 所有小方块仍属于同一个方块（slot）：点某个小方块 = 对该子项开始 / 打断切换 / 停止恢复；
  * 运行中的小方块高亮；左滑小方块标记完成；右键出该子项的菜单。
  */
-export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
+export function SpreadGroup({
+  slot,
+  dir,
+  hoverKey,
+  dropHint,
+}: {
+  slot: Slot;
+  dir: "h" | "v";
+  hoverKey?: string;
+  dropHint?: (key: string, cls: string) => string;
+}) {
   const ui = useUi();
   const now = useNow();
   const items = core.visibleItems(slot);
@@ -399,7 +420,11 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   };
 
   return (
-    <div className={`spread-group ${dir === "h" ? "sh" : "sv"}`} style={{ ["--accent" as string]: slot.accent, ["--accent-bg" as string]: slot.accentBg }}>
+    <div
+      className={`spread-group ${dir === "h" ? "sh" : "sv"}${dropHint && hoverKey ? dropHint(hoverKey, "drop-hint") : ""}`}
+      data-drop-group={slot.id}
+      style={{ ["--accent" as string]: slot.accent, ["--accent-bg" as string]: slot.accentBg }}
+    >
       <div className="spread-head" onDoubleClick={() => ui.openSlotEditor(slot.id)} onContextMenu={(e) => {
         e.preventDefault();
         ui.openCtx(e.clientX, e.clientY, `${slot.name}（组）`, [
@@ -426,10 +451,15 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
           return (
             <div
               key={it.id}
-              className={`spread-tile ${runningThis ? "running" : ""} ${suspendedThis && !runningThis ? "suspended" : ""}`}
-              onClick={() => tapItem(i)}
+              className={`spread-tile ${runningThis ? "running" : ""} ${suspendedThis && !runningThis ? "suspended" : ""}${dropHint && hoverKey ? dropHint(`item:${slot.id}:${i}`, "drop-hint") : ""}`}
+              data-drop-item={slot.id}
+              data-idx={i}
+              onClick={() => {
+                if (suppressClick.v) return;
+                tapItem(i);
+              }}
               onContextMenu={(e) => itemCtx(e, i)}
-              title={runningThis ? "点击停止" : "点击开始"}
+              title={runningThis ? "点击停止 · 拖动可移到其他组" : "点击开始 · 拖动可重排 / 移到其他组"}
             >
               <div className="spread-item-name">{it.text}</div>
               <div className="spread-item-foot">
@@ -457,11 +487,140 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   );
 }
 
+/** 拖拽后短暂抑制小方块的 click（防止拖完松手误触发计时） */
+const suppressClick = { v: false };
+
+type DropTarget =
+  | { type: "slot"; slotId: string }
+  | { type: "group"; slotId: string }
+  | { type: "item"; slotId: string; idx: number };
+
+interface DragInfo {
+  kind: "slot" | "item";
+  slotId: string;
+  itemId?: string;
+  idx?: number;
+  label: string;
+  accent: string;
+}
+
 export function TileGrid({ asym }: { asym: boolean }) {
   const ui = useUi();
   const slots = useCore().slots;
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [ghost, setGhost] = useState<{ x: number; y: number; info: DragInfo } | null>(null);
+  const [hover, setHover] = useState<string | null>(null); // 用于高亮：'slot:ID' / 'item:ID:idx'
+  const drag = useRef<null | (DragInfo & { startX: number; startY: number; moved: boolean })>(null);
+  const hoverRef = useRef<DropTarget | null>(null);
+
+  useEffect(() => {
+    const findTarget = (x: number, y: number): DropTarget | null => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return null;
+      const item = el.closest("[data-drop-item]");
+      if (item) {
+        const slotId = item.getAttribute("data-drop-item")!;
+        const idx = Number(item.getAttribute("data-idx"));
+        return { type: "item", slotId, idx };
+      }
+      const group = el.closest("[data-drop-group]");
+      if (group) return { type: "group", slotId: group.getAttribute("data-drop-group")! };
+      const tile = el.closest("[data-drop-slot]");
+      if (tile) return { type: "slot", slotId: tile.getAttribute("data-drop-slot")! };
+      return null;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const d = drag.current;
+      if (!d) return;
+      if (!d.moved) {
+        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 8) return;
+        d.moved = true;
+      }
+      setGhost({ x: e.clientX, y: e.clientY, info: d });
+      const t = findTarget(e.clientX, e.clientY);
+      hoverRef.current = t;
+      const key = t?.type === "item" ? `item:${t.slotId}:${t.idx}` : t ? `${t.type}:${t.slotId}` : null;
+      setHover(key);
+      e.preventDefault();
+    };
+
+    const onUp = () => {
+      const d = drag.current;
+      drag.current = null;
+      setGhost(null);
+      setHover(null);
+      if (!d || !d.moved) return;
+      suppressClick.v = true;
+      setTimeout(() => (suppressClick.v = false), 150);
+      const t = hoverRef.current;
+      hoverRef.current = null;
+      if (!t) return;
+      if (d.kind === "slot") {
+        if ((t.type === "slot" || t.type === "group") && t.slotId !== d.slotId) {
+          core.insertSlotBefore(d.slotId, t.slotId);
+          sfx.ui();
+        }
+      } else if (d.itemId !== undefined) {
+        if (t.type === "item") {
+          if (t.slotId === d.slotId) {
+            core.reorderItem(d.slotId, d.itemId, t.idx);
+            sfx.ui();
+          } else {
+            const r = core.moveItemAcross(d.slotId, d.itemId, t.slotId, false);
+            if (r === "ok") sfx.done();
+            else ui.toast("正在计时或挂起中的子项不能移动");
+          }
+        } else if ((t.type === "slot" || t.type === "group") && t.slotId !== d.slotId) {
+          const r = core.moveItemAcross(d.slotId, d.itemId, t.slotId, true);
+          if (r === "ok") sfx.done();
+          else ui.toast("正在计时或挂起中的子项不能移动");
+        }
+      }
+    };
+
+    // 捕获阶段：拖拽手柄（方块头部 / 组头）抢先接管，屏蔽方块自身的手势
+    const onDownCapture = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const head = (e.target as HTMLElement).closest(".tile-head, .spread-head") as HTMLElement | null;
+      const sub = (e.target as HTMLElement).closest(".spread-tile") as HTMLElement | null;
+      if (!head && !sub) return;
+      let info: DragInfo | null = null;
+      if (head) {
+        // data-drop-slot 在 .tile-wrap 上（组头在 .spread-group 上，data-drop-group 同值）
+        const host = head.closest("[data-drop-slot], [data-drop-group]") as HTMLElement | null;
+        const slotId = host?.getAttribute("data-drop-slot") ?? host?.getAttribute("data-drop-group");
+        const name = slotId ? core.getSlot(slotId)?.name : undefined;
+        if (!slotId || !name) return;
+        info = { kind: "slot", slotId, label: name, accent: core.getSlot(slotId)!.accent };
+        e.stopPropagation(); // 头部拖动不触发方块自身的开始/浏览手势
+      } else if (sub) {
+        const slotId = sub.getAttribute("data-drop-item")!;
+        const idx = Number(sub.getAttribute("data-idx"));
+        const slot = core.getSlot(slotId);
+        const it = slot ? core.visibleItems(slot)[idx] : undefined;
+        if (!slot || !it) return;
+        info = { kind: "item", slotId, itemId: it.id, idx, label: it.text, accent: slot.accent };
+      }
+      drag.current = { ...info!, startX: e.clientX, startY: e.clientY, moved: false };
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    gridRef.current?.addEventListener("pointerdown", onDownCapture, true);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      gridRef.current?.removeEventListener("pointerdown", onDownCapture, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  });
+
+  const dropHint = (key: string, cls: string) => (hover === key ? ` ${cls}` : "");
+
   return (
     <div
+      ref={gridRef}
       className="tile-grid"
       onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
@@ -474,15 +633,20 @@ export function TileGrid({ asym }: { asym: boolean }) {
     >
       {slots.map((s) =>
         s.spread === "h" || s.spread === "v" ? (
-          <SpreadGroup key={s.id} slot={s} dir={s.spread} />
+          <SpreadGroup key={s.id} slot={s} dir={s.spread} hoverKey={`group:${s.id}`} dropHint={dropHint} />
         ) : (
-          <Tile key={s.id} slotId={s.id} asym={asym} />
+          <Tile key={s.id} slotId={s.id} asym={asym} hoverKey={`slot:${s.id}`} dropHint={dropHint} />
         ),
       )}
       {slots.length < 12 && (
         <button className="tile-add" onClick={() => ui.openSlotEditor(null)}>
           <span>＋</span>新增方块
         </button>
+      )}
+      {ghost && (
+        <div className="drag-ghost" style={{ left: ghost.x + 10, top: ghost.y + 8, borderColor: ghost.info.accent }}>
+          {ghost.info.label}
+        </div>
       )}
     </div>
   );
