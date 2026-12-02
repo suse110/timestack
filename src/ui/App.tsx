@@ -29,6 +29,8 @@ interface Settings {
   lastAutoDate: string;
   /** 离座检测：键鼠无输入超过阈值，归来后弹「这段时间怎么算」（仅桌面版生效） */
   idle: { enabled: boolean; thresholdMin: number };
+  /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
+  longRun: { enabled: boolean; thresholdMin: number };
 }
 
 const SETTINGS_KEY = "timestack.settings.v1";
@@ -41,6 +43,7 @@ const DEFAULT_SETTINGS: Settings = {
   autoTemplate: { enabled: false, weekday: "工作日", weekend: "休息日" },
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
+  longRun: { enabled: true, thresholdMin: 90 },
 };
 const loadSettings = (): Settings => {
   try {
@@ -222,6 +225,35 @@ export function App() {
       });
     return () => unlisten?.();
   }, [ready, ui]);
+
+  // 长时提醒：当前任务连续运行超过阈值 → 界面提示 + 系统通知；之后每过一个周期再提醒一次。
+  // 计数只针对当前这段运行（换任务/停止即从零开始）；休息方块不提醒（见下）
+  const lastLongRun = useRef(0);
+  const activeItem = core.active;
+  const isRestSlot = activeItem ? /休息|rest/i.test(activeItem.slotId + activeItem.itemName) : false;
+  const runMs = activeItem && now >= activeItem.startMs ? now - activeItem.startMs + activeItem.accumulatedMs : 0;
+  const periodMs = settings.longRun.thresholdMin * 60_000;
+  useEffect(() => {
+    if (!settings.longRun.enabled || !activeItem || isRestSlot || runMs === 0) return;
+    const hits = Math.floor(runMs / periodMs);
+    if (hits >= 1 && hits > lastLongRun.current) {
+      lastLongRun.current = hits;
+      const rest = core.stack.length;
+      const msg =
+        `「${activeItem.itemName}」已连续 ${Math.floor(runMs / 60_000)} 分钟` +
+        (rest > 0 ? `，还有 ${rest} 件事挂着` : "，要不要休息一下或换个活儿？");
+      ui.toast(msg);
+      if ("__TAURI_INTERNALS__" in window) {
+        void import("@tauri-apps/plugin-notification")
+          .then(({ sendNotification }) => sendNotification({ title: "TimeStack · 该歇口气了", body: msg }))
+          .catch(() => {});
+      }
+    }
+  });
+  // 切到新任务（或停止后重新开始）时重置提醒计数
+  useEffect(() => {
+    lastLongRun.current = 0;
+  }, [activeItem?.itemName, activeItem?.slotId, activeItem?.startMs]);
 
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
@@ -514,6 +546,7 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
+  const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
   const ui = useUi();
 
   return (
@@ -647,6 +680,30 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
               Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止当前计时（有挂起则自动恢复上一项）
             </span>
           </div>
+          <label className="field check">
+            <input
+              type="checkbox"
+              checked={settings.longRun.enabled}
+              onChange={(e) => setLongRun({ enabled: e.target.checked })}
+            />
+            长时提醒（同一个任务连续跑太久时发系统通知提醒休息或切换；休息方块不提醒）
+          </label>
+          {settings.longRun.enabled && (
+            <label className="field">
+              连续运行多久提醒
+              <select
+                className="input"
+                value={settings.longRun.thresholdMin}
+                onChange={(e) => setLongRun({ thresholdMin: Number(e.target.value) })}
+              >
+                {[45, 60, 90, 120, 180].map((m) => (
+                  <option key={m} value={m}>
+                    {m} 分钟
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="field">
             布局
             <div className="seg">
