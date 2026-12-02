@@ -325,6 +325,15 @@ export function App() {
             <span className="kbd">长按</span> 运行格收工清栈 · 空闲格编辑
           </span>
           <span className="cheat">
+            <span className="kbd">拖方块头部</span> 调整方块 / 整组位置
+          </span>
+          <span className="cheat">
+            <span className="kbd">拖小方块</span> 组内重排，或拖到别的组
+          </span>
+          <span className="cheat">
+            <span className="kbd">双击方块 / 组头</span> 编辑（含子项拆分方向）
+          </span>
+          <span className="cheat">
             <span className="kbd">右键</span> 完整快捷菜单
           </span>
           <span className="cheat">

@@ -298,6 +298,7 @@ function TileBody({ slot, asym, hoverKey, dropHint }: TileProps & { hoverKey?: s
         }}
       >
         <div className="tile-head">
+          <i className="grip" title="按住这里拖动可调整方块位置" />
           <span className="tile-cat">
             {slot.name}
             {slot.weeklyGoalMin && (
@@ -431,6 +432,7 @@ export function SpreadGroup({
           { label: "✎ 编辑方块（增删子项 / 拆分方向）", fn: () => ui.openSlotEditor(slot.id) },
         ]);
       }}>
+        <i className="grip" title="按住这里拖动可整组移动" />
         <i className="spread-strip" />
         <span className="spread-name">
           {slot.name}
@@ -461,7 +463,10 @@ export function SpreadGroup({
               onContextMenu={(e) => itemCtx(e, i)}
               title={runningThis ? "点击停止 · 拖动可移到其他组" : "点击开始 · 拖动可重排 / 移到其他组"}
             >
-              <div className="spread-item-name">{it.text}</div>
+              <div className="spread-item-name">
+                <i className="grip sm" title="按住拖动：组内重排，或拖到其他组" />
+                <span className="spread-item-text">{it.text}</span>
+              </div>
               <div className="spread-item-foot">
                 {runningThis ? (
                   <>

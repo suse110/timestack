@@ -872,6 +872,52 @@ select {
 }
 
 /* ---------- 拖拽 ---------- */
+/* 拖动手柄：用 CSS 画的 2×3 圆点网格，不依赖字体里的字符 */
+.grip {
+  display: inline-block;
+  width: 8px;
+  height: 13px;
+  margin-right: 6px;
+  flex-shrink: 0;
+  cursor: grab;
+  user-select: none;
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.32) 1.2px, transparent 1.6px);
+  background-size: 4px 4.5px;
+  background-position: 1px 1px;
+  background-repeat: repeat;
+  transition: filter 0.15s;
+}
+.grip:hover {
+  filter: brightness(2.2);
+}
+.grip.sm {
+  width: 6px;
+  height: 11px;
+  margin-right: 5px;
+  margin-left: 0;
+  opacity: 0.55;
+  background-size: 3px 3.6px;
+  background-position: 1px 1px;
+}
+.spread-tile:hover .grip.sm {
+  opacity: 1;
+}
+.spread-item-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.spread-item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile-head,
+.spread-head {
+  cursor: grab;
+}
+.spread-head {
+  white-space: nowrap;
+}
 .drag-ghost {
   position: fixed;
   z-index: 300;

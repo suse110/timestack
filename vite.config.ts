@@ -5,7 +5,17 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
-  server: { port: 5179, strictPort: true, host: "127.0.0.1" },
+  server: {
+    port: 5179,
+    strictPort: true,
+    host: "127.0.0.1",
+    // 本机的文件变更通知不可靠（曾多次出现改了代码但页面不更新 / 发旧模块导致白屏），
+    // 改用轮询监视，确保每次保存都能被 dev server 感知
+    watch: {
+      usePolling: true,
+      interval: 300,
+    },
+  },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     outDir: "dist",
