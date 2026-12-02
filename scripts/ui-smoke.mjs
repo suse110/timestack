@@ -18,6 +18,7 @@ writeFileSync(
    import { TileGrid } from "${root}/src/ui/Tile";
    import { TodayView } from "${root}/src/ui/TodayView";
    import { Reports } from "${root}/src/ui/Reports";
+   import { MiniBar } from "${root}/src/ui/MiniBar";
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
@@ -28,6 +29,7 @@ writeFileSync(
      GridAsym: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: true }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
+     MiniBar: () => renderToString(createElement(MiniBar)),
    };
    export async function seed() {
      await initStore();
@@ -75,8 +77,8 @@ const run = (phase, names) => {
   }
 };
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
-run("空数据", ["App", "Today", "Reports"]);
+run("空数据", ["App", "Today", "Reports", "MiniBar"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Reports"]);
+run("有数据", ["App", "Grid", "GridAsym", "Today", "Reports", "MiniBar"]);
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

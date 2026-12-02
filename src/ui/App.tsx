@@ -321,6 +321,19 @@ export function App() {
                 <button className="mini" onClick={() => setModal({ kind: "slot", slotId: null })}>
                   ＋ 方块
                 </button>
+                {"__TAURI_INTERNALS__" in window && (
+                  <button
+                    className="mini"
+                    onClick={() => {
+                      void import("@tauri-apps/api/core")
+                        .then(({ invoke }) => invoke("toggle_mini"))
+                        .catch(() => {});
+                    }}
+                    title="置顶迷你条（托盘里也能开关）"
+                  >
+                    ▤ 迷你条
+                  </button>
+                )}
                 <button className="mini" onClick={() => setSettingsOpen(true)} title="设置">
                   ⚙
                 </button>

@@ -5,7 +5,11 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, State, WebviewUrl, WebviewWindowBuilder,
+};
 
 struct Db(Mutex<Connection>);
 
@@ -233,6 +237,65 @@ fn idle_ms() -> Option<u64> {
     get_idle_ms()
 }
 
+fn toggle_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+/// 迷你条窗口：无边框置顶小窗，复用同一份前端，用 ?view=mini 渲染迷你条
+fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("mini") {
+        return Ok(w);
+    }
+    // 默认放在主屏右上角
+    let (mut x, y) = (40.0, 40.0);
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let size = m.size();
+        x = ((size.width as f64) - 300.0).max(0.0);
+    }
+    WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("index.html?view=mini".into()))
+        .title("TimeStack")
+        .inner_size(280.0, 48.0)
+        .position(x, y)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .build()
+}
+
+#[tauri::command]
+fn toggle_mini(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(w) = app.get_webview_window("mini") {
+        if w.is_visible().map_err(|e| e.to_string())? {
+            w.hide().map_err(|e| e.to_string())?;
+            Ok(false)
+        } else {
+            w.show().map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+    } else {
+        ensure_mini(&app).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+/// 迷你条里的「打开主窗口」
+#[tauri::command]
+fn show_main(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.show().map_err(|e| e.to_string())?;
+        w.set_focus().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -242,9 +305,59 @@ pub fn run() {
             let conn = Connection::open(dir.join("time-stack.db"))?;
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
             app.manage(Db(Mutex::new(conn)));
+
+            // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
+            let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
+            let mini_item = MenuItem::with_id(app, "toggle-mini", "迷你条", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 TimeStack", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &toggle_main,
+                    &PredefinedMenuItem::separator(app)?,
+                    &mini_item,
+                    &PredefinedMenuItem::separator(app)?,
+                    &quit,
+                ],
+            )?;
+            let _tray = TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("TimeStack")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "toggle-main" => toggle_main_window(app),
+                    "toggle-mini" => {
+                        let _ = toggle_mini(app.clone());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![db_load, db_save, db_path, idle_ms])
+        .on_window_event(|window, event| {
+            // 主窗点 × = 隐藏到托盘继续计时，真正退出走托盘菜单「退出」
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            db_load, db_save, db_path, idle_ms, toggle_mini, show_main
+        ])
         .run(tauri::generate_context!())
         .expect("error while running TimeStack");
 }
