@@ -207,6 +207,22 @@ export function App() {
     [toast, showResumeBanner],
   );
 
+  // 全局快捷键 Ctrl+Alt+S：后端转发 quick-stop 事件，主窗隐藏时也能停止当前计时
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("quick-stop", () => {
+          if (core.active) tapSlot(core, ui, core.active.slotId);
+        }),
+      )
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten?.();
+  }, [ready, ui]);
+
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -625,6 +641,12 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
               </select>
             </label>
           )}
+          <div className="field">
+            全局快捷键（固定）
+            <span className="muted" style={{ lineHeight: 1.7 }}>
+              Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止当前计时（有挂起则自动恢复上一项）
+            </span>
+          </div>
           <div className="field">
             布局
             <div className="seg">

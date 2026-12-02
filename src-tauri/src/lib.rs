@@ -8,8 +8,9 @@ use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State, WebviewUrl, WebviewWindowBuilder,
+    Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 struct Db(Mutex<Connection>);
 
@@ -344,6 +345,13 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            // 全局快捷键：与其他软件冲突导致注册失败时只打日志，不影响启动
+            for s in ["ctrl+alt+t", "ctrl+alt+m", "ctrl+alt+s"] {
+                if let Err(e) = app.global_shortcut().register(s) {
+                    eprintln!("全局快捷键 {s} 注册失败：{e}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -358,6 +366,26 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main
         ])
+        // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；
+        // S（停止当前计时）要动状态机，转发事件给前端处理——主窗隐藏时也有效
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        match shortcut.into_string().as_str() {
+                            "ctrl+alt+t" => toggle_main_window(app),
+                            "ctrl+alt+m" => {
+                                let _ = toggle_mini(app.clone());
+                            }
+                            "ctrl+alt+s" => {
+                                let _ = app.emit("quick-stop", ());
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .build(),
+        )
         .run(tauri::generate_context!())
         .expect("error while running TimeStack");
 }
