@@ -37,6 +37,7 @@ body,
 }
 
 body {
+  margin: 0;
   background-color: var(--bench);
   background-image:
     radial-gradient(circle at 50% 0%, rgba(72, 92, 118, 0.14), transparent 55%),

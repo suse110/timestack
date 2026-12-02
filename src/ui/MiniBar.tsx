@@ -1,20 +1,41 @@
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, emit } from "@tauri-apps/api/event";
+import type { ActiveTask } from "../core/types";
 import { fmtDurShort } from "../core/format";
-import { useCore, useNow, type UiApi } from "./hooks";
-import { tapSlot } from "../store/actions";
+import { useNow } from "./hooks";
 
-/** 迷你条专用的空 UiApi：tapSlot 需要它，但小窗里不打 toast、不弹浮条 */
-const miniUi = new Proxy(
-  { closeModal() {}, go() {} },
-  { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : () => {}) },
-) as unknown as UiApi;
+/** 主窗广播过来的状态（ts-state 事件），迷你条只显示不持有状态 */
+export interface MiniState {
+  active: Pick<ActiveTask, "slotId" | "slotName" | "itemName" | "startMs" | "accumulatedMs"> | null;
+  stack: string[];
+}
 
-/** 置顶迷你条：当前任务 + 时长 + 挂起数 + 停止键；空白处可拖动，双击开主窗 */
+/**
+ * 置顶迷你条：纯粹的「显示器 + 遥控器」。
+ * 不持有数据、不落盘——状态来自主窗广播（ts-state），停止指令也转发回主窗执行，
+ * 避免两个窗口各持一份内存状态互相覆盖。
+ */
 export function MiniBar() {
-  const c = useCore();
+  const [st, setSt] = useState<MiniState | null>(null);
   const now = useNow();
-  const active = c.active;
-  const stackCount = c.stack.length;
+
+  // 初始状态：直接从数据库取一次；之后靠主窗的 ts-state 广播保持同步
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const snap = await invoke<{ active: MiniState["active"]; stack: { itemName: string }[] } | null>("db_load");
+        if (snap) {
+          setSt({ active: snap.active, stack: snap.stack.map((e) => e.itemName) });
+        }
+      } catch {
+        /* 非 Tauri 环境或读取失败，等广播 */
+      }
+      unlisten = await listen<MiniState>("ts-state", (e) => setSt(e.payload));
+    })();
+    return () => unlisten?.();
+  }, []);
 
   const openMain = async () => {
     try {
@@ -23,6 +44,17 @@ export function MiniBar() {
       /* 非 Tauri 环境忽略 */
     }
   };
+
+  const stop = async () => {
+    try {
+      await emit("quick-stop"); // 主窗收到后走同一条停止流程（含挂起栈自动恢复）
+    } catch {
+      /* 非 Tauri 环境忽略 */
+    }
+  };
+
+  const active = st?.active ?? null;
+  const stackNames = st?.stack ?? [];
 
   return (
     <div className="minibar" data-tauri-drag-region onDoubleClick={openMain}>
@@ -33,18 +65,14 @@ export function MiniBar() {
             {active.itemName}
           </span>
           <span className="mb-time" data-tauri-drag-region>
-            {fmtDurShort(active.accumulatedMs + now - active.startMs)}
+            {fmtDurShort(active.accumulatedMs + Math.max(0, now - active.startMs))}
           </span>
-          {stackCount > 0 && (
-            <span className="mb-stack" title={c.stack.map((e) => e.itemName).join("、")}>
-              ⏸{stackCount}
+          {stackNames.length > 0 && (
+            <span className="mb-stack" title={stackNames.join("、")}>
+              ⏸{stackNames.length}
             </span>
           )}
-          <button
-            className="mb-stop"
-            onClick={() => tapSlot(c, miniUi, active.slotId)}
-            title="停止（有挂起则自动恢复上一项）"
-          >
+          <button className="mb-stop" onClick={stop} title="停止（有挂起则自动恢复上一项）">
             ■
           </button>
         </>
@@ -52,7 +80,7 @@ export function MiniBar() {
         <>
           <span className="mb-dot idle" />
           <span className="mb-name muted" data-tauri-drag-region>
-            空闲{stackCount > 0 ? ` · ${stackCount} 项挂起` : ""}
+            空闲{stackNames.length > 0 ? ` · ${stackNames.length} 项挂起` : ""}
           </span>
           <button className="mb-stop open" onClick={openMain} title="打开主窗口">
             ▣

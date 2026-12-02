@@ -255,6 +255,32 @@ export function App() {
     lastLongRun.current = 0;
   }, [activeItem?.itemName, activeItem?.slotId, activeItem?.startMs]);
 
+  // 状态广播：每次变化把「运行中任务 + 挂起栈」推给迷你条窗口；
+  // 迷你条只是显示器，不持状态不落盘，避免两窗口互相覆盖
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    const push = () => {
+      void import("@tauri-apps/api/event")
+        .then(({ emit }) =>
+          emit("ts-state", {
+            active: core.active
+              ? {
+                  slotId: core.active.slotId,
+                  slotName: core.active.slotName,
+                  itemName: core.active.itemName,
+                  startMs: core.active.startMs,
+                  accumulatedMs: core.active.accumulatedMs,
+                }
+              : null,
+            stack: core.stack.map((e) => e.itemName),
+          }),
+        )
+        .catch(() => {});
+    };
+    push();
+    return core.subscribe(push);
+  }, [ready]);
+
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {

@@ -260,7 +260,7 @@ fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         let size = m.size();
         x = ((size.width as f64) - 300.0).max(0.0);
     }
-    WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("index.html?view=mini".into()))
+    WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("index.html".into()))
         .title("TimeStack")
         .inner_size(280.0, 48.0)
         .position(x, y)
