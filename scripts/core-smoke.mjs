@@ -36,19 +36,19 @@ c.tap("dev"); adv(30);
 c.tap("interrupt"); adv(8);
 check("打断后旧项挂起", c.stack.length === 1 && c.active.itemName === "同事答疑");
 const r1 = c.tap("interrupt");
-check("结束打断项自动恢复", r1.type === "stop_and_resume" && c.active.itemName === "写代码" && c.stack.length === 0);
+check("结束打断项自动恢复", r1.type === "stop_and_resume" && c.active.itemName === "主线开发" && c.stack.length === 0);
 check("恢复的片段同 session", r1.finished.sessionId !== r1.resumed.sessionId);
 adv(25); c.tap("dev");
 check("停止后共 3 段", c.segments.length === 3);
 
 // 2. 同方块打断：运行中滚到另一子项再点「打断」
 c.tap("dev"); adv(5);
-c.scroll("dev", 1); // 预览「调试排错」
-check("预览不改运行中任务", c.active.itemName === "写代码" && c.isPreviewingOther("dev"));
+c.scroll("dev", 1); // 预览「修 Bug / 技术债」
+check("预览不改运行中任务", c.active.itemName === "主线开发" && c.isPreviewingOther("dev"));
 const r2 = c.tap("dev", "interrupt");
-check("同方块打断压栈", r2.type === "interrupt" && c.active.itemName === "调试排错" && c.stack[0].itemName === "写代码");
+check("同方块打断压栈", r2.type === "interrupt" && c.active.itemName === "修 Bug / 技术债" && c.stack[0].itemName === "主线开发");
 adv(10); const r3 = c.tap("dev");
-check("同方块结束后自动拨回", r3.type === "stop_and_resume" && c.active.itemName === "写代码" && c.getSlot("dev").index === 0);
+check("同方块结束后自动拨回", r3.type === "stop_and_resume" && c.active.itemName === "主线开发" && c.getSlot("dev").index === 0);
 adv(3); c.tap("dev");
 
 // 3. 不足 1 分钟点错子项 → 原地改名，不产生切片
@@ -73,7 +73,7 @@ c.discardActive(); c.stack = []; c.active = null;
 
 // 5. 空白补时：前面有空档，默认只吃空白
 c.segments = []; c.stack = []; c.active = null;
-c.segments.push({ id: "A", startMs: clock - 60 * MIN, endMs: clock - 40 * MIN, slotId: "dev", slotName: "核心研发", itemName: "写代码", sessionId: "S1", note: "" });
+c.segments.push({ id: "A", startMs: clock - 60 * MIN, endMs: clock - 40 * MIN, slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S1", note: "" });
 c.tap("study"); adv(10); // 距上一条结束有 40m 空白
 const p2 = c.analyzeBackfill(20);
 check("空白充足只填空白", p2.mode === "fill_gap" && p2.borrowMin === 0);
