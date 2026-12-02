@@ -1,5 +1,6 @@
 import { Segment, Slot } from "./types";
 import { DAY, MIN, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "./format";
+import { countInterrupts } from "./insight";
 
 export type RangeMode = "day" | "week" | "month" | "year" | "custom";
 
@@ -104,12 +105,12 @@ export function buildRangeReport(
     }
   }
 
-  let interruptCount = stackDepth;
+  // 总打断次数用统一口径（与 core.statsInRange 一致）；每个 session 的片段数在下面逐项统计时顺带算出
+  const interruptCount = countInterrupts(list, stackDepth);
   const perItem = new Map<string, ItemSummary>();
   const notes: RangeReport["notes"] = [];
   for (const r of list) {
     const cnt = sessions.get(r.sessionId) ?? 0;
-    if (cnt > 1) interruptCount += cnt - 1;
     const g = perItem.get(r.sessionId) ?? {
       itemName: r.itemName,
       slotId: r.slotId,

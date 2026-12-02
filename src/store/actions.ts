@@ -24,15 +24,20 @@ export function tapSlot(core: TimeStackCore, ui: UiApi, slotId: string, mode: "i
         ui.openRollback(res.finished.id);
       } else ui.toast("不足 5 秒，已当作误触忽略");
       break;
-    case "stop_and_resume":
+    case "stop_and_resume": {
       sfx.resume();
-      ui.toast(`已返回「${res.resumed.itemName}」继续计时`);
+      // 自动恢复是「app 替用户开始计时」，必须强提示，不能只走 2.5 秒的 toast
+      const held = res.resumed.suspendedAt ? Math.max(1, Math.round((Date.now() - res.resumed.suspendedAt) / 60000)) : null;
+      ui.resumeBanner(held ? `已恢复「${res.resumed.itemName}」· 挂起了 ${held} 分钟` : `已恢复「${res.resumed.itemName}」继续计时`);
       if (res.finished) ui.openRollback(res.finished.id);
       break;
-    case "resume":
+    }
+    case "resume": {
       sfx.resume();
-      ui.toast(`恢复「${res.active.itemName}」`);
+      const held = res.active.suspendedAt ? Math.max(1, Math.round((Date.now() - res.active.suspendedAt) / 60000)) : null;
+      ui.resumeBanner(held ? `已恢复「${res.active.itemName}」· 挂起了 ${held} 分钟` : `恢复「${res.active.itemName}」`);
       break;
+    }
     case "amend":
       sfx.wheel();
       ui.toast(`不足 1 分钟，已改记为「${res.newName}」`);

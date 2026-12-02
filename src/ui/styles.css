@@ -2177,3 +2177,62 @@ select.field,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- 恢复横幅 / 撤销条 / 打断复盘 ---------- */
+.resume-banner {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 96;
+  background: rgba(24, 46, 36, 0.96);
+  border: 1px solid #3f7a5c;
+  color: #b9ecd0;
+  padding: 7px 16px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  animation: toastIn 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.resume-banner:hover {
+  filter: brightness(1.12);
+}
+.undo-pill {
+  position: fixed;
+  bottom: 64px;
+  right: 18px;
+  z-index: 94;
+  background: rgba(29, 36, 46, 0.96);
+  border: 1px solid #5d8bc0;
+  color: #a9cbef;
+  padding: 6px 14px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  animation: toastIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.undo-pill:hover {
+  filter: brightness(1.15);
+}
+.insight-kpis {
+  margin-bottom: 2px;
+}
+.insight-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.box-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+@media (max-width: 860px) {
+  .insight-cols {
+    grid-template-columns: 1fr;
+  }
+}

@@ -27,6 +27,8 @@ export interface CtxItem {
 
 export interface UiApi {
   toast(msg: string): void;
+  /** 自动恢复挂起任务时的强提示横幅（比 toast 更醒目、停留更久） */
+  resumeBanner(msg: string): void;
   openBackfill(): void;
   openRollback(segId: string): void;
   openNote(segId: string): void;

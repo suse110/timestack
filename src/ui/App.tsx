@@ -54,6 +54,7 @@ export function App() {
   const [view, setView] = useState<View>("grid");
   const [dayStart, setDayStart] = useState(() => startOfDay(Date.now()));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -61,10 +62,15 @@ export function App() {
   const [ctx, setCtx] = useState<{ x: number; y: number; header: string; items: (CtxItem | "sep")[] } | null>(null);
   const [quickAdd, setQuickAdd] = useState("");
   const toastTimer = useRef(0);
+  const bannerTimer = useRef(0);
   const quickRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    void initStore().then(() => setReady(true));
+    void initStore().then((r) => {
+      setReady(true);
+      // 启动自愈修复了数据时提示一句，避免「我的记录怎么变了」的困惑
+      if (r.sanitizeNotes.length) window.setTimeout(() => toast(`数据自愈：${r.sanitizeNotes.join("；")}`), 400);
+    });
   }, []);
   useEffect(() => setSoundEnabled(settings.sound), [settings.sound]);
   useEffect(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)), [settings]);
@@ -79,6 +85,13 @@ export function App() {
     setToastMsg(msg);
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(null), 2500);
+  }, []);
+
+  /** 恢复横幅：比 toast 醒目（带图标、6 秒、可点击关掉），专用于「app 替你恢复了计时」的时刻 */
+  const showResumeBanner = useCallback((msg: string) => {
+    setBanner(msg);
+    clearTimeout(bannerTimer.current);
+    bannerTimer.current = window.setTimeout(() => setBanner(null), 6000);
   }, []);
 
   const applyTemplate = useCallback(
@@ -111,6 +124,7 @@ export function App() {
   const ui = useMemo<UiApi>(
     () => ({
       toast,
+      resumeBanner: showResumeBanner,
       openBackfill: () => core.active && setPill({ kind: "backfill" }),
       openRollback: (segId) => {
         const s = core.segments.find((r) => r.id === segId);
@@ -146,7 +160,7 @@ export function App() {
       closeModal: () => setModal(null),
       openSettings: () => setSettingsOpen(true),
     }),
-    [toast],
+    [toast, showResumeBanner],
   );
 
   // 页面任意位置 Ctrl+V → 导入任务
@@ -181,7 +195,8 @@ export function App() {
     };
   }, [modal, pill, settingsOpen, ctx]);
 
-  /** 顶栏快速加任务：「核心研发 补单测」归到该方块，否则进正在计时的方块 */
+  /** 顶栏快速加任务：「核心研发 补单测」归到该方块，否则进正在计时的方块；
+   *  「任务 #备注」会把 #号后面的部分存为子项备注，开始计时后随片段落盘 */
   const submitQuickAdd = () => {
     const text = quickAdd.trim();
     if (!text) return;
@@ -191,19 +206,32 @@ export function App() {
     slot ??= core.active ? core.getSlot(core.active.slotId) : undefined;
     slot ??= core.slots[0];
     if (!slot) return;
-    const added = core.addItem(slot.id, task || text, { toFront: true });
+    let note = "";
+    const hash = task.match(/\s#([^\s#].*)$/);
+    if (hash) {
+      note = hash[1].trim();
+      task = task.slice(0, hash.index).trim();
+    }
+    const name = task || text;
+    if (!name) {
+      toast("任务名不能为空");
+      return;
+    }
+    const added = core.addItem(slot.id, name, { toFront: true, note: note || undefined });
     if (added) {
       sfx.done();
-      toast(`已加到「${slot.name}」：${added.text}`);
+      toast(note ? `已加到「${slot.name}」：${added.text}（备注：${note}）` : `已加到「${slot.name}」：${added.text}`);
       setQuickAdd("");
     } else {
       // 重名被拒：保留输入并提示，别让用户以为加了
-      toast(`「${slot.name}」里已经有「${task || text}」了，换个名字或先指定别的方块`);
+      toast(`「${slot.name}」里已经有「${name}」了，换个名字或先指定别的方块`);
     }
   };
 
   const active = core.active;
   const todayMs = core.statsInRange(startOfDay(now), now + 1).totalMs;
+  const undoInfo = core.peekUndo();
+  const undoLeftSec = undoInfo ? Math.max(0, Math.ceil((8000 - (now - undoInfo.at)) / 1000)) : 0;
   const ledClass = active ? (core.stack.length ? "led int" : "led run") : "led";
   const ledLabel = active ? (core.stack.length ? `INT STACK ×${core.stack.length}` : "FOCUS") : "IDLE";
 
@@ -219,7 +247,7 @@ export function App() {
                 value={quickAdd}
                 onChange={(e) => setQuickAdd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                placeholder="＋ 加任务，可写「核心研发 补单测」指定方块"
+                placeholder="＋ 加任务，可写「核心研发 补单测 #备注」指定方块和备注"
                 title="回车加入方块（快捷键 F2）"
               />
               <div className="topright">
@@ -286,6 +314,26 @@ export function App() {
 
             {!ready && <div className="loading">正在读取数据库…</div>}
             {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
+
+            {banner && (
+              <button className="resume-banner" onClick={() => setBanner(null)} title="点击关闭">
+                ⏵ {banner}
+              </button>
+            )}
+            {undoLeftSec > 0 && undoInfo && (
+              <button
+                className="undo-pill"
+                onClick={() => {
+                  const label = core.undo();
+                  if (label) {
+                    sfx.ui();
+                    toast(`已撤销：${label}`);
+                  }
+                }}
+              >
+                ⟲ 撤销「{undoInfo.label}」（{undoLeftSec}s）
+              </button>
+            )}
 
             <main className="body">
               {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}

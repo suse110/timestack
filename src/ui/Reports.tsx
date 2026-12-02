@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
+import { buildInterruptInsight } from "../core/insight";
 import { DAY, dateKey, fmtClock, fmtDur, startOfDay } from "../core/format";
 import { useCore, useNow, useUi } from "./hooks";
 
@@ -57,6 +58,7 @@ export function Reports() {
   const sliceEnd = Math.min(range.endMs, now + 1);
   const segments = core.allSegmentsInRange(range.startMs, sliceEnd);
   const report = buildRangeReport(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
+  const insight = buildInterruptInsight(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
   const maxDay = Math.max(1, ...report.days.map((d) => d.totalMs));
   const isYear = mode === "year";
   const kw = search.trim();
@@ -137,6 +139,70 @@ export function Reports() {
       </div>
 
       <div className="reports-body">
+        <div className="box wide">
+          <div className="box-title">
+            <span>打断复盘</span>
+            <span className="muted">完整打断 = 被打断后区间内还回去过；占用 = 打断段时长合计</span>
+          </div>
+          {!insight.events.length ? (
+            <div className="muted pad">这段时间没有完整的打断记录——专注时段没被切碎，好事</div>
+          ) : (
+            <>
+              <div className="kpi-row insight-kpis">
+                <div className="kpi">
+                  <div className="kpi-label">完整打断</div>
+                  <div className="kpi-val">{insight.events.length} 次</div>
+                  <div className="kpi-sub">{insight.returnedCount} 次在区间内回归</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">打断占用</div>
+                  <div className="kpi-val">{fmtDur(insight.interruptedMs)}</div>
+                  <div className="kpi-sub">全部打断段的时长合计</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">平均回归耗时</div>
+                  <div className="kpi-val">{insight.avgReturnMs != null ? fmtDur(insight.avgReturnMs) : "—"}</div>
+                  <div className="kpi-sub">打断结束 → 回到原任务</div>
+                </div>
+              </div>
+              <div className="insight-cols">
+                <div>
+                  <div className="box-sub">谁被打断最多</div>
+                  {insight.victims.slice(0, 4).map((v) => (
+                    <div key={v.slotId} className="bar-row">
+                      <div className="bar-meta">
+                        <span>{v.slotName}</span>
+                        <span className="mono muted">
+                          {v.count} 次 · {fmtDur(v.ms)}
+                        </span>
+                      </div>
+                      <div className="bar-track">
+                        <i style={{ width: `${(v.count / insight.events.length) * 100}%`, background: core.getSlot(v.slotId)?.accent ?? "#7a8494" }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <div className="box-sub">打断来自哪里</div>
+                  {insight.interruptors.slice(0, 4).map((v) => (
+                    <div key={v.slotId} className="bar-row">
+                      <div className="bar-meta">
+                        <span>{v.slotName}</span>
+                        <span className="mono muted">
+                          {v.count} 次 · {fmtDur(v.ms)}
+                        </span>
+                      </div>
+                      <div className="bar-track">
+                        <i style={{ width: `${(v.ms / Math.max(1, insight.interruptedMs)) * 100}%`, background: core.getSlot(v.slotId)?.accent ?? "#7a8494" }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
         <div className="box">
           <div className="box-title">
             <span>分类投入分布</span>

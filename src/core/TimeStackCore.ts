@@ -10,6 +10,7 @@ import {
   TapResult,
 } from "./types";
 import { MIN, fmtClock } from "./format";
+import { countInterrupts } from "./insight";
 
 export const uid = (prefix = ""): string =>
   prefix + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
@@ -19,6 +20,8 @@ const AMEND_WINDOW_MS = MIN;
 const MAX_STACK = 4;
 /** 与上一条间隔不超过这个值，视为「上一条忘按停就直接开始了当前事」 */
 const ADJACENT_GAP_MS = 2 * MIN;
+/** 单级撤销的保留窗口：与 cike-timer 一致，用「可撤销」替代「弹确认框」 */
+const UNDO_WINDOW_MS = 8_000;
 
 export type Listener = () => void;
 
@@ -32,6 +35,10 @@ export class TimeStackCore {
   stack: StackEntry[] = [];
   segments: Segment[] = [];
   sessionSeq = 0;
+  /** 最近一次破坏性操作的快照（单级撤销） */
+  private undoState: { snap: Snapshot; label: string; at: number } | null = null;
+  /** load() 时自愈修复了什么，供 UI 提示「数据为什么变了」 */
+  sanitizeNotes: string[] = [];
   /** 每次状态变化自增，供 React 的 useSyncExternalStore 使用 */
   version = 0;
 
@@ -54,11 +61,56 @@ export class TimeStackCore {
   }
 
   load(snapshot: Snapshot) {
+    const notes: string[] = [];
     this.slots = snapshot.slots ?? [];
-    this.active = snapshot.active ?? null;
     this.stack = snapshot.stack ?? [];
     this.segments = snapshot.segments ?? [];
     this.sessionSeq = snapshot.sessionSeq ?? 0;
+
+    // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分
+    const slotIds = new Set(this.slots.map((s) => s.id));
+    const seen = new Set<string>();
+    const segs: Segment[] = [];
+    for (const r of this.segments.slice().sort((a, b) => a.startMs - b.startMs)) {
+      if (typeof r?.startMs !== "number" || typeof r?.endMs !== "number" || r.endMs <= r.startMs) {
+        notes.push(`丢弃无效片段「${r?.itemName ?? "?"}」`);
+        continue;
+      }
+      if (seen.has(r.id)) {
+        notes.push(`合并重复片段「${r.itemName}」`);
+        continue;
+      }
+      seen.add(r.id);
+      const prev = segs[segs.length - 1];
+      if (prev && r.startMs < prev.endMs) {
+        if (r.endMs <= prev.endMs) {
+          notes.push(`移除被覆盖的片段「${r.itemName}」`);
+          continue;
+        }
+        r.startMs = prev.endMs;
+        notes.push(`裁剪重叠片段「${r.itemName}」`);
+      }
+      segs.push(r);
+    }
+    this.segments = segs;
+
+    // 自愈 2：挂起栈——引用了已删除方块的条目直接移除
+    const stackBefore = this.stack.length;
+    this.stack = this.stack.filter((e) => e && slotIds.has(e.slotId));
+    if (this.stack.length !== stackBefore) notes.push(`移除 ${stackBefore - this.stack.length} 条失效挂起`);
+
+    // 自愈 3：计时状态——方块没了就落空；开始时间在未来则拉回现在
+    this.active = snapshot.active ?? null;
+    if (this.active && !slotIds.has(this.active.slotId)) {
+      this.active = null;
+      notes.push("清除失效的计时状态");
+    }
+    if (this.active && this.active.startMs > this.now()) {
+      this.active.startMs = this.now();
+      notes.push("修正异常的开始时间");
+    }
+
+    this.sanitizeNotes = notes;
     this.emit();
   }
 
@@ -70,6 +122,32 @@ export class TimeStackCore {
       segments: this.segments,
       sessionSeq: this.sessionSeq,
     };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 撤销                                                                */
+  /* ------------------------------------------------------------------ */
+
+  /** 破坏性操作前调用：记快照，8 秒内可 undo() */
+  private snapshotUndoable(label: string) {
+    this.undoState = { snap: this.toSnapshot(), label, at: this.now() };
+  }
+
+  /** 当前可撤销的操作；过了窗口返回 null（UI 轮询这个来显示倒计时） */
+  peekUndo(): { label: string; at: number } | null {
+    if (!this.undoState || this.now() - this.undoState.at > UNDO_WINDOW_MS) return null;
+    return { label: this.undoState.label, at: this.undoState.at };
+  }
+
+  /** 撤销最近一次破坏性操作，返回操作名；不可撤销时返回 null */
+  undo(): string | null {
+    const u = this.undoState;
+    if (!u || this.now() - u.at > UNDO_WINDOW_MS) return null;
+    const keep = this.sanitizeNotes;
+    this.load(u.snap); // 快照本身是合法状态，不会引入新的自愈说明
+    this.sanitizeNotes = keep;
+    this.undoState = null;
+    return u.label;
   }
 
   /* ------------------------------------------------------------------ */
@@ -147,7 +225,6 @@ export class TimeStackCore {
   statsInRange(startMs: number, endMs: number): Stats {
     const list = this.allSegmentsInRange(startMs, endMs);
     const bySlot = new Map<string, number>();
-    const sessions = new Map<string, number>();
     let totalMs = 0;
     let maxFocusMs = 0;
     for (const r of list) {
@@ -155,11 +232,9 @@ export class TimeStackCore {
       totalMs += d;
       if (r.slotId !== "rest") maxFocusMs = Math.max(maxFocusMs, d);
       bySlot.set(r.slotId, (bySlot.get(r.slotId) ?? 0) + d);
-      sessions.set(r.sessionId, (sessions.get(r.sessionId) ?? 0) + 1);
     }
-    let interruptCount = this.stack.length;
-    for (const cnt of sessions.values()) if (cnt > 1) interruptCount += cnt - 1;
-    return { totalMs, maxFocusMs, interruptCount, bySlot, segmentCount: list.length };
+    // 打断次数与报表同口径：countInterrupts（session 分段 + 挂起栈）
+    return { totalMs, maxFocusMs, interruptCount: countInterrupts(list, this.stack.length), bySlot, segmentCount: list.length };
   }
 
   /** 某方块本周累计（周一为起点） */
@@ -201,6 +276,7 @@ export class TimeStackCore {
       itemName: cur.itemName,
       sessionId: cur.sessionId,
       accumulatedMs: cur.accumulatedMs + (now - cur.startMs),
+      suspendedAt: now,
     });
   }
 
@@ -213,6 +289,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: entry.accumulatedMs,
       note: "",
+      suspendedAt: entry.suspendedAt,
     };
     this.syncSlotToItem(entry.slotId, entry.itemName);
     return this.active;
@@ -267,6 +344,8 @@ export class TimeStackCore {
         const existing = this.stack.findIndex((e) => e.slotId === slotId && e.itemName === target);
         const existingEntry = existing >= 0 ? this.stack.splice(existing, 1)[0] : null;
         const interrupted = { ...this.active };
+        // 目标子项自带备注（快速加任务时用 #xxx 写的）随计时带入片段
+        const targetNote = slot.items.find((it) => !it.done && it.text === target)?.note ?? "";
 
         this.pushCurrent(now);
         this.active = {
@@ -276,7 +355,7 @@ export class TimeStackCore {
           sessionId: existingEntry ? existingEntry.sessionId : this.newSessionId(),
           startMs: now,
           accumulatedMs: existingEntry ? existingEntry.accumulatedMs : 0,
-          note: "",
+          note: targetNote,
         };
         this.emit();
         if (switchMode === "interrupt") return { type: "interrupt", interrupted, active: this.active };
@@ -321,7 +400,7 @@ export class TimeStackCore {
         sessionId: this.newSessionId(),
         startMs: now,
         accumulatedMs: 0,
-        note: "",
+        note: item.note ?? "",
       };
       this.emit();
       return { type: "interrupt", interrupted, active: this.active };
@@ -333,7 +412,7 @@ export class TimeStackCore {
       sessionId: this.newSessionId(),
       startMs: now,
       accumulatedMs: 0,
-      note: "",
+      note: item.note ?? "",
     };
     this.emit();
     return { type: "start", active: this.active };
@@ -355,6 +434,7 @@ export class TimeStackCore {
   longPress(slotId: string): { finished: Segment | null; cleared: number } | "edit" | null {
     const now = this.now();
     if (this.active && this.active.slotId === slotId) {
+      this.snapshotUndoable("收工并清空挂起栈");
       const finished = this.commitActive(now, true);
       const cleared = this.stack.length;
       this.stack = [];
@@ -373,6 +453,7 @@ export class TimeStackCore {
   removeStackAt(idx: number): StackEntry | null {
     const entry = this.stack[idx];
     if (!entry) return null;
+    this.snapshotUndoable(`移出挂起项「${entry.itemName}」`);
     this.stack.splice(idx, 1);
     this.emit();
     return entry;
@@ -452,7 +533,7 @@ export class TimeStackCore {
   /** 在方块里加一条子项。toFront 时放到滚轮最前并选中。
    *  返回 null 的情况：方块不存在 / 名字为空 / 与本方块现有未完成子项重名。
    *  重名必须拒绝：计时与挂起状态靠「方块 id + 子项名」识别，重名会串。 */
-  addItem(slotId: string, text: string, opts: { source?: SubItem["source"]; toFront?: boolean } = {}): SubItem | null {
+  addItem(slotId: string, text: string, opts: { source?: SubItem["source"]; toFront?: boolean; note?: string } = {}): SubItem | null {
     const slot = this.getSlot(slotId);
     const clean = text.trim();
     if (!slot || !clean) return null;
@@ -463,6 +544,7 @@ export class TimeStackCore {
       done: false,
       source: opts.source ?? "manual",
       createdAt: this.now(),
+      note: opts.note?.trim() || undefined,
     };
     if (opts.toFront) {
       slot.items.unshift(item);
@@ -513,6 +595,7 @@ export class TimeStackCore {
     if (this.slots.length <= 2) return { ok: false, err: "至少保留 2 个方块" };
     const slot = this.getSlot(slotId);
     if (!slot) return { ok: false, err: "未找到方块" };
+    this.snapshotUndoable(`删除方块「${slot.name}」`);
     if (this.active && this.active.slotId === slotId) this.commitActive(this.now(), true);
     this.stack = this.stack.filter((e) => e.slotId !== slotId);
     this.slots = this.slots.filter((s) => s.id !== slotId);
@@ -664,6 +747,7 @@ export class TimeStackCore {
 
   /** 用一套模板整体替换方块。正在计时/挂起的任务若属于被替换掉的方块则先落盘再清掉 */
   replaceSlots(newSlots: Slot[]) {
+    this.snapshotUndoable("应用模板");
     // 尽量保住正在进行的计时：新方块里若有同名子项则接力，否则才落盘
     if (this.active) {
       const heir = newSlots.find((s) => s.name === this.active!.slotName && s.items.some((it) => !it.done && it.text === this.active!.itemName));
@@ -781,6 +865,7 @@ export class TimeStackCore {
   applyBackfill(backMin: number, borrowOverGap = false): BackfillPlan | null {
     const plan = this.analyzeBackfill(backMin, borrowOverGap);
     if (!plan || plan.effectiveMin <= 0 || !this.active) return null;
+    this.snapshotUndoable("补时");
     this.active.startMs -= plan.effectiveMin * MIN;
     if (plan.prev && plan.borrowMin > 0) {
       plan.prev.endMs = Math.max(plan.prev.startMs + MIN, this.active.startMs);
@@ -794,6 +879,7 @@ export class TimeStackCore {
   rollbackEnd(segId: string, minutes: number): Segment | null {
     const rec = this.segments.find((r) => r.id === segId);
     if (!rec || minutes <= 0) return null;
+    this.snapshotUndoable("扣减结束时间");
     rec.endMs = Math.max(rec.startMs + MIN, rec.endMs - minutes * MIN);
     this.emit();
     return rec;
@@ -802,23 +888,79 @@ export class TimeStackCore {
   setEnd(segId: string, endMs: number) {
     const rec = this.segments.find((r) => r.id === segId);
     if (!rec) return;
+    this.snapshotUndoable("调整结束时间");
     rec.endMs = Math.max(rec.startMs + MIN, endMs);
     this.emit();
   }
 
-  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string }): Segment {
+  /**
+   * 补录一段记录（补空白 / 手动修正）。起点在未来时返回 null（不允许补录未来）。
+   *
+   * 重叠规则（与 cike-timer 同思路，新段优先）：
+   *  - 与既有片段重叠的部分被裁掉：完全被覆盖的删除，部分重叠的截短，中间被穿过的一分为二
+   *    （两段共用原 session，「被打断」统计仍把它们当同一事项）。
+   *  - 命中正在计时的任务：在插入点断开——之前的部分当场落盘、计时从插入段末尾继续，不中断。
+   *  - 挂起栈里对应 session 的累计时长按裁剪后的片段重算，避免显示虚高。
+   * 整个操作 8 秒内可撤销。
+   */
+  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string }): Segment | null {
+    const now = this.now();
+    const startMs = Math.max(0, input.startMs);
+    if (startMs >= now) return null;
+    const endMs = Math.min(Math.max(input.endMs, startMs + 1000), now);
+    this.snapshotUndoable("补录区间");
     const slot = this.getSlot(input.slotId);
     const rec: Segment = {
       id: uid("G"),
-      startMs: input.startMs,
-      endMs: Math.max(input.endMs, input.startMs + MIN),
+      startMs,
+      endMs,
       slotId: input.slotId,
       slotName: slot?.name ?? "",
       itemName: input.itemName,
       sessionId: this.newSessionId(),
       note: input.note ?? "",
     };
-    this.segments.push(rec);
+    // 1) 裁既有片段：与 [startMs, endMs) 重叠的部分让位给新段
+    const kept: Segment[] = [];
+    for (const r of this.segments) {
+      if (r.endMs <= startMs || r.startMs >= endMs) {
+        kept.push(r);
+      } else if (r.startMs >= startMs && r.endMs <= endMs) {
+        // 完全被覆盖 → 删除
+      } else if (r.startMs < startMs && r.endMs > endMs) {
+        // 跨覆盖 → 一分为二，session 保持
+        kept.push({ ...r, id: uid("R"), endMs: startMs });
+        kept.push({ ...r, id: uid("R"), startMs: endMs });
+      } else if (r.startMs < startMs) {
+        kept.push({ ...r, endMs: startMs });
+      } else {
+        kept.push({ ...r, startMs: endMs });
+      }
+    }
+    this.segments = [...kept, rec];
+    // 2) 正在计时的任务命中插入区间：在插入点断开，计时不断
+    if (this.active && this.active.startMs < endMs) {
+      if (this.active.startMs < startMs) {
+        this.segments.push({
+          id: uid("R"),
+          startMs: this.active.startMs,
+          endMs: startMs,
+          slotId: this.active.slotId,
+          slotName: this.active.slotName,
+          itemName: this.active.itemName,
+          sessionId: this.active.sessionId,
+          note: this.active.note,
+        });
+        this.active.accumulatedMs += startMs - this.active.startMs;
+      }
+      this.active.startMs = endMs;
+    }
+    // 3) 挂起栈的累计时长按现存片段重算（被裁掉的部分不再虚计）
+    for (const e of this.stack) {
+      e.accumulatedMs = this.segments
+        .filter((r) => r.sessionId === e.sessionId)
+        .reduce((s, r) => s + (r.endMs - r.startMs), 0);
+    }
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
     return rec;
@@ -835,11 +977,13 @@ export class TimeStackCore {
   }
 
   deleteSegment(segId: string) {
+    if (this.segments.some((r) => r.id === segId)) this.snapshotUndoable("删除记录");
     this.segments = this.segments.filter((r) => r.id !== segId);
     this.emit();
   }
 
   clearAll() {
+    this.snapshotUndoable("清空全部记录");
     this.active = null;
     this.stack = [];
     this.segments = [];

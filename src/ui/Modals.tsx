@@ -335,9 +335,13 @@ function GapModal({ startMs, endMs }: { startMs: number; endMs: number }) {
       saveText="补录"
       onSave={() => {
         if (!item.trim()) return false;
-        core.insertSegment({ startMs: start, endMs: end, slotId, itemName: item.trim(), note });
+        const rec = core.insertSegment({ startMs: start, endMs: end, slotId, itemName: item.trim(), note });
+        if (!rec) {
+          ui.toast("补录的时间在未来，未保存");
+          return false;
+        }
         sfx.done();
-        ui.toast(`已补录 ${fmtDur(end - start)} 的「${item.trim()}」`);
+        ui.toast(`已补录 ${fmtDur(rec.endMs - rec.startMs)} 的「${item.trim()}」`);
       }}
     >
       <div className="field">

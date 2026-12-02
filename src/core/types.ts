@@ -8,6 +8,8 @@ export interface SubItem {
   source: "manual" | "import";
   createdAt: number;
   doneAt?: number;
+  /** 快速加任务时用「#xxx」带上的备注；开始计时后随片段落盘 */
+  note?: string;
 }
 
 export interface Slot {
@@ -49,6 +51,8 @@ export interface ActiveTask {
   /** 同一 session 之前片段的累计时长 */
   accumulatedMs: number;
   note: string;
+  /** 本次运行前的挂起开始时刻（供恢复横幅显示「挂起了多久」）；直接点开的不存在 */
+  suspendedAt?: number;
 }
 
 export interface StackEntry {
@@ -57,6 +61,8 @@ export interface StackEntry {
   itemName: string;
   sessionId: string;
   accumulatedMs: number;
+  /** 挂起开始时刻：恢复时算「挂起了多久」，也用于 UI 排序 */
+  suspendedAt?: number;
 }
 
 export interface Snapshot {

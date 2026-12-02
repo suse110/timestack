@@ -13,6 +13,7 @@ writeFileSync(
   `export * from "${process.cwd().replace(/\\/g, "/")}/src/core/TimeStackCore";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/defaults";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/report";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/insight";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
@@ -167,6 +168,90 @@ const keptId = c.visibleItems(targetSlot)[0].id;
 targetSlot.index = 0;
 check("reorderItem 移动且保持选中项不串位", c.reorderItem(targetSlot.id, uniqueItem.id, 0) && c.visibleItems(targetSlot)[0].id === uniqueItem.id && c.currentItem(targetSlot).id === keptId);
 c.deleteSlot(solo.id);
+
+// 14. 快照撤销：破坏性操作 8 秒内可撤销，过期不可撤
+const c2 = new m.TimeStackCore(() => clock);
+c2.load(m.emptySnapshot());
+c2.tap("dev"); adv(12); c2.tap("interrupt"); adv(5); // dev 挂起，正在跑「同事答疑」
+c2.tap("interrupt"); adv(2); // 结束答疑 → 自动恢复 dev
+check("undo-0 挂起栈已建立", c2.stack.length === 0 && c2.active.itemName === "主线开发");
+c2.tap("meeting"); adv(4); // dev 再次挂起，正在跑「周会」
+const lp2 = c2.longPress("meeting"); // 长按：收工并清空挂起栈
+check("长按收工并清栈", lp2 !== "edit" && lp2 !== null && lp2.finished !== null && c2.stack.length === 0);
+check("8 秒内可撤销", c2.peekUndo()?.label === "收工并清空挂起栈");
+clock += 1000; // 1 秒后仍在窗口内
+check("撤销恢复挂起栈", c2.undo() === "收工并清空挂起栈" && c2.stack.length === 1 && c2.stack[0].itemName === "主线开发" && c2.active.itemName === "周会");
+check("撤销后再撤返回 null", c2.undo() === null);
+clock += 9000; // 再过 9 秒 → 超窗
+check("超过 8 秒不可撤销", c2.peekUndo() === null && c2.undo() === null);
+
+// 15. 补录重叠：新段优先，尾侧重叠的原段被截短
+const c3 = new m.TimeStackCore(() => clock);
+c3.load(m.emptySnapshot());
+c3.tap("dev"); adv(30); c3.tap("dev"); // [T0, T0+30m] 主线开发
+adv(5); // 现在 = T0+35m
+const rec15 = c3.insertSegment({ startMs: clock - 15 * MIN, endMs: clock, slotId: "study", itemName: "看技术书" }); // [T0+20m, T0+35m]
+check("补录返回片段", !!rec15 && rec15.itemName === "看技术书" && rec15.endMs === clock);
+const dev3 = c3.segments.filter((r) => r.slotId === "dev");
+check("尾侧重叠的原段被截短", dev3.length === 1 && dev3[0].endMs === clock - 15 * MIN && dev3[0].startMs < dev3[0].endMs);
+
+// 16. 跨覆盖：被穿过的片段一分为二，session 保持
+const c4 = new m.TimeStackCore(() => clock);
+c4.load(m.emptySnapshot());
+c4.tap("dev"); adv(30); c4.tap("dev");
+c4.insertSegment({ startMs: clock - 15 * MIN, endMs: clock - 5 * MIN, slotId: "interrupt", itemName: "同事答疑" });
+const dev4 = c4.segments.filter((r) => r.slotId === "dev");
+check("跨覆盖片段一分为二", dev4.length === 2 && dev4[0].endMs === clock - 15 * MIN && dev4[1].startMs === clock - 5 * MIN);
+check("两段同 session（统计仍算同一事项）", dev4[0].sessionId === dev4[1].sessionId);
+
+// 17. 正在计时的任务命中插入区间：在插入点断开，计时不中断
+const c5 = new m.TimeStackCore(() => clock);
+c5.load(m.emptySnapshot());
+c5.tap("dev"); adv(20); // T-20m 起计时
+const rec17 = c5.insertSegment({ startMs: clock - 10 * MIN, endMs: clock - 2 * MIN, slotId: "meeting", itemName: "周会" });
+check("计时被插入段断开", rec17 !== null && c5.active !== null && c5.active.startMs === clock - 2 * MIN && c5.active.itemName === "主线开发");
+check("断开部分当场落盘", c5.segments.some((r) => r.slotId === "dev" && r.endMs === clock - 10 * MIN));
+adv(5);
+const stop17 = c5.tap("dev");
+check("停止后 session 延续（打断统计仍算一次）", stop17.type === "stop" && c5.segments.filter((r) => r.sessionId === stop17.finished.sessionId).length === 2);
+
+// 18. load 自愈：无效片段、失效挂起、异常计时状态
+const c6 = new m.TimeStackCore(() => clock);
+const snap6 = m.emptySnapshot();
+snap6.segments.push({ id: "RBAD", startMs: clock - 30 * MIN, endMs: clock - 30 * MIN, slotId: "dev", slotName: "核心研发", itemName: "零时长", sessionId: "SX", note: "" });
+snap6.segments.push({ id: "ROK", startMs: clock - 20 * MIN, endMs: clock - 10 * MIN, slotId: "dev", slotName: "核心研发", itemName: "正常段", sessionId: "SY", note: "" });
+snap6.stack.push({ slotId: "ghost-slot", slotName: "幽灵", itemName: "x", sessionId: "S9", accumulatedMs: 0 });
+snap6.active = { slotId: "ghost-slot", slotName: "幽灵", itemName: "x", sessionId: "S10", startMs: clock + 5 * MIN, accumulatedMs: 0, note: "" };
+c6.load(snap6);
+check("零时长片段被丢弃", !c6.segments.some((r) => r.id === "RBAD"));
+check("正常片段保留", c6.segments.some((r) => r.id === "ROK"));
+check("失效挂起被移除", c6.stack.length === 0);
+check("失效计时被清除", c6.active === null);
+check("自愈说明已记录", c6.sanitizeNotes.length >= 3);
+
+// 19. 快速加任务 #备注：子项备注随计时进入片段
+const c7 = new m.TimeStackCore(() => clock);
+c7.load(m.emptySnapshot());
+c7.addItem("dev", "写周报补充", { note: "先跑通主流程" });
+const devSlot = c7.getSlot("dev");
+const added19 = c7.visibleItems(devSlot).find((i) => i.text === "写周报补充");
+c7.setSlotIndex("dev", c7.visibleItems(devSlot).findIndex((i) => i.id === added19.id));
+c7.tap("dev"); adv(6);
+const stop19 = c7.tap("dev");
+check("备注随片段落盘", stop19.type === "stop" && stop19.finished.note === "先跑通主流程");
+
+// 20. 打断洞察：事件识别、归因、回归耗时，与统一口径一致
+const c8 = new m.TimeStackCore(() => clock);
+c8.load(m.emptySnapshot());
+c8.tap("dev"); adv(20); c8.tap("interrupt"); adv(10); c8.tap("interrupt"); adv(5); c8.tap("dev");
+const range8 = { startMs: clock - 40 * MIN, endMs: clock + 1 };
+const list8 = c8.allSegmentsInRange(range8.startMs, range8.endMs);
+const ins8 = m.buildInterruptInsight(list8, c8.slots, range8.startMs, range8.endMs, 0);
+check("打断事件识别与归因", ins8.events.length === 1 && ins8.events[0].interruptorSlotName === "临时答疑" && ins8.events[0].victimSlotName === "核心研发");
+// 栈模型下打断结束立即自动恢复，回归耗时就是 0（非零值只出现在手动调整时间后）
+check("自动恢复 → 回归耗时 0", ins8.events[0].returnMs === 0);
+check("与 countInterrupts 口径一致", ins8.count === m.countInterrupts(list8, 0) && ins8.count === 1);
+check("与报表口径一致", m.buildRangeReport(list8, c8.slots, range8.startMs, range8.endMs, 0).interruptCount === ins8.count);
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

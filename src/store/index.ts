@@ -61,7 +61,7 @@ export function getStorageError(): string | null {
   return lastError;
 }
 
-export async function initStore(): Promise<"tauri" | "localStorage"> {
+export async function initStore(): Promise<{ mode: "tauri" | "localStorage"; sanitizeNotes: string[] }> {
   if ("__TAURI_INTERNALS__" in window) {
     const { invoke } = await import("@tauri-apps/api/core");
     repo = new TauriRepo(invoke);
@@ -73,7 +73,11 @@ export async function initStore(): Promise<"tauri" | "localStorage"> {
   core.load(snapshot && snapshot.slots.length > 0 ? snapshot : emptySnapshot());
   knownSegmentIds = new Set(core.segments.map((s) => s.id));
   core.subscribe(schedulePersist);
-  return repo instanceof TauriRepo ? "tauri" : "localStorage";
+  return {
+    mode: repo instanceof TauriRepo ? "tauri" : "localStorage",
+    // 启动自愈修了什么（重复/无效片段、失效挂起、异常时间），让 UI 提示用户
+    sanitizeNotes: core.sanitizeNotes.slice(),
+  };
 }
 
 function schedulePersist() {
