@@ -3,6 +3,7 @@ import { core } from "../store";
 import { PALETTE, item } from "../core/defaults";
 import { fmtClock, fmtDur } from "../core/format";
 import { parseTasks, type ImportRow } from "../core/import";
+import type { Slot } from "../core/types";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 
@@ -121,6 +122,7 @@ function TemplateModal({ name, fromCurrent, slots }: { name: string | null; from
               accentBg: p.bg,
               isMajor: false,
               weeklyGoalMin: null,
+              spread: "none" as const,
               items: (lines.length ? lines : [t.name.trim()]).map((text) => ({ id: `tpli_${Math.random().toString(36).slice(2, 8)}`, text, done: false, source: "manual" as const, createdAt: Date.now() })),
               index: 0,
             };
@@ -342,6 +344,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
   const [name, setName] = useState(slot?.name ?? "");
   const [color, setColor] = useState(slot ? { accent: slot.accent, bg: slot.accentBg } : PALETTE[core.slots.length % PALETTE.length]);
   const [major, setMajor] = useState(slot?.isMajor ?? false);
+  const [spread, setSpread] = useState<Slot["spread"]>(slot?.spread ?? "none");
   const [goal, setGoal] = useState(slot?.weeklyGoalMin?.toString() ?? "");
   const [itemsText, setItemsText] = useState(slot ? slot.items.filter((it) => !it.done).map((it) => it.text).join("\n") : "子项 1\n子项 2\n子项 3");
 
@@ -363,7 +366,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
       const next = lines.map((t) => old.get(t) ?? item(t));
       const matched = new Set(next);
       slot!.items = [...next, ...slot!.items.filter((it) => !matched.has(it))];
-      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: major, weeklyGoalMin });
+      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: major, weeklyGoalMin, spread });
       slot!.index = Math.min(slot!.index, Math.max(0, next.length - 1));
       ui.toast(`已更新「${n}」`);
     }
@@ -407,6 +410,16 @@ function SlotModal({ slotId }: { slotId: string | null }) {
         <input type="checkbox" checked={major} onChange={(e) => setMajor(e.target.checked)} />
         设为大号主线格（「大格混排」布局下占两行）
       </label>
+      <div className="field">
+        子项拆分展示
+        <div className="seg">
+          {([["none", "不拆分"], ["h", "横向平铺"], ["v", "竖向平铺"]] as [Slot["spread"], string][]).map(([m, label]) => (
+            <button key={m} className={spread === m ? "on" : ""} onClick={() => setSpread(m)} title={m === "none" ? "单个滚轮方块" : m === "h" ? "每个子项拆成独立小方块，横排一组" : "每个子项拆成独立小方块，竖排一组"}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       <label className="field">
         每周目标（分钟，留空为不设）
         <input className="input" type="number" min={1} value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="例如 900" />

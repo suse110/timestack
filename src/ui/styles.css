@@ -442,14 +442,13 @@ select {
 
 /* ---------- 方块矩阵 ---------- */
 .tile-grid {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 9px;
   padding: 10px;
-  grid-template-rows: repeat(var(--rows, 2), var(--tile-h));
-  grid-auto-rows: var(--tile-h);
-  align-content: start;
-  overflow-y: auto;
+  align-content: flex-start;
   justify-content: center;
+  overflow-y: auto;
 }
 .tile-wrap {
   position: relative;
@@ -457,6 +456,7 @@ select {
   height: var(--tile-h);
   border-radius: 10px;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 /* 左右滑时露出的底色提示 */
@@ -607,70 +607,6 @@ select {
   overflow: hidden;
 }
 /* 列表布局（竖铺 / 横铺）：整个方块交给原生滚动 */
-.tile.mode-vlist {
-  touch-action: pan-y;
-}
-.tile.mode-hlist {
-  touch-action: pan-x;
-}
-.tile-items {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  padding: 3px 8px 3px 10px;
-  overflow: hidden;
-}
-.tile-items.vlist {
-  flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
-  touch-action: pan-y;
-}
-.tile-items.hlist {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  touch-action: pan-x;
-  scrollbar-width: none;
-}
-.tile-items.hlist::-webkit-scrollbar {
-  display: none;
-}
-.tile-item {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--text2);
-  font-size: 12px;
-  text-align: left;
-  padding: 3px 7px;
-  border-radius: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.vlist .tile-item {
-  width: 100%;
-}
-.tile-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
-}
-.tile-item.sel {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
-}
-.tile-item.run {
-  color: #fff;
-  font-weight: 600;
-}
-.tile.previewing .tile-item.sel {
-  color: #ffe094;
-}
 .wheel-track {
   width: 100%;
   height: 100%;
@@ -823,6 +759,116 @@ select {
   height: 100%;
   background: #8fb8d8;
   transition: width 0.3s;
+}
+
+/* ---------- 拆分组：子项拆成独立小方块，横排 / 竖排 ---------- */
+.spread-group {
+  display: flex;
+  flex-direction: column;
+  background: #14171c;
+  border: 1px solid #232831;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.spread-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.spread-strip {
+  width: 4px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.spread-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spread-total {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.spread-body {
+  display: flex;
+  gap: 7px;
+  padding: 0 8px 8px;
+  overflow: auto;
+}
+.sh .spread-body {
+  flex-direction: row;
+  touch-action: pan-x;
+}
+.sv .spread-body {
+  flex-direction: column;
+  touch-action: pan-y;
+  max-height: calc(3 * var(--tile-h) + 14px);
+}
+.spread-tile {
+  --accent: #666;
+  --accent-bg: #222;
+  position: relative;
+  width: var(--tile-w);
+  min-height: calc(var(--tile-h) - 26px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  background: #181b20;
+  border: 1px solid #252a32;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.spread-tile:hover {
+  background: #1e2229;
+}
+.spread-tile.running {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  border-left-width: 3px;
+}
+.spread-tile.suspended {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: #14171c;
+}
+.spread-item-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.spread-tile.running .spread-item-name {
+  color: #fff;
+}
+.spread-item-foot {
+  min-height: 16px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.spread-tile.running .spread-item-foot {
+  color: rgba(255, 255, 255, 0.8);
 }
 .lp-bar {
   position: absolute;

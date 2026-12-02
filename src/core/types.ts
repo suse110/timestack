@@ -19,8 +19,8 @@ export interface Slot {
   isMajor: boolean;
   /** 每周目标分钟数，null 表示不设目标 */
   weeklyGoalMin: number | null;
-  /** 预留给 AI 模块（匹配规则、分类提示等），核心状态机不读不写 */
-  aiMeta?: Record<string, unknown>;
+  /** 子项拆分展示：none=单个滚轮方块；h=拆成横排独立方块；v=拆成竖排独立方块 */
+  spread: "none" | "h" | "v";
   items: SubItem[];
   index: number;
 }

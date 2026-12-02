@@ -478,6 +478,7 @@ export class TimeStackCore {
       accentBg: input.accentBg,
       isMajor: !!input.isMajor,
       weeklyGoalMin: null,
+      spread: "none",
       items: (input.items?.length ? input.items : [input.name]).map((text) => ({
         id: uid("I"),
         text,
@@ -492,7 +493,7 @@ export class TimeStackCore {
     return slot;
   }
 
-  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "weeklyGoalMin">>) {
+  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "weeklyGoalMin" | "spread">>) {
     const slot = this.getSlot(slotId);
     if (!slot) return;
     const nameChanged = patch.name !== undefined && patch.name.trim() && patch.name.trim() !== slot.name;

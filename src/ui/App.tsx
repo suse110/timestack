@@ -14,13 +14,10 @@ import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
-type TileMode = "wheel" | "vlist" | "hlist";
 
 interface Settings {
   sound: boolean;
   layout: Layout;
-  /** 方块内子项展示：滚轮 / 竖向平铺 / 横向平铺 */
-  tileMode: TileMode;
   ai: typeof DEFAULT_AI_CONFIG;
   /** 用户保存的自定义模板（内置模板不在这里） */
   userTemplates: Template[];
@@ -36,7 +33,6 @@ const SETTINGS_KEY = "timestack.settings.v1";
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
-  tileMode: "wheel",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
   enabledTemplates: ["工作日"],
@@ -279,7 +275,7 @@ export function App() {
             {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
 
             <main className="body">
-              {view === "grid" && <TileGrid asym={settings.layout === "asym"} tileMode={settings.tileMode} />}
+              {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}
               {view === "today" && (
                 <TodayView
                   dayStart={dayStart}
@@ -472,16 +468,6 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
               </label>
             </div>
           )}
-          <div className="field">
-            方块内子项展示
-            <div className="seg">
-              {([["wheel", "滚轮"], ["vlist", "竖向平铺"], ["hlist", "横向平铺"]] as [TileMode, string][]).map(([m, label]) => (
-                <button key={m} className={settings.tileMode === m ? "on" : ""} onClick={() => set({ tileMode: m })} title={m === "wheel" ? "单行滚轮，上下切换" : m === "vlist" ? "全部子项竖向排列，超出可上下滚动" : "全部子项横向排列，超出可左右滚动"}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
           <label className="chk">
             <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
             操作音效

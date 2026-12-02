@@ -29,6 +29,7 @@ function slot(id: string, name: string, p: number, items: string[], isMajor = fa
     accentBg: PALETTE[p].bg,
     isMajor,
     weeklyGoalMin: null,
+    spread: "none",
     items: items.map((t) => item(t)),
     index: 0,
   };

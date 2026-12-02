@@ -17,6 +17,7 @@ function mk(name: string, colorIdx: number, items: string[], isMajor = false): S
     accentBg: p.bg,
     isMajor,
     weeklyGoalMin: null,
+    spread: "none",
     items: items.map((text) => ({ id: `ti_${Math.random().toString(36).slice(2, 8)}`, text, done: false, source: "manual" as const, createdAt: Date.now() })),
     index: 0,
   };

@@ -10,8 +10,6 @@ const PREVIEW_BOUNCE_MS = 4500;
 const SWIPE_X = 42;
 const SWIPE_Y = 20;
 
-export type TileMode = "wheel" | "vlist" | "hlist";
-
 interface GestureState {
   dx: number;
   dy: number;
@@ -25,20 +23,17 @@ interface GestureState {
 const IDLE_G = { dx: 0, dy: 0, pressing: false, swipe: null, animDir: 0 } as GestureState;
 
 /**
- * 单个方块的全部手势（wheel 模式）：
+ * 单个方块的全部手势：
  *  - 上下拖 / 滚轮：浏览子项（运行中只预览，不切走）
  *  - 左右拖：右滑备注 / 调时间，左滑标记完成
  *  - 单击：开始 / 打断 / 停止 / 确认切换
  *  - 长按：收工清栈 / 出栈 / 编辑
  *  - 右键：菜单
- * vlist / hlist 模式：拖动和滚轮交给原生列表滚动，点某一行 = 选中该子项
  */
-function useGestures(slotId: string, mode: TileMode) {
+function useGestures(slotId: string) {
   const ui = useUi();
   const ref = useRef<HTMLDivElement>(null);
   const [g, setG] = useState<GestureState>(IDLE_G);
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
 
   useEffect(() => {
     const el = ref.current;
@@ -60,8 +55,7 @@ function useGestures(slotId: string, mode: TileMode) {
       y0 = e.clientY;
       axis = null;
       dx = dy = 0;
-      // 列表模式不捕获指针，把拖动让位给原生滚动；滚轮模式照旧
-      if (modeRef.current === "wheel") el.setPointerCapture(pid);
+      el.setPointerCapture(pid);
       setG({ ...IDLE_G, pressing: true });
       lpTimer = window.setTimeout(() => {
         if (pid === e.pointerId && !axis) {
@@ -72,7 +66,7 @@ function useGestures(slotId: string, mode: TileMode) {
       }, 550);
     };
     const move = (e: PointerEvent) => {
-      if (e.pointerId !== pid || modeRef.current !== "wheel") return;
+      if (e.pointerId !== pid) return;
       dx = e.clientX - x0;
       dy = e.clientY - y0;
       if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
@@ -93,15 +87,8 @@ function useGestures(slotId: string, mode: TileMode) {
       pid = -1;
       clearTimeout(lpTimer);
       const a = axis;
-      const row = (e.target as HTMLElement).closest(".tile-item") as HTMLElement | null;
       setG((s) => ({ ...IDLE_G, animDir: s.animDir }));
       if (cancelled) return;
-      // 列表模式里点某一行 = 选中该子项（配合底栏确认按钮生效）
-      if (row?.dataset.idx !== undefined) {
-        const idx = Number(row.dataset.idx);
-        if (!Number.isNaN(idx)) core.setSlotIndex(slotId, idx);
-        return;
-      }
       if (a === "y") {
         if (Math.abs(dy) >= SWIPE_Y) browse(dy < 0 ? 1 : -1);
       } else if (a === "x") {
@@ -120,7 +107,6 @@ function useGestures(slotId: string, mode: TileMode) {
       } else tapSlot(core, ui, slotId);
     };
     const wheel = (e: WheelEvent) => {
-      if (modeRef.current !== "wheel") return; // 列表模式交给原生滚动
       e.preventDefault();
       const t = performance.now();
       if (t - lastWheel < 110) return;
@@ -206,19 +192,18 @@ function useGestures(slotId: string, mode: TileMode) {
 interface TileProps {
   slot: Slot;
   asym: boolean;
-  mode: TileMode;
 }
 
-export const Tile = memo(function Tile({ slotId, asym, mode }: { slotId: string; asym: boolean; mode: TileMode }) {
+export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym: boolean }) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} asym={asym} mode={mode} />;
+  return <TileBody slot={slot} asym={asym} />;
 });
-function TileBody({ slot, asym, mode }: TileProps) {
+function TileBody({ slot, asym }: TileProps) {
   const slotId = slot.id;
   const ui = useUi();
   const now = useNow();
-  const g = useGestures(slotId, mode);
+  const g = useGestures(slotId);
 
   const active = core.active;
   const running = active?.slotId === slotId;
@@ -236,12 +221,12 @@ function TileBody({ slot, asym, mode }: TileProps) {
   const goalPct = slot.weeklyGoalMin ? Math.min(100, (weekMin / slot.weeklyGoalMin) * 100) : 0;
   const slotTotal = core.statsInRange(startOfToday(now), now + 1).bySlot.get(slotId) ?? 0;
 
-  // 预览态超时自动弹回正在运行的子项（仅滚轮模式；列表模式保留选中位置）
+  // 预览态超时自动弹回正在运行的子项
   useEffect(() => {
-    if (!previewing || mode !== "wheel") return;
+    if (!previewing) return;
     const t = window.setTimeout(() => core.bounceBack(slotId), PREVIEW_BOUNCE_MS);
     return () => clearTimeout(t);
-  }, [previewing, idx, slotId, mode]);
+  }, [previewing, idx, slotId]);
 
   let foot: ReactNode;
   if (previewing && previewStackIdx >= 0)
@@ -266,11 +251,9 @@ function TileBody({ slot, asym, mode }: TileProps) {
   else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
   else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
   else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>{mode === "wheel" ? "左滑完成 · ↕ 切项 · 右键管理" : "点子项选中 · 右键管理"}</span>;
+  else foot = <span>左滑完成 · ↕ 切项 · 右键管理</span>;
 
-  const cls = ["tile", running && "running", previewing && "previewing", suspended && "suspended", g.pressing && "pressing", mode !== "wheel" && `mode-${mode}`]
-    .filter(Boolean)
-    .join(" ");
+  const cls = ["tile", running && "running", previewing && "previewing", suspended && "suspended", g.pressing && "pressing"].filter(Boolean).join(" ");
 
   return (
     <div
@@ -330,38 +313,16 @@ function TileBody({ slot, asym, mode }: TileProps) {
           </span>
         </div>
         <div className="wheel">
-          {mode === "wheel" ? (
-            <>
-              <div key={idx} className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}`} style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}>
-                <div className="neighbor top">{prev?.text ?? ""}</div>
-                <div className="current">{cur.text}</div>
-                <div className="neighbor bottom">{next?.text ?? ""}</div>
-              </div>
-              <div className="dots">
-                {items.map((it, i) => (
-                  <i key={it.id} className={i === idx ? "on" : ""} />
-                ))}
-              </div>
-            </>
-          ) : mode === "vlist" ? (
-            <div className="tile-items vlist">
-              {items.map((it, i) => (
-                <button key={it.id} data-idx={i} className={`tile-item ${i === idx ? "sel" : ""} ${running && it.text === active!.itemName ? "run" : ""}`}>
-                  {running && it.text === active!.itemName && <i className="dot" />}
-                  {it.text}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="tile-items hlist">
-              {items.map((it, i) => (
-                <button key={it.id} data-idx={i} className={`tile-item ${i === idx ? "sel" : ""} ${running && it.text === active!.itemName ? "run" : ""}`}>
-                  {running && it.text === active!.itemName && <i className="dot" />}
-                  {it.text}
-                </button>
-              ))}
-            </div>
-          )}
+          <div key={idx} className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}`} style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}>
+            <div className="neighbor top">{prev?.text ?? ""}</div>
+            <div className="current">{cur.text}</div>
+            <div className="neighbor bottom">{next?.text ?? ""}</div>
+          </div>
+          <div className="dots">
+            {items.map((it, i) => (
+              <i key={it.id} className={i === idx ? "on" : ""} />
+            ))}
+          </div>
         </div>
         <div className={`tile-foot ${previewing ? "preview" : ""}`}>
           {foot}
@@ -384,18 +345,126 @@ function startOfToday(ms: number): number {
   return d.getTime();
 }
 
-export function TileGrid({ asym, tileMode }: { asym: boolean; tileMode: TileMode }) {
+/**
+ * 拆分组：把一个方块的子项拆成独立的小方块，横排（h）或竖排（v）摆在网格里。
+ * 所有小方块仍属于同一个方块（slot）：点某个小方块 = 对该子项开始 / 打断切换 / 停止恢复；
+ * 运行中的小方块高亮；左滑小方块标记完成；右键出该子项的菜单。
+ */
+export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
+  const ui = useUi();
+  const now = useNow();
+  const items = core.visibleItems(slot);
+  const running = core.active?.slotId === slot.id;
+  const activeName = running ? core.active!.itemName : null;
+  const elapsed = running ? now - core.active!.startMs : 0;
+  const slotTotal = core.statsInRange(startOfToday(now), now + 1).bySlot.get(slot.id) ?? 0;
+  const weekMin = Math.round(core.weekProgressMs(slot.id) / 60000);
+  const goalPct = slot.weeklyGoalMin ? Math.min(100, (weekMin / slot.weeklyGoalMin) * 100) : 0;
+
+  const tapItem = (idx: number) => {
+    const it = items[idx];
+    if (!it) return;
+    core.setSlotIndex(slot.id, idx);
+    const runningThis = core.active?.slotId === slot.id && core.active.itemName === it.text;
+    if (core.active?.slotId === slot.id && !runningThis) tapSlot(core, ui, slot.id, "interrupt");
+    else tapSlot(core, ui, slot.id);
+  };
+
+  const doneItem = (idx: number) => {
+    core.setSlotIndex(slot.id, idx);
+    const it = core.visibleItems(slot)[idx];
+    if (!it) return;
+    if (core.active?.slotId === slot.id && core.active.itemName === it.text) {
+      ui.toast("正在计时的任务先停止再标记完成");
+      return;
+    }
+    markDone(core, ui, slot.id);
+  };
+
+  const itemCtx = (e: React.MouseEvent, idx: number) => {
+    e.preventDefault();
+    const it = items[idx];
+    if (!it) return;
+    const runningThis = running && activeName === it.text;
+    const last = [...core.segments].reverse().find((r) => r.slotId === slot.id && r.itemName === it.text);
+    ui.openCtx(e.clientX, e.clientY, `${slot.name} · ${it.text}`, [
+      runningThis
+        ? { label: `⏹ 停止「${it.text}」`, fn: () => tapItem(idx) }
+        : { label: `▶ 开始「${it.text}」`, fn: () => tapItem(idx) },
+      { label: `✓ 标记「${it.text}」完成`, fn: () => doneItem(idx) },
+      ...(last ? [{ label: "📝 给最近一段补备注…", fn: () => ui.openNote(last.id) } as CtxItem] : []),
+      "sep" as const,
+      { label: "✎ 编辑整个方块", fn: () => ui.openSlotEditor(slot.id) },
+    ]);
+  };
+
+  return (
+    <div className={`spread-group ${dir === "h" ? "sh" : "sv"}`} style={{ ["--accent" as string]: slot.accent, ["--accent-bg" as string]: slot.accentBg }}>
+      <div className="spread-head" onDoubleClick={() => ui.openSlotEditor(slot.id)} onContextMenu={(e) => {
+        e.preventDefault();
+        ui.openCtx(e.clientX, e.clientY, `${slot.name}（组）`, [
+          { label: "✎ 编辑方块（增删子项 / 拆分方向）", fn: () => ui.openSlotEditor(slot.id) },
+        ]);
+      }}>
+        <i className="spread-strip" />
+        <span className="spread-name">
+          {slot.name}
+          {slot.weeklyGoalMin && (
+            <span className="goal" title="本周累计 / 每周目标">
+              {" "}
+              {weekMin}/{slot.weeklyGoalMin}m
+            </span>
+          )}
+        </span>
+        <span className="spread-total mono">{slotTotal > 0 ? fmtDur(slotTotal) : ""}</span>
+      </div>
+      <div className="spread-body">
+        {items.map((it, i) => {
+          const runningThis = running && activeName === it.text;
+          const suspendedThis = core.stack.findIndex((e2) => e2.slotId === slot.id && e2.itemName === it.text) !== -1;
+          const dur = runningThis ? core.active!.accumulatedMs + elapsed : 0;
+          return (
+            <div
+              key={it.id}
+              className={`spread-tile ${runningThis ? "running" : ""} ${suspendedThis && !runningThis ? "suspended" : ""}`}
+              onClick={() => tapItem(i)}
+              onContextMenu={(e) => itemCtx(e, i)}
+              title={runningThis ? "点击停止" : "点击开始"}
+            >
+              <div className="spread-item-name">{it.text}</div>
+              <div className="spread-item-foot">
+                {runningThis ? (
+                  <>
+                    <i className="dot" /> {fmtDurShort(dur)}
+                  </>
+                ) : suspendedThis ? (
+                  <>⏸ 挂起</>
+                ) : (
+                  ""
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {items.length === 0 && <span className="muted pad">没有子项</span>}
+      </div>
+      {slot.weeklyGoalMin && (
+        <div className="goal-bar">
+          <i style={{ width: `${goalPct}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TileGrid({ asym }: { asym: boolean }) {
   const ui = useUi();
   const slots = useCore().slots;
-  const n = slots.length + (slots.length < 12 ? 1 : 0);
-  const cols = n <= 2 ? n : n <= 4 ? 2 : n <= 6 ? 3 : n <= 9 ? 4 : 5;
-  const rows = Math.ceil(n / cols);
   return (
     <div
       className="tile-grid"
-      style={{ gridTemplateColumns: `repeat(${cols}, var(--tile-w))`, ["--rows" as string]: rows }}
       onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest(".tile")) return;
+        if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
         e.preventDefault();
         ui.openCtx(e.clientX, e.clientY, "面板", [
           { label: "＋ 新增一个方块", fn: () => ui.openSlotEditor(null) },
@@ -403,9 +472,13 @@ export function TileGrid({ asym, tileMode }: { asym: boolean; tileMode: TileMode
         ]);
       }}
     >
-      {slots.map((s) => (
-        <Tile key={s.id} slotId={s.id} asym={asym} mode={tileMode} />
-      ))}
+      {slots.map((s) =>
+        s.spread === "h" || s.spread === "v" ? (
+          <SpreadGroup key={s.id} slot={s} dir={s.spread} />
+        ) : (
+          <Tile key={s.id} slotId={s.id} asym={asym} />
+        ),
+      )}
       {slots.length < 12 && (
         <button className="tile-add" onClick={() => ui.openSlotEditor(null)}>
           <span>＋</span>新增方块
