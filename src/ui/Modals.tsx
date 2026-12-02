@@ -12,6 +12,7 @@ export type ModalState =
   | { kind: "item"; slotId: string }
   | { kind: "import"; prefill?: string }
   | { kind: "gap"; startMs: number; endMs: number }
+  | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[] }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -64,7 +65,95 @@ export function Modals({ state }: { state: ModalState }) {
       return <ImportModal prefill={state.prefill} />;
     case "gap":
       return <GapModal startMs={state.startMs} endMs={state.endMs} />;
+    case "template":
+      return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} />;
   }
+}
+
+interface TplTileDraft {
+  name: string;
+  itemsText: string;
+}
+
+/** 模板编辑器：可编辑任意模板（内置模板编辑后会保存为同名用户模板并优先生效） */
+function TemplateModal({ name, fromCurrent, slots }: { name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[] }) {
+  const ui = useUi();
+  const source = slots ?? (fromCurrent ? core.slots : undefined);
+  const [tplName, setTplName] = useState(name ?? "");
+  const [tiles, setTiles] = useState<TplTileDraft[]>(() => {
+    if (source?.length) return source.map((s) => ({ name: s.name, itemsText: s.items.map((it) => it.text).join("\n") }));
+    return [{ name: "新方块", itemsText: "子项 1\n子项 2" }];
+  });
+
+  const update = (i: number, patch: Partial<TplTileDraft>) => {
+    setTiles((ts) => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  };
+
+  return (
+    <Modal
+      wide
+      title={name ? `编辑模板「${name}」` : "新建模板"}
+      desc="每个方块一行名称 + 每行一条子项。保存为用户模板；若与内置模板同名，将优先使用你的版本。"
+      saveText="保存模板"
+      footer={
+        <button
+          className="mini"
+          onClick={() => setTiles((ts) => [...ts, { name: `新方块 ${ts.length + 1}`, itemsText: "子项 1" }])}
+        >
+          ＋ 加一个方块
+        </button>
+      }
+      onSave={() => {
+        const n = tplName.trim();
+        if (!n) {
+          ui.toast("请填写模板名称");
+          return false;
+        }
+        const slots = tiles
+          .filter((t) => t.name.trim())
+          .map((t, i) => {
+            const p = PALETTE[i % PALETTE.length];
+            const lines = t.itemsText.split("\n").map((s) => s.trim()).filter(Boolean);
+            return {
+              id: `tpl_${n}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+              name: t.name.trim(),
+              accent: p.accent,
+              accentBg: p.bg,
+              isMajor: false,
+              weeklyGoalMin: null,
+              items: (lines.length ? lines : [t.name.trim()]).map((text) => ({ id: `tpli_${Math.random().toString(36).slice(2, 8)}`, text, done: false, source: "manual" as const, createdAt: Date.now() })),
+              index: 0,
+            };
+          });
+        if (!slots.length) {
+          ui.toast("至少保留一个有名字的方块");
+          return false;
+        }
+        ui.saveUserTemplate({ name: n, slots });
+        ui.toast(`已保存模板「${n}」（${slots.length} 个方块）`);
+      }}
+    >
+      <label className="field">
+        模板名称
+        <input className="input" autoFocus value={tplName} onChange={(e) => setTplName(e.target.value)} placeholder="例如：工作日 / 休息日 / 备考周" />
+      </label>
+      <div className="tpl-edit-list">
+        {tiles.map((t, i) => (
+          <div key={i} className="tpl-edit-row">
+            <div className="tpl-edit-head">
+              <input className="input" value={t.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="方块名" />
+              {tiles.length > 1 && (
+                <button className="mini danger" onClick={() => setTiles((ts) => ts.filter((_, j) => j !== i))}>
+                  删
+                </button>
+              )}
+            </div>
+            <textarea className="textarea" value={t.itemsText} onChange={(e) => update(i, { itemsText: e.target.value })} placeholder="每行一条子项" />
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
 }
 
 function NoteModal({ segId }: { segId: string }) {

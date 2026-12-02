@@ -523,6 +523,14 @@ export class TimeStackCore {
     this.emit();
   }
 
+  /** 把滚轮定位到指定子项（列表布局里点某一行 = 选中它） */
+  setSlotIndex(slotId: string, idx: number) {
+    const slot = this.getSlot(slotId);
+    if (!slot) return;
+    slot.index = Math.max(0, Math.min(idx, this.visibleItems(slot).length - 1));
+    this.emit();
+  }
+
   /** 用一套模板整体替换方块。正在计时/挂起的任务若属于被替换掉的方块则先落盘再清掉 */
   replaceSlots(newSlots: Slot[]) {
     if (this.active) this.commitActive(this.now(), true);

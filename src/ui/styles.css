@@ -606,6 +606,71 @@ select {
   padding: 0 18px 0 12px;
   overflow: hidden;
 }
+/* 列表布局（竖铺 / 横铺）：整个方块交给原生滚动 */
+.tile.mode-vlist {
+  touch-action: pan-y;
+}
+.tile.mode-hlist {
+  touch-action: pan-x;
+}
+.tile-items {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 3px 8px 3px 10px;
+  overflow: hidden;
+}
+.tile-items.vlist {
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+.tile-items.hlist {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.tile-items.hlist::-webkit-scrollbar {
+  display: none;
+}
+.tile-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  text-align: left;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.vlist .tile-item {
+  width: 100%;
+}
+.tile-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+.tile-item.sel {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+.tile-item.run {
+  color: #fff;
+  font-weight: 600;
+}
+.tile.previewing .tile-item.sel {
+  color: #ffe094;
+}
 .wheel-track {
   width: 100%;
   height: 100%;
@@ -1018,10 +1083,45 @@ select.field,
   max-height: 180px;
   overflow-y: auto;
 }
+.tpl-select {
+  background: #0e1116;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  padding: 4px 8px;
+  color: var(--text);
+  outline: none;
+  max-width: 130px;
+}
+.tpl-select:focus {
+  border-color: #5b8cb2;
+}
+.tpl-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.tpl-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #12151a;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px;
+}
+.tpl-edit-head {
+  display: flex;
+  gap: 6px;
+}
 .tpl-row {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.tpl-row .mini {
+  flex-shrink: 0;
 }
 .tpl-name {
   flex: 1;

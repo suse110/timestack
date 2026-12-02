@@ -7,6 +7,7 @@ export function useCore(): TimeStackCoreType {
 }
 
 import type { TimeStackCore as TimeStackCoreType } from "../core/TimeStackCore";
+import type { Slot } from "../core/types";
 
 /** 每秒触发一次重渲染，用于计时显示 */
 export function useNow(intervalMs = 1000): number {
@@ -31,6 +32,10 @@ export interface UiApi {
   openNote(segId: string): void;
   openSlotEditor(slotId: string | null): void;
   openImport(prefill?: string): void;
+  /** 编辑模板；name 为 null 表示新建（fromCurrent= true 时用当前方块做初始内容） */
+  openTemplateEdit(name: string | null, fromCurrent?: boolean): void;
+  /** 新建或更新（同名覆盖）一个用户模板 */
+  saveUserTemplate(tpl: { name: string; slots: Slot[] }): void;
   /** 在某方块里快速加一条子项 */
   openItemAdd(slotId: string): void;
   /** 开始计时并立刻弹出补时浮条（「开始并提前补记时间」） */

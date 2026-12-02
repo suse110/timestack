@@ -3,7 +3,7 @@ import { core, getStorageError, initStore } from "../store";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
 import { setSoundEnabled, sfx } from "../core/sound";
-import { UiContext, useCore, useNow, type CtxItem, type UiApi } from "./hooks";
+import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
 import { Reports } from "./Reports";
@@ -14,13 +14,18 @@ import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
+type TileMode = "wheel" | "vlist" | "hlist";
 
 interface Settings {
   sound: boolean;
   layout: Layout;
+  /** 方块内子项展示：滚轮 / 竖向平铺 / 横向平铺 */
+  tileMode: TileMode;
   ai: typeof DEFAULT_AI_CONFIG;
   /** 用户保存的自定义模板（内置模板不在这里） */
   userTemplates: Template[];
+  /** 勾选启用的模板：出现在顶栏快速切换和自动切换的可选项里 */
+  enabledTemplates: string[];
   /** 按星期自动切换：工作日与周末分别用哪个模板名 */
   autoTemplate: { enabled: boolean; weekday: string; weekend: string };
   /** 上次自动应用模板的日期，避免一天内反复重置 */
@@ -31,8 +36,10 @@ const SETTINGS_KEY = "timestack.settings.v1";
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
+  tileMode: "wheel",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
+  enabledTemplates: ["工作日"],
   autoTemplate: { enabled: false, weekday: "工作日", weekend: "休息日" },
   lastAutoDate: "",
 };
@@ -66,7 +73,11 @@ export function App() {
   useEffect(() => setSoundEnabled(settings.sound), [settings.sound]);
   useEffect(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)), [settings]);
 
-  const allTemplates = useMemo(() => [...BUILTIN_TEMPLATES, ...settings.userTemplates], [settings.userTemplates]);
+  const allTemplates = useMemo(() => [...settings.userTemplates, ...BUILTIN_TEMPLATES], [settings.userTemplates]);
+  const enabledTemplates = useMemo(
+    () => allTemplates.filter((t) => settings.enabledTemplates.includes(t.name)).map((t) => t.name),
+    [allTemplates, settings.enabledTemplates],
+  );
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -76,7 +87,7 @@ export function App() {
 
   const applyTemplate = useCallback(
     (name: string) => {
-      const t = [...BUILTIN_TEMPLATES, ...settings.userTemplates].find((x) => x.name === name);
+      const t = allTemplates.find((x) => x.name === name);
       if (!t) {
         toast(`找不到模板「${name}」`);
         return;
@@ -85,7 +96,7 @@ export function App() {
       sfx.done();
       toast(`已应用模板「${name}」（${t.slots.length} 个方块）`);
     },
-    [settings.userTemplates, toast],
+    [allTemplates, toast],
   );
 
   // 按星期自动切换模板：每天首次打开时应用对应模板
@@ -118,6 +129,16 @@ export function App() {
         tapSlot(core, ui, slotId);
       },
       openImport: (prefill) => setModal({ kind: "import", prefill }),
+      openTemplateEdit: (name, fromCurrent) => {
+        const t = name ? allTemplates.find((x) => x.name === name) : undefined;
+        setModal({ kind: "template", name, fromCurrent, slots: t?.slots });
+      },
+      saveUserTemplate: (tpl) => {
+        setSettings((s) => {
+          const rest = s.userTemplates.filter((x) => x.name !== tpl.name);
+          return { ...s, userTemplates: [...rest, { name: tpl.name, builtin: false, slots: tpl.slots }] };
+        });
+      },
       openGap: (startMs, endMs) => setModal({ kind: "gap", startMs, endMs }),
       openCtx: (x, y, header, items) => setCtx({ x, y, header, items }),
       go: (v, day) => {
@@ -229,6 +250,22 @@ export function App() {
                 <button className="mini" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
                   📥 导入任务
                 </button>
+                {enabledTemplates.length > 0 && (
+                  <select
+                    className="tpl-select"
+                    value=""
+                    title="快速切换到已启用的模板"
+                    onChange={(e) => {
+                      if (e.target.value) applyTemplate(e.target.value);
+                      e.currentTarget.value = "";
+                    }}
+                  >
+                    <option value="">模板…</option>
+                    {enabledTemplates.map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                )}
                 <button className="mini" onClick={() => setModal({ kind: "slot", slotId: null })}>
                   ＋ 方块
                 </button>
@@ -242,7 +279,7 @@ export function App() {
             {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
 
             <main className="body">
-              {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}
+              {view === "grid" && <TileGrid asym={settings.layout === "asym"} tileMode={settings.tileMode} />}
               {view === "today" && (
                 <TodayView
                   dayStart={dayStart}
@@ -300,7 +337,7 @@ export function App() {
         </div>
 
         {modal && <Modals state={modal} />}
-        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} applyTemplate={applyTemplate} toast={toast} />}
+        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} />}
 
         {ctx && (
           <div
@@ -332,22 +369,11 @@ export function App() {
   );
 }
 
-function SettingsDialog({ settings, onChange, onClose, allTemplates, applyTemplate, toast }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; applyTemplate: (name: string) => void; toast: (m: string) => void }) {
-  const core2 = useCore();
+function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
-
-  const saveCurrentAsTemplate = () => {
-    const name = window.prompt("模板名称：", `自定义 ${settings.userTemplates.length + 1}`);
-    if (!name?.trim()) return;
-    if ([...BUILTIN_TEMPLATES, ...settings.userTemplates].some((t) => t.name === name.trim())) {
-      toast("已有同名模板");
-      return;
-    }
-    set({ userTemplates: [...settings.userTemplates, { name: name.trim(), builtin: false, slots: structuredClone(core2.slots) }] });
-    toast(`已保存模板「${name.trim()}」`);
-  };
+  const ui = useUi();
 
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -360,34 +386,61 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, applyTempla
         </div>
         <div className="modal-body">
           <div className="field">
-            模板（应用会整体替换方块；历史记录保留，按名称快照统计）
+            模板（勾选 = 启用，启用的模板出现在顶栏「模板…」快速切换里；应用会整体替换方块，历史记录保留）
             <div className="tpl-list">
-              {allTemplates.map((t) => (
-                <div key={t.name} className="tpl-row">
-                  <button className="mini" onClick={() => applyTemplate(t.name)} title={`应用「${t.name}」（${t.slots.length} 个方块）`}>
-                    应用
-                  </button>
-                  <span className="tpl-name">
-                    {t.name}
-                    <span className="muted"> {t.slots.length} 方块{t.builtin ? " · 内置" : ""}</span>
-                  </span>
-                  {!t.builtin && (
-                    <button
-                      className="mini danger"
-                      onClick={() => {
-                        set({ userTemplates: settings.userTemplates.filter((x) => x.name !== t.name) });
-                        toast(`已删除模板「${t.name}」`);
-                      }}
-                    >
-                      删
+              {allTemplates.map((t) => {
+                const enabled = settings.enabledTemplates.includes(t.name);
+                return (
+                  <div key={t.name} className="tpl-row">
+                    <label className="chk">
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={(e) =>
+                          set({
+                            enabledTemplates: e.target.checked
+                              ? [...settings.enabledTemplates, t.name]
+                              : settings.enabledTemplates.filter((n) => n !== t.name),
+                          })
+                        }
+                      />
+                      <span className="tpl-name">
+                        {t.name}
+                        <span className="muted"> {t.slots.length} 方块{t.builtin ? " · 内置" : ""}</span>
+                      </span>
+                    </label>
+                    <button className="mini" onClick={() => ui.openTemplateEdit(t.name)} title="编辑这个模板（内置模板编辑后会存为你的同名版本并优先使用）">
+                      编辑
                     </button>
-                  )}
-                </div>
-              ))}
+                    <button className="mini" onClick={() => applyTemplate(t.name)} title="立即应用">
+                      应用
+                    </button>
+                    {!t.builtin && (
+                      <button
+                        className="mini danger"
+                        onClick={() => {
+                          set({
+                            userTemplates: settings.userTemplates.filter((x) => x.name !== t.name),
+                            enabledTemplates: settings.enabledTemplates.filter((n) => n !== t.name),
+                          });
+                          toast(`已删除模板「${t.name}」`);
+                        }}
+                      >
+                        删
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            <button className="mini" onClick={saveCurrentAsTemplate}>
-              ＋ 把当前方块保存为模板
-            </button>
+            <div className="row">
+              <button className="mini" onClick={() => ui.openTemplateEdit(null)} title="从空白新建一个模板">
+                ＋ 新建模板
+              </button>
+              <button className="mini" onClick={() => ui.openTemplateEdit(null, true)} title="以当前方块为底稿新建模板">
+                从当前方块新建
+              </button>
+            </div>
           </div>
           <label className="chk">
             <input
@@ -402,21 +455,33 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, applyTempla
               <label className="field">
                 工作日模板
                 <select className="input" value={settings.autoTemplate.weekday} onChange={(e) => setAuto({ weekday: e.target.value })}>
-                  {allTemplates.map((t) => (
-                    <option key={t.name}>{t.name}</option>
+                  {enabledTemplates.map((n) => (
+                    <option key={n}>{n}</option>
                   ))}
+                  {!enabledTemplates.length && <option value={settings.autoTemplate.weekday}>{settings.autoTemplate.weekday}（未启用）</option>}
                 </select>
               </label>
               <label className="field">
                 休息日模板
                 <select className="input" value={settings.autoTemplate.weekend} onChange={(e) => setAuto({ weekend: e.target.value })}>
-                  {allTemplates.map((t) => (
-                    <option key={t.name}>{t.name}</option>
+                  {enabledTemplates.map((n) => (
+                    <option key={n}>{n}</option>
                   ))}
+                  {!enabledTemplates.length && <option value={settings.autoTemplate.weekend}>{settings.autoTemplate.weekend}（未启用）</option>}
                 </select>
               </label>
             </div>
           )}
+          <div className="field">
+            方块内子项展示
+            <div className="seg">
+              {([["wheel", "滚轮"], ["vlist", "竖向平铺"], ["hlist", "横向平铺"]] as [TileMode, string][]).map(([m, label]) => (
+                <button key={m} className={settings.tileMode === m ? "on" : ""} onClick={() => set({ tileMode: m })} title={m === "wheel" ? "单行滚轮，上下切换" : m === "vlist" ? "全部子项竖向排列，超出可上下滚动" : "全部子项横向排列，超出可左右滚动"}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="chk">
             <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
             操作音效
@@ -446,7 +511,7 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, applyTempla
             <button
               className="mini"
               onClick={() => {
-                const snap = core2.toSnapshot();
+                const snap = core.toSnapshot();
                 const a = document.createElement("a");
                 a.href = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
                 a.download = `timestack-backup-${dateKey(Date.now())}.json`;

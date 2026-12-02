@@ -10,6 +10,8 @@ const PREVIEW_BOUNCE_MS = 4500;
 const SWIPE_X = 42;
 const SWIPE_Y = 20;
 
+export type TileMode = "wheel" | "vlist" | "hlist";
+
 interface GestureState {
   dx: number;
   dy: number;
@@ -23,17 +25,20 @@ interface GestureState {
 const IDLE_G = { dx: 0, dy: 0, pressing: false, swipe: null, animDir: 0 } as GestureState;
 
 /**
- * 单个方块的全部手势：
+ * 单个方块的全部手势（wheel 模式）：
  *  - 上下拖 / 滚轮：浏览子项（运行中只预览，不切走）
  *  - 左右拖：右滑备注 / 调时间，左滑标记完成
  *  - 单击：开始 / 打断 / 停止 / 确认切换
  *  - 长按：收工清栈 / 出栈 / 编辑
  *  - 右键：菜单
+ * vlist / hlist 模式：拖动和滚轮交给原生列表滚动，点某一行 = 选中该子项
  */
-function useGestures(slotId: string) {
+function useGestures(slotId: string, mode: TileMode) {
   const ui = useUi();
   const ref = useRef<HTMLDivElement>(null);
   const [g, setG] = useState<GestureState>(IDLE_G);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
   useEffect(() => {
     const el = ref.current;
@@ -55,7 +60,8 @@ function useGestures(slotId: string) {
       y0 = e.clientY;
       axis = null;
       dx = dy = 0;
-      el.setPointerCapture(pid);
+      // 列表模式不捕获指针，把拖动让位给原生滚动；滚轮模式照旧
+      if (modeRef.current === "wheel") el.setPointerCapture(pid);
       setG({ ...IDLE_G, pressing: true });
       lpTimer = window.setTimeout(() => {
         if (pid === e.pointerId && !axis) {
@@ -66,7 +72,7 @@ function useGestures(slotId: string) {
       }, 550);
     };
     const move = (e: PointerEvent) => {
-      if (e.pointerId !== pid) return;
+      if (e.pointerId !== pid || modeRef.current !== "wheel") return;
       dx = e.clientX - x0;
       dy = e.clientY - y0;
       if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
@@ -87,8 +93,15 @@ function useGestures(slotId: string) {
       pid = -1;
       clearTimeout(lpTimer);
       const a = axis;
+      const row = (e.target as HTMLElement).closest(".tile-item") as HTMLElement | null;
       setG((s) => ({ ...IDLE_G, animDir: s.animDir }));
       if (cancelled) return;
+      // 列表模式里点某一行 = 选中该子项（配合底栏确认按钮生效）
+      if (row?.dataset.idx !== undefined) {
+        const idx = Number(row.dataset.idx);
+        if (!Number.isNaN(idx)) core.setSlotIndex(slotId, idx);
+        return;
+      }
       if (a === "y") {
         if (Math.abs(dy) >= SWIPE_Y) browse(dy < 0 ? 1 : -1);
       } else if (a === "x") {
@@ -107,6 +120,7 @@ function useGestures(slotId: string) {
       } else tapSlot(core, ui, slotId);
     };
     const wheel = (e: WheelEvent) => {
+      if (modeRef.current !== "wheel") return; // 列表模式交给原生滚动
       e.preventDefault();
       const t = performance.now();
       if (t - lastWheel < 110) return;
@@ -192,18 +206,19 @@ function useGestures(slotId: string) {
 interface TileProps {
   slot: Slot;
   asym: boolean;
+  mode: TileMode;
 }
 
-export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym: boolean }) {
+export const Tile = memo(function Tile({ slotId, asym, mode }: { slotId: string; asym: boolean; mode: TileMode }) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} asym={asym} />;
+  return <TileBody slot={slot} asym={asym} mode={mode} />;
 });
-function TileBody({ slot, asym }: TileProps) {
+function TileBody({ slot, asym, mode }: TileProps) {
   const slotId = slot.id;
   const ui = useUi();
   const now = useNow();
-  const g = useGestures(slotId);
+  const g = useGestures(slotId, mode);
 
   const active = core.active;
   const running = active?.slotId === slotId;
@@ -221,12 +236,12 @@ function TileBody({ slot, asym }: TileProps) {
   const goalPct = slot.weeklyGoalMin ? Math.min(100, (weekMin / slot.weeklyGoalMin) * 100) : 0;
   const slotTotal = core.statsInRange(startOfToday(now), now + 1).bySlot.get(slotId) ?? 0;
 
-  // 预览态超时自动弹回正在运行的子项
+  // 预览态超时自动弹回正在运行的子项（仅滚轮模式；列表模式保留选中位置）
   useEffect(() => {
-    if (!previewing) return;
+    if (!previewing || mode !== "wheel") return;
     const t = window.setTimeout(() => core.bounceBack(slotId), PREVIEW_BOUNCE_MS);
     return () => clearTimeout(t);
-  }, [previewing, idx, slotId]);
+  }, [previewing, idx, slotId, mode]);
 
   let foot: ReactNode;
   if (previewing && previewStackIdx >= 0)
@@ -251,9 +266,11 @@ function TileBody({ slot, asym }: TileProps) {
   else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
   else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
   else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>左滑完成 · ↕ 切项 · 右键管理</span>;
+  else foot = <span>{mode === "wheel" ? "左滑完成 · ↕ 切项 · 右键管理" : "点子项选中 · 右键管理"}</span>;
 
-  const cls = ["tile", running && "running", previewing && "previewing", suspended && "suspended", g.pressing && "pressing"].filter(Boolean).join(" ");
+  const cls = ["tile", running && "running", previewing && "previewing", suspended && "suspended", g.pressing && "pressing", mode !== "wheel" && `mode-${mode}`]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div
@@ -313,16 +330,38 @@ function TileBody({ slot, asym }: TileProps) {
           </span>
         </div>
         <div className="wheel">
-          <div key={idx} className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}`} style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}>
-            <div className="neighbor top">{prev?.text ?? ""}</div>
-            <div className="current">{cur.text}</div>
-            <div className="neighbor bottom">{next?.text ?? ""}</div>
-          </div>
-          <div className="dots">
-            {items.map((it, i) => (
-              <i key={it.id} className={i === idx ? "on" : ""} />
-            ))}
-          </div>
+          {mode === "wheel" ? (
+            <>
+              <div key={idx} className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}`} style={{ transform: g.dy ? `translateY(${g.dy}px)` : undefined }}>
+                <div className="neighbor top">{prev?.text ?? ""}</div>
+                <div className="current">{cur.text}</div>
+                <div className="neighbor bottom">{next?.text ?? ""}</div>
+              </div>
+              <div className="dots">
+                {items.map((it, i) => (
+                  <i key={it.id} className={i === idx ? "on" : ""} />
+                ))}
+              </div>
+            </>
+          ) : mode === "vlist" ? (
+            <div className="tile-items vlist">
+              {items.map((it, i) => (
+                <button key={it.id} data-idx={i} className={`tile-item ${i === idx ? "sel" : ""} ${running && it.text === active!.itemName ? "run" : ""}`}>
+                  {running && it.text === active!.itemName && <i className="dot" />}
+                  {it.text}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="tile-items hlist">
+              {items.map((it, i) => (
+                <button key={it.id} data-idx={i} className={`tile-item ${i === idx ? "sel" : ""} ${running && it.text === active!.itemName ? "run" : ""}`}>
+                  {running && it.text === active!.itemName && <i className="dot" />}
+                  {it.text}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div className={`tile-foot ${previewing ? "preview" : ""}`}>
           {foot}
@@ -345,7 +384,7 @@ function startOfToday(ms: number): number {
   return d.getTime();
 }
 
-export function TileGrid({ asym }: { asym: boolean }) {
+export function TileGrid({ asym, tileMode }: { asym: boolean; tileMode: TileMode }) {
   const ui = useUi();
   const slots = useCore().slots;
   const n = slots.length + (slots.length < 12 ? 1 : 0);
@@ -365,7 +404,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
       }}
     >
       {slots.map((s) => (
-        <Tile key={s.id} slotId={s.id} asym={asym} />
+        <Tile key={s.id} slotId={s.id} asym={asym} mode={tileMode} />
       ))}
       {slots.length < 12 && (
         <button className="tile-add" onClick={() => ui.openSlotEditor(null)}>
