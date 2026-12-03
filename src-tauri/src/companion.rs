@@ -13,6 +13,14 @@ use tungstenite::{Message, WebSocket};
 
 type ClientMap = Arc<Mutex<HashMap<u64, mpsc::Sender<String>>>>;
 
+/// 毫秒级 unix 时间戳（排查链路延迟用）
+fn chrono_like_now() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 /// 全局共享：已连接的手机客户端与最新状态
 pub struct Companion {
     pub shutdown: Arc<AtomicBool>,
@@ -175,11 +183,13 @@ fn ws_session(
                 } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
                     if v["type"] == "resume" {
                         if let Some(slot) = v["slotId"].as_str() {
+                            eprintln!("[companion] resume recv at {}", chrono_like_now());
                             let _ = app.emit("companion-resume", slot.to_string());
                         }
                     } else if v["type"] == "tap" {
                         // 手机点方块 = 桌面同一条 tapSlot 路径
                         if let Some(slot) = v["slotId"].as_str() {
+                            eprintln!("[companion] tap recv at {}", chrono_like_now());
                             let _ = app.emit("companion-tap", slot.to_string());
                         }
                     } else if v["type"] == "tapItem" {
@@ -190,6 +200,22 @@ fn ws_session(
                                 "companion-tap-item",
                                 serde_json::json!({ "slotId": slot, "itemId": item }),
                             );
+                        }
+                    } else if v["type"] == "browse" {
+                        // 手机上下滑 = 桌面滚轮切子项
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let delta = v["delta"].as_i64().unwrap_or(0);
+                            if delta == 1 || delta == -1 {
+                                let _ = app.emit(
+                                    "companion-browse",
+                                    serde_json::json!({ "slotId": slot, "delta": delta }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "done" {
+                        // 手机长按菜单「标记完成」
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit("companion-done", slot.to_string());
                         }
                     }
                 }
@@ -254,6 +280,8 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
             match listener.accept() {
                 Ok((stream, _)) => {
                     let _ = stream.set_nonblocking(false);
+                    // 小帧立即发：WS 广播/指令都是小包，Nagle 攒包会多出几百毫秒延迟
+                    let _ = stream.set_nodelay(true);
                     let (shutdown, clients, latest) =
                         (shutdown.clone(), clients.clone(), latest.clone());
                     let app = app2.clone();

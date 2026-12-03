@@ -11,7 +11,7 @@ import { AdjustPill, type PillState } from "./AdjustPill";
 import { SETTINGS_KEY } from "./settingsStore";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
-import { tapSlot } from "../store/actions";
+import { markDone, tapSlot } from "../store/actions";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
@@ -306,6 +306,15 @@ export function App() {
             if (!slotId || !itemId) return;
             if (!core.setCurrentItemIndex(slotId, itemId)) return;
             tapSlot(core, ui, slotId);
+          }),
+          // 手机上下滑 = 桌面滚轮切子项
+          listen<{ slotId: string; delta: number }>("companion-browse", (e) => {
+            const { slotId, delta } = e.payload ?? {};
+            if (slotId && (delta === 1 || delta === -1)) core.scroll(slotId, delta);
+          }),
+          // 手机长按菜单里的「标记完成」= 桌面同一条 markDone
+          listen<{ slotId: string }>("companion-done", (e) => {
+            if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
           }),
         ]),
       )
