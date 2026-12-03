@@ -38,7 +38,7 @@ interface Settings {
   /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
   longRun: { enabled: boolean; thresholdMin: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
-  companion: { enabled: boolean; port: number };
+  companion: { enabled: boolean; port: number; columns: number };
   /** 补时浮条：距上一段空白超过阈值才自动弹（分钟，0 = 从不自动弹） */
   backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
@@ -56,7 +56,7 @@ const DEFAULT_SETTINGS: Settings = {
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
-  companion: { enabled: false, port: 8789 },
+  companion: { enabled: false, port: 8789, columns: 0 },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
 };
@@ -320,7 +320,11 @@ export function App() {
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
             const { key, value } = e.payload ?? {};
             if (!key) return;
-            setSettings((prev) => ({ ...prev, [key]: value } as Settings));
+            if (key === "companion.columns") {
+              setSettings((prev) => ({ ...prev, companion: { ...prev.companion, columns: Number(value) || 0 } }));
+            } else {
+              setSettings((prev) => ({ ...prev, [key]: value } as Settings));
+            }
           }),
         ]),
       )
@@ -443,6 +447,7 @@ export function App() {
             suspendedAt: e.suspendedAt ?? null,
           })),
           board,
+          columns: s.companion.columns ?? 0,
           today,
           stats: [...statsMap.values()],
           todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
@@ -458,11 +463,11 @@ export function App() {
     return core.subscribe(push);
   }, [ready]);
 
-  // 设置里的主题/音效变化后立即重推状态（手机设置页改主题要立刻反映）
+  // 设置变化后立即重推状态（手机改主题/列数等要立刻反映；push 不改设置，无回环）
   useEffect(() => {
     if (!ready) return;
     pushRef.current?.();
-  }, [ready, settings.theme, settings.sound]);
+  }, [ready, settings]);
 
   // 手机端「统计」页签的程序使用数据：30s 推一次（独立于状态广播）
   useEffect(() => {
@@ -482,7 +487,7 @@ export function App() {
           afkMs: r.afkMs,
           now: Date.now(),
         });
-        await invoke("companion_state", { payload });
+        await invoke("companion_appusage", { payload });
       } catch {}
     };
     void tick();

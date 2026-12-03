@@ -336,6 +336,12 @@ fn companion_state(state: tauri::State<'_, Companion>, payload: String) -> Resul
     companion::broadcast(&state, payload)
 }
 
+/// 手机端「统计」页签的程序使用快照：低频辅助通道，不占主状态槽
+#[tauri::command]
+fn companion_appusage(state: tauri::State<'_, Companion>, payload: String) -> Result<(), String> {
+    companion::broadcast_aux(&state, payload)
+}
+
 /// 前台程序采集：开关与参数（前端设置变化时调用）
 #[tauri::command]
 fn appfocus_set(
@@ -459,7 +465,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state,
+            companion_start, companion_stop, companion_state, companion_appusage,
             appfocus_set, app_usage
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；

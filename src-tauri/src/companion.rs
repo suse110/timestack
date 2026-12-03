@@ -26,7 +26,10 @@ pub struct Companion {
     pub shutdown: Arc<AtomicBool>,
     pub port: AtomicU16,
     pub clients: ClientMap,
+    /// 主状态（面板/今日/统计）——新连接必须先收到它
     pub latest: Arc<Mutex<String>>,
+    /// 辅助快照（程序使用等低频推送），不能占用 latest，否则新连接可能只拿到它
+    pub latest_aux: Arc<Mutex<String>>,
 }
 
 impl Companion {
@@ -36,6 +39,7 @@ impl Companion {
             port: AtomicU16::new(0),
             clients: Arc::new(Mutex::new(HashMap::new())),
             latest: Arc::new(Mutex::new(String::new())),
+            latest_aux: Arc::new(Mutex::new(String::new())),
         }
     }
 }
@@ -79,6 +83,7 @@ fn handle_stream(
     shutdown: Arc<AtomicBool>,
     clients: ClientMap,
     latest: Arc<Mutex<String>>,
+    latest_aux: Arc<Mutex<String>>,
     next_id: &AtomicU64,
     app: &tauri::AppHandle,
 ) {
@@ -107,7 +112,7 @@ fn handle_stream(
             Ok(w) => w,
             Err(_) => return,
         };
-        ws_session(ws, shutdown, clients, latest, next_id, app);
+        ws_session(ws, shutdown, clients, latest, latest_aux, next_id, app);
     } else {
         // 排干请求头再回响应——带着未读的请求数据关连接，Windows 会发 RST，
         // 把客户端已收到的响应也吞掉（表现为页面空白）；用克隆句柄读，原流留写
@@ -133,6 +138,7 @@ fn ws_session(
     shutdown: Arc<AtomicBool>,
     clients: ClientMap,
     latest: Arc<Mutex<String>>,
+    aux: Arc<Mutex<String>>,
     next_id: &AtomicU64,
     app: &tauri::AppHandle,
 ) {
@@ -144,10 +150,15 @@ fn ws_session(
     notify_clients_changed(app, &clients);
     let mut last_ping = std::time::Instant::now();
 
-    // 连接建立即推最新状态
+    // 连接建立即推最新状态（主状态在前，辅助快照在后）
     if let Ok(latest) = latest.lock() {
         if !latest.is_empty() {
             let _ = ws.send(Message::text(latest.clone()));
+        }
+    }
+    if let Ok(aux) = aux.lock() {
+        if !aux.is_empty() {
+            let _ = ws.send(Message::text(aux.clone()));
         }
     }
 
@@ -220,7 +231,7 @@ fn ws_session(
                     } else if v["type"] == "setSetting" {
                         // 手机设置页：只放行白名单键，避免任意键写入
                         let key = v["key"].as_str().unwrap_or("");
-                        if key == "theme" || key == "sound" {
+                        if key == "theme" || key == "sound" || key == "companion.columns" {
                             let _ = app.emit(
                                 "companion-setting",
                                 serde_json::json!({ "key": key, "value": v["value"] }),
@@ -252,6 +263,7 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
     let shutdown = shared.shutdown.clone();
     let clients = shared.clients.clone();
     let latest = shared.latest.clone();
+    let latest_aux = shared.latest_aux.clone();
     let app2 = app.clone();
     let running_flag = Arc::new(AtomicBool::new(false));
     let running_in_thread = running_flag.clone();
@@ -291,12 +303,16 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
                     let _ = stream.set_nonblocking(false);
                     // 小帧立即发：WS 广播/指令都是小包，Nagle 攒包会多出几百毫秒延迟
                     let _ = stream.set_nodelay(true);
-                    let (shutdown, clients, latest) =
-                        (shutdown.clone(), clients.clone(), latest.clone());
+                    let (shutdown, clients, latest, latest_aux) = (
+                        shutdown.clone(),
+                        clients.clone(),
+                        latest.clone(),
+                        latest_aux.clone(),
+                    );
                     let app = app2.clone();
                     let next_id = next_id.clone();
                     std::thread::spawn(move || {
-                        handle_stream(stream, shutdown, clients, latest, &next_id, &app);
+                        handle_stream(stream, shutdown, clients, latest, latest_aux, &next_id, &app);
                     });
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -325,14 +341,30 @@ pub fn stop(shared: &Companion) {
     shared.shutdown.store(true, Ordering::Relaxed);
     shared.port.store(0, Ordering::Relaxed);
     shared.clients.lock().unwrap().clear();
+    shared.latest.lock().unwrap().clear();
+    shared.latest_aux.lock().unwrap().clear();
 }
 
 /// 保存最新状态并推给所有已连接的手机
 pub fn broadcast(shared: &Companion, payload: String) -> Result<(), String> {
     *shared.latest.lock().map_err(|e| e.to_string())? = payload.clone();
-    let clients = shared.clients.lock().map_err(|e| e.to_string())?;
+    fanout(shared, payload);
+    Ok(())
+}
+
+/// 辅助快照（程序使用等低频数据）：只进 aux 槽，绝不覆盖主状态
+pub fn broadcast_aux(shared: &Companion, payload: String) -> Result<(), String> {
+    *shared.latest_aux.lock().map_err(|e| e.to_string())? = payload.clone();
+    fanout(shared, payload);
+    Ok(())
+}
+
+fn fanout(shared: &Companion, payload: String) {
+    let clients = match shared.clients.lock() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
     for tx in clients.values() {
         let _ = tx.send(payload.clone()); // 没人收就丢，不阻塞命令
     }
-    Ok(())
 }
