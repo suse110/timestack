@@ -17,6 +17,7 @@
         background: var(--bg); color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
         display: flex; flex-direction: column; user-select: none;
+        overflow-y: auto;
       }
       #conn {
         position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted);
@@ -24,11 +25,11 @@
       }
       #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
       #conn.on i { background: var(--run); }
-      main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 14px; }
+      main { flex: 0 0 auto; display: flex; flex-direction: column; padding: 18px 24px 6px; gap: 10px; }
       #slot { font-size: 14px; color: var(--dim); letter-spacing: 2px; }
-      #name { font-size: clamp(28px, 8vw, 44px); font-weight: 700; line-height: 1.25; word-break: break-all; }
+      #name { font-size: clamp(24px, 6vw, 34px); font-weight: 700; line-height: 1.25; word-break: break-all; }
       #name.idle { color: var(--muted); }
-      #timer { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; font-size: clamp(52px, 17vw, 96px); font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+      #timer { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; font-size: clamp(44px, 13vw, 72px); font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
       main.running #timer { color: var(--run); }
       #meta { font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
       #stack { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px; }
@@ -42,6 +43,27 @@
       #stackwrap.show { display: block; }
       #stackhint { padding: 0 24px 8px; font-size: 11px; color: var(--muted); display: none; }
       #stackwrap.show ~ #stackhint { display: block; }
+      /* —— 方块板镜像：样式对齐桌面 .tile —— */
+      #board {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+        gap: 8px; padding: 10px 24px 4px;
+      }
+      .ptile {
+        background: var(--tileBg); border: 1px solid var(--line2); border-radius: 10px;
+        padding: 9px 11px; min-height: 62px; text-align: left; cursor: pointer;
+        font: inherit; color: inherit; display: flex; flex-direction: column; gap: 5px;
+      }
+      .ptile.major { grid-column: span 2; }
+      .ptile-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); gap: 6px; }
+      .ptile-badge { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .ptile-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--ledRun); }
+      .ptile-badge.run { color: var(--run); }
+      .ptile-badge.susp { color: var(--amber); }
+      .ptile-item { font-size: 16px; font-weight: 600; line-height: 1.3; word-break: break-all; }
+      .ptile.running { background: var(--accentBg); border-color: var(--accent); }
+      .ptile.running .ptile-head,
+      .ptile.running .ptile-item { color: rgba(255, 255, 255, 0.82); }
+      .ptile.suspended { background: var(--well); border: 1.5px dashed var(--accent); }
       footer { padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); }
       #stop {
         width: 100%; padding: 16px; font-size: 17px; font-weight: 600;
@@ -60,6 +82,7 @@
       <div id="timer">00:00:00</div>
       <div id="meta">今日累计 0 分钟</div>
     </main>
+    <div id="board"></div>
     <div id="stackhint">点击挂起项 = 在电脑上恢复它</div>
     <div id="stack"></div>
     <footer>
@@ -68,10 +91,10 @@
     </footer>
     <script>
       const PALETTES = {
-        graphite: { bg: "#101215", panel: "#171a1f", line: "#262b34", text: "#eceff4", dim: "#9ba5b3", muted: "#5c6573", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#23272f" },
-        midnight: { bg: "#0b0f18", panel: "#121a2a", line: "#1e2a3e", text: "#e7edf8", dim: "#92a1b8", muted: "#56657e", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#1a2538" },
-        paper:    { bg: "#f1ecdf", panel: "#faf7f0", line: "#d9d0bd", text: "#33302a", dim: "#6b675e", muted: "#a09a8c", run: "#2e9e64", amber: "#96690f", red: "#b55454", blue: "#316a94", chip: "#e7e0d2" },
-        mist:     { bg: "#eef1f4", panel: "#f7f9fb", line: "#ced5de", text: "#2b313a", dim: "#5d6672", muted: "#98a0ac", run: "#2f9e63", amber: "#93680f", red: "#b45555", blue: "#2e6490", chip: "#e2e7ee" },
+        graphite: { bg: "#101215", panel: "#171a1f", line: "#262b34", text: "#eceff4", dim: "#9ba5b3", muted: "#5c6573", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#23272f", tileBg: "#181b20", line2: "#343c49", well: "#12151a", ledRun: "#3fb97c" },
+        midnight: { bg: "#0b0f18", panel: "#121a2a", line: "#1e2a3e", text: "#e7edf8", dim: "#92a1b8", muted: "#56657e", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#1a2538", tileBg: "#131c2e", line2: "#2e3d58", well: "#0e1420", ledRun: "#3fb97c" },
+        paper:    { bg: "#f1ecdf", panel: "#faf7f0", line: "#d9d0bd", text: "#33302a", dim: "#6b675e", muted: "#a09a8c", run: "#2e9e64", amber: "#96690f", red: "#b55454", blue: "#316a94", chip: "#e7e0d2", tileBg: "#fbf8f2", line2: "#c1b69e", well: "#e9e2d3", ledRun: "#2e9e64" },
+        mist:     { bg: "#eef1f4", panel: "#f7f9fb", line: "#ced5de", text: "#2b313a", dim: "#5d6672", muted: "#98a0ac", run: "#2f9e63", amber: "#93680f", red: "#b45555", blue: "#2e6490", chip: "#e2e7ee", tileBg: "#f2f5f8", line2: "#b2bcc8", well: "#e2e7ed", ledRun: "#2f9e63" },
       };
       let st = null;        // 最新状态
       let ws = null;
@@ -80,6 +103,16 @@
       function fmtDur(ms) {
         const s = Math.max(0, Math.floor(ms / 1000));
         return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+      }
+      // 与桌面 fmtDurShort 同款短格式：<1m / 45m / 2h 37m
+      function fmtShort(ms) {
+        const m = Math.max(0, Math.floor(ms / 60000));
+        if (m < 1) return "<1m";
+        if (m < 60) return `${m}m`;
+        return `${Math.floor(m / 60)}h ${m % 60}m`;
+      }
+      function send(obj) {
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
       }
       function applyTheme(t) {
         const p = PALETTES[t] || PALETTES.graphite;
@@ -115,12 +148,54 @@
           b.className = "chip";
           const susp = e.suspendedAt ? Math.max(0, now - e.suspendedAt) : 0;
           b.innerHTML = `<b>${e.itemName}</b> ⏸${Math.floor(susp / 60000)}′`;
-          b.onclick = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "resume", slotId: e.slotId })); };
+          b.onclick = () => send({ type: "resume", slotId: e.slotId });
           sw.appendChild(b);
         });
         sw.style.display = (st.stack || []).length ? "flex" : "none";
         $("stackhint").style.display = (st.stack || []).length ? "block" : "none";
         $("stop").disabled = !a;
+        renderBoard(now);
+      }
+      // 方块板镜像：与桌面主界面同一份状态，同一套点按语义（tap/tapItem 指令回桌面 tapSlot 执行）
+      function renderBoard(now) {
+        const board = $("board");
+        board.innerHTML = "";
+        const slots = st.board || [];
+        const stack = st.stack || [];
+        board.style.display = slots.length ? "grid" : "none";
+        for (const slot of slots) {
+          const stackEntry = stack.find((e) => e.slotId === slot.id);
+          const runningItem = st.active && st.active.slotId === slot.id ? st.active.itemName : null;
+          if ((slot.spread === "h" || slot.spread === "v") && slot.items.length > 1) {
+            // 拆分组：每个子项一个独立方块（与桌面 spread 行为一致）
+            for (const it of slot.items) {
+              const isRunning = runningItem === it.text;
+              const isSusp = !isRunning && stackEntry && stackEntry.itemName === it.text;
+              const el = makeTile(slot, it.text, isRunning, isSusp, stackEntry, `${slot.items.indexOf(it) + 1}/${slot.items.length}`);
+              el.onclick = () => send({ type: "tapItem", slotId: slot.id, itemId: it.id });
+              board.appendChild(el);
+            }
+          } else {
+            const isRunning = !!runningItem;
+            const isSusp = !isRunning && !!stackEntry;
+            const cur = slot.items[slot.idx] || slot.items[0];
+            const el = makeTile(slot, cur ? cur.text : slot.name, isRunning, isSusp, stackEntry, `${(slot.idx ?? 0) + 1}/${slot.items.length}`);
+            el.onclick = () => send({ type: "tap", slotId: slot.id });
+            board.appendChild(el);
+          }
+        }
+      }
+      function makeTile(slot, itemText, isRunning, isSusp, stackEntry, badgeIdle) {
+        const el = document.createElement("button");
+        el.className = "ptile" + (slot.isMajor ? " major" : "") + (isRunning ? " running" : "") + (isSusp ? " suspended" : "");
+        el.style.setProperty("--accent", slot.accent);
+        el.style.setProperty("--accentBg", slot.accentBg);
+        let badge;
+        if (isRunning) badge = `<span class="ptile-badge run"><i></i>${fmtShort((st.active.accumulatedMs || 0) + Math.max(0, Date.now() - st.active.startMs))}</span>`;
+        else if (isSusp) badge = `<span class="ptile-badge susp">⏸ 挂起 ${fmtShort((stackEntry && stackEntry.accumulatedMs) || 0)}</span>`;
+        else badge = `<span class="ptile-badge">${badgeIdle}</span>`;
+        el.innerHTML = `<div class="ptile-head"><span>${slot.name}</span>${badge}</div><div class="ptile-item">${itemText}</div>`;
+        return el;
       }
       function setConn(on, text) {
         $("conn").className = on ? "on" : "";

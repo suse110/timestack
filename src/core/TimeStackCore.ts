@@ -517,6 +517,18 @@ export class TimeStackCore {
     return list[slot.index].text;
   }
 
+  /** 把滚轮直接定位到某个子项（手机外屏点拆分小方块时用） */
+  setCurrentItemIndex(slotId: string, itemId: string): boolean {
+    const slot = this.getSlot(slotId);
+    if (!slot) return false;
+    const list = this.visibleItems(slot);
+    const idx = list.findIndex((it) => it.id === itemId);
+    if (idx < 0) return false;
+    slot.index = idx;
+    this.emit();
+    return true;
+  }
+
   /** 预览超时后把滚轮拨回正在运行的子项 */
   bounceBack(slotId: string) {
     if (!this.active || this.active.slotId !== slotId) return;

@@ -3,7 +3,7 @@
 //! Tauri 命令壳在 lib.rs（宏作用域限制），本模块只提供普通函数。
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -46,7 +46,7 @@ fn url_for(port: u16) -> String {
     }
 }
 
-fn serve_html(mut stream: TcpStream) {
+fn serve_html(mut stream: impl std::io::Write) {
     let html = include_str!("../companion.html");
     let body = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -101,6 +101,19 @@ fn handle_stream(
         };
         ws_session(ws, shutdown, clients, latest, next_id, app);
     } else {
+        // 排干请求头再回响应——带着未读的请求数据关连接，Windows 会发 RST，
+        // 把客户端已收到的响应也吞掉（表现为页面空白）；用克隆句柄读，原流留写
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+        if let Ok(clone) = stream.try_clone() {
+            let mut reader = BufReader::new(clone);
+            let mut line = String::new();
+            while let Ok(k) = reader.read_line(&mut line) {
+                if k == 0 || line.trim().is_empty() {
+                    break;
+                }
+                line.clear();
+            }
+        }
         let _ = stream.set_read_timeout(None);
         serve_html(stream);
     }
@@ -162,6 +175,20 @@ fn ws_session(
                     if v["type"] == "resume" {
                         if let Some(slot) = v["slotId"].as_str() {
                             let _ = app.emit("companion-resume", slot.to_string());
+                        }
+                    } else if v["type"] == "tap" {
+                        // 手机点方块 = 桌面同一条 tapSlot 路径
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit("companion-tap", slot.to_string());
+                        }
+                    } else if v["type"] == "tapItem" {
+                        // 手机点拆分小方块：先定位滚轮子项再 tap
+                        let (slot, item) = (v["slotId"].as_str(), v["itemId"].as_str());
+                        if let (Some(slot), Some(item)) = (slot, item) {
+                            let _ = app.emit(
+                                "companion-tap-item",
+                                serde_json::json!({ "slotId": slot, "itemId": item }),
+                            );
                         }
                     }
                 }

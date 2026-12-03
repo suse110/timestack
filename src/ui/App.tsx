@@ -287,6 +287,8 @@ export function App() {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
     let unlisten2: (() => void) | undefined;
+    let unlisten3: (() => void) | undefined;
+    let unlisten4: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
         Promise.all([
@@ -294,15 +296,30 @@ export function App() {
             if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
           }),
           listen<number>("companion-clients", (e) => setCompanionClients(Number(e.payload) || 0)),
+          // 手机点方块 = 与桌面点按完全同一条 tapSlot 路径（含补时闸门、音效、toast）
+          listen<string>("companion-tap", (e) => {
+            if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
+          }),
+          // 手机点拆分小方块：先把滚轮定位到那个子项，再走同一条 tapSlot
+          listen<{ slotId: string; itemId: string }>("companion-tap-item", (e) => {
+            const { slotId, itemId } = e.payload ?? {};
+            if (!slotId || !itemId) return;
+            if (!core.setCurrentItemIndex(slotId, itemId)) return;
+            tapSlot(core, ui, slotId);
+          }),
         ]),
       )
-      .then(([f1, f2]) => {
+      .then(([f1, f2, f3, f4]) => {
         unlisten = f1;
         unlisten2 = f2;
+        unlisten3 = f3;
+        unlisten4 = f4;
       });
     return () => {
       unlisten?.();
       unlisten2?.();
+      unlisten3?.();
+      unlisten4?.();
     };
   }, [ready, ui]);
 
@@ -359,10 +376,25 @@ export function App() {
         )
         .catch(() => {});
       if (s.companion.enabled) {
+        // 方块板快照：手机外屏镜像桌面主界面（桌面是唯一数据源，手机点方块 = 发指令回桌面执行）
+        const board = core.slots.map((slot) => {
+          const items = core.visibleItems(slot);
+          return {
+            id: slot.id,
+            name: slot.name,
+            accent: slot.accent,
+            accentBg: slot.accentBg,
+            isMajor: slot.isMajor,
+            spread: slot.spread,
+            idx: Math.max(0, Math.min(slot.index, items.length - 1)),
+            items: items.map((it) => ({ id: it.id, text: it.text })),
+          };
+        });
         const payload = JSON.stringify({
           theme: s.theme,
           active: core.active
             ? {
+                slotId: core.active.slotId,
                 slotName: core.active.slotName,
                 itemName: core.active.itemName,
                 startMs: core.active.startMs,
@@ -372,8 +404,10 @@ export function App() {
           stack: core.stack.map((e) => ({
             slotId: e.slotId,
             itemName: e.itemName,
+            accumulatedMs: e.accumulatedMs,
             suspendedAt: e.suspendedAt ?? null,
           })),
+          board,
           todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
           now: Date.now(),
         });
