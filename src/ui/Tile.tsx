@@ -1196,11 +1196,6 @@ export function TileGrid({ asym }: { asym: boolean }) {
             <Tile key={s.id} slotId={s.id} asym={asym} />
           ),
         )}
-        {slots.length < 12 && (
-          <button className="tile-add" data-flip-id="tile-add" onClick={() => ui.openSlotEditor(null)}>
-            <span>＋</span>新增方块
-          </button>
-        )}
       </div>
     </DragContext.Provider>
   );

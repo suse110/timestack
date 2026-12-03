@@ -1333,30 +1333,6 @@ body.is-dragging * {
   pointer-events: none;
 }
 
-.tile-add {
-  width: var(--tile-w);
-  height: var(--tile-h);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  background: var(--veil-1);
-  border: 1.5px dashed var(--line2);
-  border-radius: 10px;
-  color: var(--muted);
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s, background 0.15s;
-}
-.tile-add span {
-  font-size: 20px;
-  line-height: 1;
-}
-.tile-add:hover {
-  border-color: var(--accent-blue-line1);
-  color: var(--accent-blue-text);
-  background: rgba(95, 138, 175, 0.06);
-}
 
 /* ---------- 补时浮条 ---------- */
 .pill {
