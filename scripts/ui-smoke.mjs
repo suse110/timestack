@@ -19,6 +19,8 @@ writeFileSync(
    import { TodayView } from "${root}/src/ui/TodayView";
    import { Reports } from "${root}/src/ui/Reports";
    import { MiniBar } from "${root}/src/ui/MiniBar";
+   import { DayRibbon } from "${root}/src/ui/DayRibbon";
+   import { HelpPanel } from "${root}/src/ui/HelpPanel";
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
@@ -30,6 +32,8 @@ writeFileSync(
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
+     DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
+     HelpPanel: () => renderToString(createElement(HelpPanel, { onClose() {} })),
    };
    export async function seed() {
      await initStore();
@@ -77,7 +81,7 @@ const run = (phase, names) => {
   }
 };
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
-run("空数据", ["App", "Today", "Reports", "MiniBar"]);
+run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
 run("有数据", ["App", "Grid", "GridAsym", "Today", "Reports", "MiniBar"]);
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");

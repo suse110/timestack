@@ -11,6 +11,8 @@ import { AdjustPill, type PillState } from "./AdjustPill";
 import { SETTINGS_KEY } from "./settingsStore";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
+import { DayRibbon } from "./DayRibbon";
+import { HelpPanel } from "./HelpPanel";
 import { longPressSlot, markDone, tapSlot } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -149,6 +151,7 @@ export function App() {
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [companionUrl, setCompanionUrl] = useState<string | null>(null);
   // 订阅回调里要读最新设置（否则闭包里的 theme/enabled 是挂载时的旧值）
   const settingsRef = useRef(settings);
@@ -860,8 +863,9 @@ export function App() {
         setCtx(null);
         setModal(null);
         setSettingsOpen(false);
+        setHelpOpen(false);
       }
-      if (e.key === "F2" && !modal && !settingsOpen && !ctx) {
+      if (e.key === "F2" && !modal && !settingsOpen && !helpOpen && !ctx) {
         // 弹窗/菜单打开时不抢焦点，避免打断正在输入的内容
         e.preventDefault();
         quickRef.current?.focus();
@@ -874,7 +878,7 @@ export function App() {
       window.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
     };
-  }, [modal, pill, settingsOpen, ctx]);
+  }, [modal, pill, settingsOpen, helpOpen, ctx]);
 
   /** 快速加任务（桌面输入框 / 手机外屏共用）：
    *  - 「1 写作」「1.写作」「1、写作」「1：写作」「1号 写作」→ 加到第 1 号方块（编号优先）
@@ -956,17 +960,53 @@ export function App() {
 
   const active = core.active;
   const todayMs = core.statsInRange(startOfDay(now), now + 1).totalMs;
+  const dayStartNow = startOfDay(now);
+  const todaySegments = core.segments.filter((s) => s.endMs > dayStartNow && s.startMs < dayStartNow + DAY);
   const undoInfo = core.peekUndo();
   const undoLeftSec = undoInfo ? Math.max(0, Math.ceil((8000 - (now - undoInfo.at)) / 1000)) : 0;
-  const ledClass = active ? (core.stack.length ? "led int" : "led run") : "led";
-  const ledLabel = active ? (core.stack.length ? `INT STACK ×${core.stack.length}` : "FOCUS") : "IDLE";
+  const runLabel = active ? (core.stack.length ? `打断 · ${core.stack.length} 项挂起` : `专注中 · ${active.itemName}`) : "空闲";
 
   return (
     <UiContext.Provider value={ui}>
-      <div className="app" onPointerDown={() => setCtx(null)}>
-        <div className="device full">
-          <div className="screen">
-            <header className="topbar">
+      <div className="app-shell" onPointerDown={() => setCtx(null)}>
+        <header className="app-bar">
+          <div className="app-bar-inner">
+            <div className="brand">
+              <span className="brand-mark" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="brand-name">TimeStack</span>
+              <span className={"run-state" + (active ? (core.stack.length ? " suspend" : " run") : "")}>
+                <i className="state-dot" />
+                {runLabel}
+              </span>
+              {active && (
+                <span className="run-clock mono">
+                  {fmtDurShort(active.accumulatedMs + now - active.startMs)}
+                </span>
+              )}
+            </div>
+            <div className="app-bar-actions">
+              <span className="today-total" title="今天累计">
+                <span className="today-label">今日</span>
+                <b className="mono">{fmtDur(todayMs)}</b>
+              </span>
+              <span className="clock mono">{fmtClock(now)}</span>
+              <button className="icon-btn" onClick={() => setHelpOpen(true)} aria-label="快捷键帮助" title="快捷键帮助">
+                ?
+              </button>
+              <button className="icon-btn" onClick={() => setSettingsOpen(true)} aria-label="设置" title="设置">
+                ⚙
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div className="command-bar">
+          <div className="command-bar-inner">
+            <div className="quick-wrap">
               <input
                 ref={quickRef}
                 className="quick"
@@ -976,171 +1016,143 @@ export function App() {
                 placeholder="＋ 加任务：1 写作（编号+任务），#备注 可写多条"
                 title="回车加入方块（快捷键 F2）"
               />
-              <div className="topright">
-                <span className="today-total" title="今天累计">
-                  今日 {fmtDur(todayMs)}
-                </span>
-                <span className="clock mono">{fmtClock(now)}</span>
-                <button className="mini" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
-                  📥 导入任务
-                </button>
-                {enabledTemplates.length > 0 && (
-                  <select
-                    className="tpl-select"
-                    value=""
-                    title="快速切换到已启用的模板"
-                    onChange={(e) => {
-                      if (e.target.value) applyTemplate(e.target.value);
-                      e.currentTarget.value = "";
-                    }}
-                  >
-                    <option value="">模板…</option>
-                    {enabledTemplates.map((n) => (
-                      <option key={n}>{n}</option>
-                    ))}
-                  </select>
-                )}
-                <button className="mini" onClick={() => setModal({ kind: "slot", slotId: null })}>
-                  ＋ 方块
-                </button>
-                {"__TAURI_INTERNALS__" in window && (
-                  <button
-                    className="mini"
-                    onClick={() => {
-                      void import("@tauri-apps/api/core")
-                        .then(({ invoke }) => invoke("toggle_mini"))
-                        .catch(() => {});
-                    }}
-                    title="置顶迷你条（托盘里也能开关）"
-                  >
-                    ▤ 迷你条
-                  </button>
-                )}
-                <button className="mini" onClick={() => setSettingsOpen(true)} title="设置">
-                  ⚙
-                </button>
-              </div>
-            </header>
-
-            {/* 状态条：挂起栈与正在计时。只在有内容时出现，不挤占顶栏操作区 */}
-            {(active || core.stack.length > 0) && (
-              <div className="statusbar">
-                <div className="trail">
-                  {!active && core.stack.length > 0 && <span className="idle-hint">挂起中，点按恢复：</span>}
-                  {core.stack.map((e, i) => (
-                    <span key={e.sessionId} className="chip susp">
-                      <button onClick={() => core.resumeStackAt(i)} title="点击恢复">
-                        ⏸ {e.itemName} {fmtDurShort(e.accumulatedMs)}
-                      </button>
-                      <button className="x" onClick={() => core.removeStackAt(i)} title="移出挂起栈">
-                        ×
-                      </button>
-                    </span>
+              <span className="kbd quick-kbd">F2</span>
+            </div>
+            <div className="command-actions">
+              <button className="ghost-btn" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
+                <span className="btn-icon">📥</span>
+                <span className="btn-label">导入任务</span>
+              </button>
+              {enabledTemplates.length > 0 && (
+                <select
+                  className="tpl-select"
+                  value=""
+                  title="快速切换到已启用的模板"
+                  onChange={(e) => {
+                    if (e.target.value) applyTemplate(e.target.value);
+                    e.currentTarget.value = "";
+                  }}
+                >
+                  <option value="">模板…</option>
+                  {enabledTemplates.map((n) => (
+                    <option key={n}>{n}</option>
                   ))}
-                  {active && (
-                    <button
-                      className="chip live"
-                      style={{ background: core.getSlot(active.slotId)?.accentBg, borderColor: core.getSlot(active.slotId)?.accent }}
-                      onClick={() => setPill({ kind: "backfill" })}
-                      title="点击调整开始时间或补备注"
-                    >
-                      ● {active.itemName} {fmtDurShort(active.accumulatedMs + now - active.startMs)}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {!ready && <div className="loading">正在读取数据库…</div>}
-            {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
-
-            {banner && (
-              <button className="resume-banner" onClick={() => setBanner(null)} title="点击关闭">
-                ⏵ {banner}
-              </button>
-            )}
-            {undoLeftSec > 0 && undoInfo && (
-              <button
-                className="undo-pill"
-                onClick={() => {
-                  const label = core.undo();
-                  if (label) {
-                    sfx.ui();
-                    toast(`已撤销：${label}`);
-                  }
-                }}
-              >
-                ⟲ 撤销「{undoInfo.label}」（{undoLeftSec}s）
-              </button>
-            )}
-
-            <main className="body">
-              {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}
-              {view === "today" && (
-                <TodayView
-                  dayStart={dayStart}
-                  onPrevDay={() => setDayStart((d) => d - DAY)}
-                  onNextDay={() => setDayStart((d) => Math.min(startOfDay(Date.now()), d + DAY))}
-                  onToday={() => setDayStart(startOfDay(Date.now()))}
-                />
+                </select>
               )}
-              {view === "reports" && <Reports />}
-            </main>
-
-            <nav className="tabs">
-              {([
-                ["grid", "⊞ 方块面板"],
-                ["today", view === "today" && dayStart !== startOfDay(now) ? `☰ ${dateKey(dayStart)}` : "☰ 今天做了什么"],
-                ["reports", "◈ 打断洞察"],
-              ] as [View, string][]).map(([id, label]) => (
-                <button key={id} className={view === id ? "on" : ""} onClick={() => setView(id)}>
-                  {label}
+              <button className="ghost-btn" onClick={() => setModal({ kind: "slot", slotId: null })} title="新建方块">
+                <span className="btn-icon">＋</span>
+                <span className="btn-label">方块</span>
+              </button>
+              {"__TAURI_INTERNALS__" in window && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => {
+                    void import("@tauri-apps/api/core")
+                      .then(({ invoke }) => invoke("toggle_mini"))
+                      .catch(() => {});
+                  }}
+                  title="置顶迷你条（托盘里也能开关）"
+                >
+                  <span className="btn-icon">▤</span>
+                  <span className="btn-label">迷你条</span>
                 </button>
-              ))}
-            </nav>
-
-            {pill && <AdjustPill key={pill.kind + (pill.kind === "rollback" ? pill.segId : active?.sessionId ?? "")} state={pill} onClose={() => setPill(null)} />}
-            {toastMsg && <div className="toast">{toastMsg}</div>}
+              )}
+            </div>
+          </div>
+          <div className="day-ribbon-wrap">
+            <DayRibbon
+              segments={todaySegments}
+              now={now}
+              dayStart={dayStartNow}
+              dayMs={DAY}
+              accentOf={(seg) => core.getSlot(seg.slotId)?.accent ?? "var(--line-strong)"}
+            />
           </div>
         </div>
 
-        <div className="chassis">
-          <span>ESP32-S3 · CAPACITIVE DESK UNIT</span>
-          <span className="led-wrap">
-            <span style={{ letterSpacing: "0.04em" }}>{ledLabel}</span>
-            <i className={ledClass} />
-          </span>
-        </div>
+        {/* 状态条：挂起栈与正在计时。只在有内容时出现，不挤占顶栏操作区 */}
+        {(active || core.stack.length > 0) && (
+          <div className="statusbar">
+            <div className="trail">
+              {!active && core.stack.length > 0 && <span className="idle-hint">挂起中，点按恢复：</span>}
+              {core.stack.map((e, i) => (
+                <span key={e.sessionId} className="chip susp">
+                  <button onClick={() => core.resumeStackAt(i)} title="点击恢复">
+                    ⏸ {e.itemName} {fmtDurShort(e.accumulatedMs)}
+                  </button>
+                  <button className="x" onClick={() => core.removeStackAt(i)} title="移出挂起栈">
+                    ×
+                  </button>
+                </span>
+              ))}
+              {active && (
+                <button
+                  className="chip live"
+                  style={{ borderColor: core.getSlot(active.slotId)?.accent }}
+                  onClick={() => setPill({ kind: "backfill" })}
+                  title="点击调整开始时间或补备注"
+                >
+                  ● {active.itemName} {fmtDurShort(active.accumulatedMs + now - active.startMs)}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
-        <div className="cheatsheet">
-          <span className="cheat">
-            <span className="kbd">上下滑 / 滚轮</span> 浏览子项（运行中只预览不误切，点一下才确认）
-          </span>
-          <span className="cheat">
-            <span className="kbd">右滑</span> 备注 / 调时间
-          </span>
-          <span className="cheat">
-            <span className="kbd">左滑</span> 标记完成
-          </span>
-          <span className="cheat">
-            <span className="kbd">长按</span> 运行格收工清栈 · 空闲格编辑
-          </span>
-          <span className="cheat">
-            <span className="kbd">双击方块 / 组头</span> 编辑（含子项拆分方向）
-          </span>
-          <span className="cheat">
-            <span className="kbd">右键</span> 完整快捷菜单
-          </span>
-          <span className="cheat">
-            <span className="kbd">1 写作</span> 快速加到 1 号方块，「#备注」可写多条
-          </span>
-          <span className="cheat">
-            <span className="kbd">Ctrl+V</span> 直接粘贴表格导入任务
-          </span>
-        </div>
+        {!ready && <div className="loading">正在读取数据库…</div>}
+        {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
+
+        {banner && (
+          <button className="resume-banner" onClick={() => setBanner(null)} title="点击关闭">
+            ⏵ {banner}
+          </button>
+        )}
+        {undoLeftSec > 0 && undoInfo && (
+          <button
+            className="undo-pill"
+            onClick={() => {
+              const label = core.undo();
+              if (label) {
+                sfx.ui();
+                toast(`已撤销：${label}`);
+              }
+            }}
+          >
+            ⟲ 撤销「{undoInfo.label}」（{undoLeftSec}s）
+          </button>
+        )}
+
+        <main className="body">
+          {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}
+          {view === "today" && (
+            <TodayView
+              dayStart={dayStart}
+              onPrevDay={() => setDayStart((d) => d - DAY)}
+              onNextDay={() => setDayStart((d) => Math.min(startOfDay(Date.now()), d + DAY))}
+              onToday={() => setDayStart(startOfDay(Date.now()))}
+            />
+          )}
+          {view === "reports" && <Reports />}
+        </main>
+
+        <nav className="tabs" aria-label="主导航">
+          {([
+            ["grid", "方块面板"],
+            ["today", view === "today" && dayStart !== startOfDay(now) ? dateKey(dayStart) : "今天"],
+            ["reports", "洞察"],
+          ] as [View, string][]).map(([id, label]) => (
+            <button key={id} className={view === id ? "on" : ""} onClick={() => setView(id)} aria-label={label}>
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {pill && <AdjustPill key={pill.kind + (pill.kind === "rollback" ? pill.segId : active?.sessionId ?? "")} state={pill} onClose={() => setPill(null)} />}
+        {toastMsg && <div className="toast">{toastMsg}</div>}
 
         {modal && <Modals state={modal} />}
         {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
+        {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
 
         {ctx && (
           <div
