@@ -4,7 +4,7 @@ import { fmtClock, fmtDur } from "../core/format";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 
-export type PillState = { kind: "backfill" } | { kind: "rollback"; segId: string } | null;
+export type PillState = { kind: "backfill"; gapMin?: number } | { kind: "rollback"; segId: string } | null;
 
 const AUTO_HIDE_MS = 9000;
 
@@ -103,7 +103,10 @@ export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>
     >
       <div className="pill-row">
         <span className="pill-text">
-          {isBackfill ? `「${core.active?.itemName ?? ""}」开始于 ${fmtClock(core.active?.startMs ?? 0)}` : `刚结束「${seg?.itemName ?? ""} ${seg ? fmtDur(seg.endMs - seg.startMs) : ""}」`}
+          {isBackfill
+            ? `「${core.active?.itemName ?? ""}」开始于 ${fmtClock(core.active?.startMs ?? 0)}` +
+              (state.kind === "backfill" && state.gapMin ? ` · 距上一段空白 ${state.gapMin} 分钟` : "")
+            : `刚结束「${seg?.itemName ?? ""} ${seg ? fmtDur(seg.endMs - seg.startMs) : ""}」`}
         </span>
         <div className="pill-actions">
           <div className="spinner" title="在数字框上滚动，或直接输入分钟">

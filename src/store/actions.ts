@@ -1,7 +1,32 @@
 import type { TapResult } from "../core/types";
 import type { TimeStackCore } from "../core/TimeStackCore";
 import { sfx } from "../core/sound";
+import { startOfDay } from "../core/format";
+import { readBackfillThresholdMin } from "../ui/settingsStore";
 import type { UiApi } from "../ui/hooks";
+
+/**
+ * 补时浮条的自动弹出闸门：只有「可能有没记上的时间」才弹。
+ *  - 今天第一段：最典型的「忘按开始」，弹；
+ *  - 距今天最后一段结束 ≥ 阈值（设置，默认 5 分钟）：弹；
+ *  - 打断/切换：上一段刚好在点击时刻闭合，没有空白 → 不弹。
+ */
+function maybeBackfill(core: TimeStackCore, ui: UiApi) {
+  const thresholdMin = readBackfillThresholdMin();
+  const dayStart = startOfDay(Date.now());
+  let lastEnd = 0;
+  for (const s of core.segments) {
+    if (s.endMs > dayStart && s.endMs > lastEnd) lastEnd = s.endMs;
+  }
+  if (lastEnd === 0) {
+    ui.openBackfill();
+    return;
+  }
+  const gapMs = Date.now() - lastEnd;
+  if (thresholdMin > 0 && gapMs >= thresholdMin * 60_000) {
+    ui.openBackfill(Math.round(gapMs / 60_000));
+  }
+}
 
 /** 统一的「点按方块」入口：改状态、放音效、提示、按需弹出补时浮条 */
 export function tapSlot(core: TimeStackCore, ui: UiApi, slotId: string, mode: "interrupt" | "switch" = "interrupt"): TapResult {
@@ -10,12 +35,12 @@ export function tapSlot(core: TimeStackCore, ui: UiApi, slotId: string, mode: "i
     case "start":
       sfx.start();
       ui.toast(`开始计时：${res.active.itemName}`);
-      ui.openBackfill();
+      maybeBackfill(core, ui);
       break;
     case "interrupt":
       sfx.interrupt();
       ui.toast(`已挂起「${res.interrupted.itemName}」→ 切入「${res.active.itemName}」`);
-      ui.openBackfill();
+      maybeBackfill(core, ui);
       break;
     case "stop":
       sfx.stop();
@@ -45,7 +70,7 @@ export function tapSlot(core: TimeStackCore, ui: UiApi, slotId: string, mode: "i
     case "split":
       sfx.start();
       ui.toast(`已切片：「${res.oldName}」→「${res.newName}」`);
-      ui.openBackfill();
+      maybeBackfill(core, ui);
       break;
     case "noop":
       break;

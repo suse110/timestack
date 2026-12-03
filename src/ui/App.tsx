@@ -8,6 +8,7 @@ import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
+import { SETTINGS_KEY } from "./settingsStore";
 import { Modals, type ModalState } from "./Modals";
 import { tapSlot } from "../store/actions";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -37,11 +38,12 @@ interface Settings {
   longRun: { enabled: boolean; thresholdMin: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
   companion: { enabled: boolean; port: number };
+  /** 补时浮条：距上一段空白超过阈值才自动弹（分钟，0 = 从不自动弹） */
+  backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
   appUsage: { enabled: boolean; recordTitles: boolean };
 }
 
-const SETTINGS_KEY = "timestack.settings.v1";
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
@@ -54,6 +56,7 @@ const DEFAULT_SETTINGS: Settings = {
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
   companion: { enabled: false, port: 8789 },
+  backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
 };
 const loadSettings = (): Settings => {
@@ -199,7 +202,7 @@ export function App() {
     () => ({
       toast,
       resumeBanner: showResumeBanner,
-      openBackfill: () => core.active && setPill({ kind: "backfill" }),
+      openBackfill: (gapMin?: number) => core.active && setPill({ kind: "backfill", gapMin }),
       openRollback: (segId) => {
         const s = core.segments.find((r) => r.id === segId);
         if (s && s.endMs - s.startMs >= 60000) setPill({ kind: "rollback", segId });
@@ -678,6 +681,7 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
   const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
   const setCompanion = (patch: Partial<Settings["companion"]>) => onChange({ ...settings, companion: { ...settings.companion, ...patch } });
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
+  const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const ui = useUi();
 
   return (
@@ -886,6 +890,20 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
               onChange={(e) => setAppUsage({ enabled: e.target.checked })}
             />
             程序使用记录（每 2 秒记录前台程序，报表里出「程序使用」统计；离座时段自动排除）
+          </label>
+          <label className="field">
+            补时浮条弹出时机
+            <select
+              className="input"
+              value={settings.backfill.thresholdMin}
+              onChange={(e) => setBackfill({ thresholdMin: Number(e.target.value) })}
+            >
+              {[0, 1, 3, 5, 10, 15].map((m) => (
+                <option key={m} value={m}>
+                  {m === 0 ? "从不自动弹（今天第一段除外）" : `距上一段空白 ≥ ${m} 分钟才弹`}
+                </option>
+              ))}
+            </select>
           </label>
           {settings.appUsage.enabled && (
             <label className="field check">
