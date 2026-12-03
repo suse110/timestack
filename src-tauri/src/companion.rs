@@ -237,6 +237,11 @@ fn ws_session(
                                 serde_json::json!({ "key": key, "value": v["value"] }),
                             );
                         }
+                    } else if v["type"] == "template" {
+                        // 手机设置页：模板切换（App 层校验名字在启用列表内）
+                        if let Some(name) = v["name"].as_str() {
+                            let _ = app.emit("companion-template", name.to_string());
+                        }
                     }
                 }
             }

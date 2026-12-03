@@ -129,6 +129,17 @@
         color: var(--muted); font-family: inherit; cursor: pointer;
       }
       #tabs button.cur { color: var(--run); font-weight: 600; }
+      .kpi-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .kpi-card { background: var(--tileBg); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 8px; text-align: center; }
+      .kpi-card b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+      .kpi-card span { font-size: 10px; color: var(--muted); }
+      .goal-row { margin-bottom: 10px; }
+      .goal-line { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+      .goal-line .done { color: var(--run); }
+      .goal-bar { height: 8px; background: var(--well); border-radius: 4px; overflow: hidden; }
+      .goal-bar i { display: block; height: 100%; background: var(--run); border-radius: 4px; }
+      .intr-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line2); font-size: 12px; }
+      .intr-row .ms { color: var(--muted); font-variant-numeric: tabular-nums; }
     </style>
   </head>
   <body>
@@ -153,6 +164,12 @@
 
     <section id="tab-stats" class="tab-page">
       <div class="sec-title">今日统计</div>
+      <div class="kpi-cards" id="kpis"></div>
+      <div class="sec-title" style="margin-top: 14px">本周目标</div>
+      <div id="goals" style="font-size: 12px; color: var(--muted)"></div>
+      <div class="sec-title" style="margin-top: 14px">今日打断</div>
+      <div id="interrupts" style="font-size: 12px; color: var(--muted)"></div>
+      <div class="sec-title" style="margin-top: 18px">每方块用时</div>
       <div id="statlist"></div>
       <div class="sec-title" style="margin-top: 18px">程序使用 · 今日</div>
       <div id="applist" style="font-size: 12px; color: var(--muted)">加载中…</div>
@@ -171,6 +188,10 @@
       <div class="set-group">
         <div class="set-label">每行方块数（自动 = 按屏宽）</div>
         <div class="cols-row" id="colsrow"></div>
+      </div>
+      <div class="set-group">
+        <div class="set-label">切换模板（会替换当前全部方块，再点一次确认）</div>
+        <div class="cols-row" id="tplrow"></div>
       </div>
       <div class="set-info">
         桌面是唯一数据源：这里的改动即时写入桌面并持久保存；任务面板、模板管理与完整报表在桌面端操作。
@@ -438,6 +459,45 @@
       // —— 统计 ——
       function renderStats() {
         if (!st) return;
+        // 今日 KPI：与桌面报表同一套数字（桌面算好下发）
+        const rep = st.report || {};
+        $("kpis").innerHTML =
+          `<div class="kpi-card"><b>${fmtShort(rep.totalMs || 0)}</b><span>今日总记录</span></div>` +
+          `<div class="kpi-card"><b>${fmtShort(rep.maxFocusMs || 0)}</b><span>最长连续专注</span></div>` +
+          `<div class="kpi-card"><b style="${(rep.interruptCount || 0) >= 5 ? "color:var(--amber)" : ""}">${rep.interruptCount || 0} 次</b><span>被打断</span></div>`;
+        // 本周目标：方块设置过每周目标的进度条
+        const goalsEl = $("goals");
+        const goals = (st.week || {}).goals || [];
+        const totals = new Map(((st.week || {}).totals || []).map((t) => [t.slotId, t.ms]));
+        if (!goals.length) {
+          goalsEl.textContent = "没设置过每周目标（在桌面方块设置里加）";
+        } else {
+          goalsEl.innerHTML = "";
+          for (const g of goals) {
+            const ms = totals.get(g.id) || 0;
+            const pct = Math.min(100, Math.round((ms / (g.goal * 60000)) * 100));
+            const row = document.createElement("div");
+            row.className = "goal-row";
+            row.innerHTML =
+              `<div class="goal-line"><span>${g.name}</span><span class="${pct >= 100 ? "done" : ""}">${fmtShort(ms)} / 每周 ${g.goal} 分 ${pct >= 100 ? " ✓" : ""}</span></div>` +
+              `<div class="goal-bar"><i style="width:${pct}%"></i></div>`;
+            goalsEl.appendChild(row);
+          }
+        }
+        // 今日打断复盘：被切碎最多的子项排行
+        const intEl = $("interrupts");
+        const ints = rep.interrupts || [];
+        if (!ints.length) {
+          intEl.textContent = "今天没有打断记录——专注时段没被切碎，好事";
+        } else {
+          intEl.innerHTML = "";
+          for (const it of ints) {
+            const row = document.createElement("div");
+            row.className = "intr-row";
+            row.innerHTML = `<span>${it.slotName} · ${it.itemName}</span><span class="ms">${it.interrupts} 次 · 占用 ${fmtShort(it.totalMs)}</span>`;
+            intEl.appendChild(row);
+          }
+        }
         const stats = (st.stats || []).slice().sort((a, b) => b.ms - a.ms);
         const list = $("statlist");
         const max = stats.length ? stats[0].ms : 0;
@@ -496,6 +556,33 @@
           b.textContent = c === 0 ? "自动" : c + " 列";
           b.onclick = () => send({ type: "setSetting", key: "companion.columns", value: c });
           colsRow.appendChild(b);
+        }
+        // 模板远程切换：两步确认（先变「确认？」，再点才发），防误触替换全部方块
+        const tplRow = $("tplrow");
+        tplRow.innerHTML = "";
+        const tpls = st.templates || [];
+        if (!tpls.length) {
+          tplRow.innerHTML = `<div style="font-size:12px;color:var(--muted)">桌面没启用模板</div>`;
+        } else {
+          for (const t of tpls) {
+            const b = document.createElement("button");
+            b.textContent = t;
+            let armed = false;
+            b.onclick = () => {
+              if (!armed) {
+                armed = true;
+                b.textContent = "确认替换？";
+                b.classList.add("cur");
+                setTimeout(() => { armed = false; b.textContent = t; b.classList.remove("cur"); }, 3000);
+              } else {
+                send({ type: "template", name: t });
+                armed = false;
+                b.textContent = t;
+                b.classList.remove("cur");
+              }
+            };
+            tplRow.appendChild(b);
+          }
         }
       }
       // 页签切换

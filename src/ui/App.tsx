@@ -12,6 +12,7 @@ import { SETTINGS_KEY } from "./settingsStore";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
 import { markDone, tapSlot } from "../store/actions";
+import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
@@ -283,6 +284,9 @@ export function App() {
   // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）；
   // 顺带监听连接数（Rust 在手机 WS 建立断开时广播 companion-clients）
   const [companionClients, setCompanionClients] = useState(0);
+  // applyTemplate 随设置变化重建，listener 只注册一次 → 用 ref 避免旧闭包
+  const applyTemplateRef = useRef(applyTemplate);
+  applyTemplateRef.current = applyTemplate;
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
@@ -315,6 +319,13 @@ export function App() {
           // 手机长按菜单里的「标记完成」= 桌面同一条 markDone
           listen<{ slotId: string }>("companion-done", (e) => {
             if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
+          }),
+          // 手机设置页：模板远程切换（手机侧有二次确认，桌面静默应用；只认启用列表内的模板）
+          listen<string>("companion-template", (e) => {
+            const name = e.payload;
+            if (typeof name === "string" && settingsRef.current.enabledTemplates.includes(name)) {
+              applyTemplateRef.current(name, true);
+            }
           }),
           // 手机设置页：主题/音效等改动写回桌面（持久化走 settings effect）
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
@@ -421,6 +432,10 @@ export function App() {
             endMs: seg.endMs,
             note: seg.note,
           }));
+        // 报表 KPI + 打断复盘 + 本周目标（桌面 buildRangeReport 算好下发，手机不重复实现）
+        const dayRep = buildRangeReport(core.segments, core.slots, dayStart, Date.now() + 1, core.stack.length);
+        const weekRange = resolveRange("week", Date.now());
+        const weekRep = buildRangeReport(core.segments, core.slots, weekRange.startMs, weekRange.endMs);
         const statsMap = new Map<string, { name: string; ms: number; count: number }>();
         for (const seg of today) {
           const e = statsMap.get(seg.slotId) ?? { name: seg.slotName, ms: 0, count: 0 };
@@ -450,6 +465,23 @@ export function App() {
           columns: s.companion.columns ?? 0,
           today,
           stats: [...statsMap.values()],
+          report: {
+            totalMs: dayRep.totalMs,
+            maxFocusMs: dayRep.maxFocusMs,
+            interruptCount: dayRep.interruptCount,
+            interrupts: dayRep.items
+              .filter((it) => it.interrupts > 0)
+              .sort((a, b) => b.interrupts - a.interrupts)
+              .slice(0, 6)
+              .map((it) => ({ itemName: it.itemName, slotName: it.slotName, interrupts: it.interrupts, totalMs: it.totalMs })),
+          },
+          week: {
+            totals: weekRep.slotTotals.map((t) => ({ slotId: t.slotId, ms: t.ms })),
+            goals: core.slots
+              .filter((sl) => sl.weeklyGoalMin)
+              .map((sl) => ({ id: sl.id, name: sl.name, goal: sl.weeklyGoalMin })),
+          },
+          templates: s.enabledTemplates,
           todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
           now: Date.now(),
         });
