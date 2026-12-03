@@ -231,11 +231,23 @@ fn ws_session(
                     } else if v["type"] == "setSetting" {
                         // 手机设置页：只放行白名单键，避免任意键写入
                         let key = v["key"].as_str().unwrap_or("");
-                        if key == "theme" || key == "sound" || key == "companion.columns" {
+                        if key == "theme" || key == "sound" || key.starts_with("companion.") {
                             let _ = app.emit(
                                 "companion-setting",
                                 serde_json::json!({ "key": key, "value": v["value"] }),
                             );
+                        }
+                    } else if v["type"] == "note" {
+                        // 手机右滑备注：写入该方块当前段或最近一段（App 层定位）
+                        let (slot, text) = (v["slotId"].as_str(), v["text"].as_str());
+                        if let (Some(slot), Some(text)) = (slot, text) {
+                            let text = text.trim();
+                            if !text.is_empty() && text.len() <= 500 {
+                                let _ = app.emit(
+                                    "companion-note",
+                                    serde_json::json!({ "slotId": slot, "text": text }),
+                                );
+                            }
                         }
                     } else if v["type"] == "template" {
                         // 手机设置页：模板切换（App 层校验名字在启用列表内）

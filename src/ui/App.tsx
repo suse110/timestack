@@ -39,7 +39,7 @@ interface Settings {
   /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
   longRun: { enabled: boolean; thresholdMin: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
-  companion: { enabled: boolean; port: number; columns: number };
+  companion: { enabled: boolean; port: number; columns: number; stopHoldMs: number };
   /** 补时浮条：距上一段空白超过阈值才自动弹（分钟，0 = 从不自动弹） */
   backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
@@ -57,7 +57,7 @@ const DEFAULT_SETTINGS: Settings = {
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
-  companion: { enabled: false, port: 8789, columns: 0 },
+  companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500 },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
 };
@@ -321,6 +321,23 @@ export function App() {
           listen<{ slotId: string }>("companion-done", (e) => {
             if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
           }),
+          // 手机端右滑备注：运行中写入当前段，否则写最近一段
+          listen<{ slotId: string; text: string }>("companion-note", (e) => {
+            const { slotId, text } = e.payload ?? {};
+            if (!slotId || !text) return;
+            let segId: string | null = null;
+            if (core.active?.slotId === slotId) segId = "ACTIVE";
+            else {
+              const segs = core.segments.filter((s) => s.slotId === slotId);
+              segId = segs.length ? segs[segs.length - 1].id : null;
+            }
+            if (!segId) {
+              ui.toast("这个方块还没有任何记录，先计时一段");
+              return;
+            }
+            core.setNote(segId, text);
+            ui.toast(`备注已写入「${core.getSlot(slotId)?.name ?? slotId}」最近一段`);
+          }),
           // 手机设置页：模板远程切换（手机侧有二次确认，桌面静默应用；只认启用列表内的模板）
           listen<string>("companion-template", (e) => {
             const name = e.payload;
@@ -332,8 +349,10 @@ export function App() {
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
             const { key, value } = e.payload ?? {};
             if (!key) return;
-            if (key === "companion.columns") {
-              setSettings((prev) => ({ ...prev, companion: { ...prev.companion, columns: Number(value) || 0 } }));
+            if (key.startsWith("companion.")) {
+              // 手机端的外屏专属设置（列数/按住停止时长等）合入嵌套字段
+              const sub = key.slice("companion.".length);
+              setSettings((prev) => ({ ...prev, companion: { ...prev.companion, [sub]: value } }));
             } else {
               setSettings((prev) => ({ ...prev, [key]: value } as Settings));
             }
@@ -464,6 +483,7 @@ export function App() {
           })),
           board,
           columns: s.companion.columns ?? 0,
+          stopHold: s.companion.stopHoldMs ?? 500,
           today,
           stats: [...statsMap.values()],
           report: {

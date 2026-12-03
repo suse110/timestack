@@ -76,6 +76,39 @@
       #tmenu button:last-child { border-bottom: none; }
       #tmenu button:active { background: color-mix(in srgb, var(--run) 16%, transparent); }
       #tmenu .tmenu-title { padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
+      /* 按住停止：边缘亮环随设置时长渐满 */
+      .ptile.holding { position: relative; border-color: var(--amber); }
+      .ptile.holding::after {
+        content: ""; position: absolute; inset: 0; border-radius: 10px; pointer-events: none;
+        background: color-mix(in srgb, var(--amber) 20%, transparent);
+        animation: holdfill var(--hold-ms, 500ms) linear forwards;
+      }
+      @keyframes holdfill { from { opacity: 0.15; } to { opacity: 1; } }
+      /* 轻提示（短按运行中方块时告知需要按住） */
+      #phint {
+        position: fixed; z-index: 60; left: 50%; bottom: 76px; transform: translateX(-50%);
+        background: var(--panel); border: 1px solid var(--line2); color: var(--text);
+        font-size: 12px; padding: 8px 16px; border-radius: 999px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); display: none; white-space: nowrap;
+      }
+      /* 备注输入（右滑弹出，贴手势位置） */
+      #npad {
+        position: fixed; z-index: 55; display: none; width: min(320px, calc(100vw - 24px));
+        background: var(--panel); border: 1px solid var(--line2); border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); overflow: hidden;
+      }
+      #npad .npad-title { padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
+      #npad input {
+        width: 100%; box-sizing: border-box; padding: 12px 14px; font-size: 14px;
+        background: none; border: none; border-bottom: 1px solid var(--line); color: var(--text);
+        font-family: inherit; outline: none;
+      }
+      #npad .npad-foot { display: flex; }
+      #npad .npad-foot button {
+        flex: 1; padding: 11px; font-size: 13px; background: none; border: none;
+        border-right: 1px solid var(--line); color: var(--text); font-family: inherit;
+      }
+      #npad .npad-foot button:last-child { border-right: none; color: var(--run); font-weight: 600; }
       /* —— 今日 / 统计 / 设置 页签 —— */
       section.tab-page { padding: 16px 24px 24px; }
       .sec-title { font-size: 13px; color: var(--dim); letter-spacing: 2px; margin-bottom: 10px; }
@@ -153,7 +186,7 @@
         <div id="meta">今日累计 0 分钟</div>
       </main>
       <div id="board"></div>
-      <div id="stackhint">点按 = 开始/停止 · 上下滑 = 切子项 · 右滑 = 完成 · 左滑 = 下一项 · 长按 = 菜单</div>
+      <div id="stackhint">点按 = 开始 · 按住 = 停止 · 上下滑 = 切子项 · 左滑 = 完成 · 右滑 = 备注 · 长按 = 菜单</div>
       <div id="stack"></div>
     </div>
 
@@ -190,6 +223,10 @@
         <div class="cols-row" id="colsrow"></div>
       </div>
       <div class="set-group">
+        <div class="set-label">停止计时需按住（防误触，0 = 点按即停）</div>
+        <div class="cols-row" id="holdrow"></div>
+      </div>
+      <div class="set-group">
         <div class="set-label">切换模板（会替换当前全部方块，再点一次确认）</div>
         <div class="cols-row" id="tplrow"></div>
       </div>
@@ -199,6 +236,15 @@
     </section>
 
     <div id="tmenu"></div>
+    <div id="npad">
+      <div class="npad-title" id="npadtitle"></div>
+      <input id="npadinput" placeholder="记一句备注…" />
+      <div class="npad-foot">
+        <button id="npadcancel">取消</button>
+        <button id="npadsave">保存</button>
+      </div>
+    </div>
+    <div id="phint"></div>
     <nav id="tabs">
       <button data-tab="tab-panel" class="cur">面板</button>
       <button data-tab="tab-today">今日</button>
@@ -384,43 +430,111 @@
           (withNeighbors ? `<div class="ptile-neighbor${next ? "" : " empty"}">${next ? next.text : "·"}</div>` : "");
         return el;
       }
-      // —— 手势：点按=开始/停止 · 纵滑=切子项 · 右滑=完成 · 左滑=下一项 · 长按=菜单 ——
+      // —— 手势：点按=开始 · 按住=停止（时长可设） · 纵滑=切子项 · 左滑=完成 · 右滑=备注 · 长按=菜单 ——
       function attachGestures(el, slot, onTap, isRunning) {
-        let sx = 0, sy = 0, tx = 0, ty = 0, moved = false, hFired = false, lpTimer = null, lpFired = false, active = false;
+        let sx = 0, sy = 0, tx = 0, ty = 0, moved = false, hFired = false, lpTimer = null, lpFired = false, stopTimer = null, stopFired = false, active = false;
+        const holdMs = () => (st && st.stopHold != null ? st.stopHold : 500);
+        const clearHold = () => {
+          if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+          el.classList.remove("holding");
+        };
         el.addEventListener("pointerdown", (e) => {
           active = true; sx = e.clientX; sy = e.clientY; tx = e.clientX; ty = e.clientY;
-          moved = false; hFired = false; lpFired = false;
+          moved = false; hFired = false; lpFired = false; stopFired = false;
           try { el.setPointerCapture(e.pointerId); } catch (_) {}
-          lpTimer = setTimeout(() => { lpFired = true; openMenu(slot, isRunning, tx, ty); }, 500);
+          if (isRunning && holdMs() > 0) {
+            // 运行中方块：按住 stopHold 才停止（防误触），边缘亮环渐满做进度反馈
+            el.classList.add("holding");
+            el.style.setProperty("--hold-ms", holdMs() + "ms");
+            stopTimer = setTimeout(() => {
+              stopFired = true;
+              clearHold();
+              optimisticForTap(slot);
+              send({ type: "tap", slotId: slot.id });
+              render();
+            }, holdMs());
+          } else {
+            // 空闲/挂起方块与关闭保护时的运行方块：长按 500ms 弹菜单
+            lpTimer = setTimeout(() => { lpFired = true; openMenu(slot, isRunning, tx, ty); }, 500);
+          }
         });
         el.addEventListener("pointermove", (e) => {
           if (!active) return;
           tx = e.clientX; ty = e.clientY;
           const dx = e.clientX - sx, dy = e.clientY - sy;
-          if (!moved && Math.hypot(dx, dy) > 12) { moved = true; clearTimeout(lpTimer); }
+          if (!moved && Math.hypot(dx, dy) > 12) { moved = true; clearHold(); clearTimeout(lpTimer); }
           if (moved && Math.abs(dy) > 34 && Math.abs(dy) > Math.abs(dx) + 6) {
             optimistic = null; // 切子项后等桌面权威滚轮位置
             send({ type: "browse", slotId: slot.id, delta: dy < 0 ? 1 : -1 });
             sx = e.clientX; sy = e.clientY; moved = false;
           }
-          // 横滑：一次手势只触发一次；右滑=标记完成，左滑=切到下一项
+          // 横滑：一次手势只触发一次；左滑=标记完成，右滑=备注（贴手势位置弹输入框）
           if (!hFired && moved && Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) + 6) {
             hFired = true;
             optimistic = null;
-            if (dx > 0) send({ type: "done", slotId: slot.id });
-            else send({ type: "browse", slotId: slot.id, delta: 1 });
-            render();
+            if (dx < 0) {
+              send({ type: "done", slotId: slot.id });
+              render();
+            } else {
+              openNotePad(slot, tx, ty);
+            }
           }
         });
         const end = () => {
           if (!active) return;
           active = false;
+          clearHold();
           clearTimeout(lpTimer);
-          if (!lpFired && !moved) { optimisticForTap(slot); onTap(); render(); }
+          if (stopFired) return;
+          if (!lpFired && !moved) {
+            if (isRunning && holdMs() > 0) {
+              // 按住保护开着：不够时长不放行，只提示
+              phint(`停止需按住 ${Math.round(holdMs() / 100) / 10} 秒`);
+              return;
+            }
+            optimisticForTap(slot);
+            onTap();
+            render();
+          }
         };
         el.addEventListener("pointerup", end);
-        el.addEventListener("pointercancel", () => { active = false; clearTimeout(lpTimer); });
+        el.addEventListener("pointercancel", () => { active = false; clearHold(); clearTimeout(lpTimer); });
       }
+      function phint(msg) {
+        const h = $("phint");
+        h.textContent = msg;
+        h.style.display = "block";
+        clearTimeout(phint._t);
+        phint._t = setTimeout(() => { h.style.display = "none"; }, 2200);
+      }
+      function openNotePad(slot, x, y) {
+        const pad = $("npad");
+        const cur = slot.items[slot.idx] || slot.items[0];
+        $("npadtitle").textContent = "备注：" + slot.name + (cur ? " · " + cur.text : "");
+        pad.dataset.slotId = slot.id;
+        const inp = $("npadinput");
+        inp.value = "";
+        pad.style.display = "block";
+        // 与长按菜单同一套定位规则：贴手势点，越界翻上方，水平鈐在屏内
+        const w = pad.offsetWidth, h = pad.offsetHeight;
+        let top = y + 12;
+        if (top + h > window.innerHeight - 8) top = y - h - 12;
+        pad.style.left = Math.max(8, Math.min(x - w / 2, window.innerWidth - w - 8)) + "px";
+        pad.style.top = Math.max(8, top) + "px";
+        setTimeout(() => inp.focus(), 60);
+      }
+      $("npadsave").onclick = () => {
+        const pad = $("npad");
+        const text = $("npadinput").value.trim();
+        const sid = pad.dataset.slotId;
+        pad.style.display = "none";
+        if (text && sid) send({ type: "note", slotId: sid, text });
+      };
+      $("npadcancel").onclick = () => { $("npad").style.display = "none"; };
+      $("npadinput").onkeydown = (e) => {
+        if (e.key === "Enter") $("npadsave").click();
+        if (e.key === "Escape") $("npadcancel").click();
+      };
       function openMenu(slot, isRunning, x, y) {
         const m = $("tmenu");
         const cur = slot.items[slot.idx] || slot.items[0];
@@ -569,6 +683,17 @@
           b.textContent = c === 0 ? "自动" : c + " 列";
           b.onclick = () => send({ type: "setSetting", key: "companion.columns", value: c });
           colsRow.appendChild(b);
+        }
+        // 停止需按住的时长（防误触）；0 = 点按即停
+        const holdRow = $("holdrow");
+        holdRow.innerHTML = "";
+        const curHold = st.stopHold != null ? st.stopHold : 500;
+        for (const ms of [0, 500, 1000, 1500]) {
+          const b = document.createElement("button");
+          b.className = ms === curHold ? "cur" : "";
+          b.textContent = ms === 0 ? "关" : ms / 1000 + " 秒";
+          b.onclick = () => send({ type: "setSetting", key: "companion.stopHoldMs", value: ms });
+          holdRow.appendChild(b);
         }
         // 模板远程切换：两步确认（先变「确认？」，再点才发），防误触替换全部方块
         const tplRow = $("tplrow");
