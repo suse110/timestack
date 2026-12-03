@@ -1606,6 +1606,17 @@ select.field,
   font-size: 11.5px;
   color: var(--text2);
 }
+/* 带复选框的设置项：勾选框与文字同行，而不是被块级布局顶到上一行 */
+.field.check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.field.check input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
 .tpl-list {
   display: flex;
   flex-direction: column;
