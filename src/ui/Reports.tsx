@@ -164,6 +164,19 @@ export function Reports() {
         <button className="mini" onClick={() => download(`timestack-backup-${dateKey(Date.now())}.json`, JSON.stringify(core.toSnapshot(), null, 2), "application/json")} title="全部数据的备份">
           备份 JSON
         </button>
+        <button
+          className="mini danger"
+          onClick={() => {
+            // 清空全部 = 包括当前计时与挂起栈，重操作：两道确认 + 建议先备份
+            if (!window.confirm(`将清空全部记录（共 ${core.segments.length} 段），当前计时与挂起栈也会停止。\n建议先点「备份 JSON」。\n8 秒内可撤销，确认继续？`)) return;
+            if (!window.confirm("再确认一次：真的清空全部记录？")) return;
+            core.clearAll();
+            ui.toast("已清空全部记录，8 秒内可撤销");
+          }}
+          title="清空全部记录（含挂起栈）"
+        >
+          清空全部
+        </button>
       </div>
 
       <div className="kpi-row">

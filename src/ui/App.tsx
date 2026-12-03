@@ -233,6 +233,7 @@ export function App() {
         if (s && s.endMs - s.startMs >= 60000) setPill({ kind: "rollback", segId });
       },
       openNote: (segId) => setModal({ kind: "note", segId }),
+      openSegEdit: (segId) => setModal({ kind: "editseg", segId }),
       openSlotEditor: (slotId) => setModal({ kind: "slot", slotId }),
       openItemAdd: (slotId) => setModal({ kind: "item", slotId }),
       startWithBackfill: (slotId) => {

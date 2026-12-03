@@ -92,6 +92,19 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
           <button className="mini" onClick={() => setDetailOpen((v) => !v)}>
             {detailOpen ? "收起明细" : "逐段明细"}
           </button>
+          {list.length > 0 && (
+            <button
+              className="mini danger"
+              onClick={() => {
+                // 清一整天是重操作：确认 + 8 秒内可撤销
+                if (!window.confirm(`清空${isToday ? "今天的" : fmtDate(dayStart) + "的"}全部 ${list.length} 段记录？\n8 秒内可撤销。`)) return;
+                core.clearRange(dayStart, rangeEnd);
+                ui.toast("已清空这一天的记录，8 秒内可撤销");
+              }}
+            >
+              清空这一天
+            </button>
+          )}
         </div>
       </div>
 
@@ -224,6 +237,9 @@ function SegmentRow({ seg, color, slotLabel, flash }: { seg: Segment; color: str
         <div className={`seg-note ${seg.note ? "" : "empty"}`}>{seg.note || "点「备注」补一句…"}</div>
       </div>
       <div className="seg-actions">
+        <button className="mini" onClick={() => ui.openSegEdit(seg.id)} title="改归属方块、事项名、起止时间">
+          改
+        </button>
         <button className="mini" onClick={() => ui.openNote(seg.id)}>
           备注
         </button>

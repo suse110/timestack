@@ -32,6 +32,8 @@ export interface UiApi {
   openBackfill(opts?: { gapMin?: number; prefillMin?: number }): void;
   openRollback(segId: string): void;
   openNote(segId: string): void;
+  /** 编辑既有记录：归属方块、事项名、起止时间与备注 */
+  openSegEdit(segId: string): void;
   openSlotEditor(slotId: string | null): void;
   openImport(prefill?: string): void;
   /** 编辑模板；name 为 null 表示新建（fromCurrent= true 时用当前方块做初始内容） */

@@ -270,5 +270,37 @@ check("早于开始时间的断开不产生片段", sp9b === null || (sp9b.finis
 const no9 = new m.TimeStackCore(() => clock).splitActiveAt(clock);
 check("无计时任务时返回 null", no9 === null);
 
+// 22. 编辑既有记录：updateSegment 改归属/名称/时间，重叠裁剪与补录同一套规则
+const c10 = new m.TimeStackCore(() => clock);
+c10.load(m.emptySnapshot());
+c10.insertSegment({ startMs: clock - 60 * MIN, endMs: clock - 40 * MIN, slotId: "dev", itemName: "旧事项" });
+c10.insertSegment({ startMs: clock - 40 * MIN, endMs: clock - 20 * MIN, slotId: "study", itemName: "学习" });
+const target10 = c10.segments[0];
+// 改归属 + 名称
+const up1 = c10.updateSegment(target10.id, { slotId: "study", itemName: "改后事项" });
+check("updateSegment 改归属与名称", up1 !== null && up1.slotId === "study" && up1.slotName === "学习充电" && up1.itemName === "改后事项");
+// 改时间：部分重叠被截短
+const up2 = c10.updateSegment(target10.id, { startMs: clock - 60 * MIN, endMs: clock - 30 * MIN });
+const studyClip = c10.segments.find((r) => r.itemName === "学习");
+check("部分重叠被截短", up2.endMs === clock - 30 * MIN && !!studyClip && studyClip.startMs === clock - 30 * MIN && studyClip.endMs === clock - 20 * MIN);
+// 时长不足一分钟 → 拒绝
+check("不足一分钟的修改被拒绝", c10.updateSegment(target10.id, { startMs: clock - 60 * MIN, endMs: clock - 60 * MIN + 30000 }) === null);
+
+// 23. 穿过段一分为二：短段扩到长段中间，长段从两侧截开（同 session）
+const c11 = new m.TimeStackCore(() => clock);
+c11.load(m.emptySnapshot());
+const jia = c11.insertSegment({ startMs: clock - 80 * MIN, endMs: clock - 70 * MIN, slotId: "dev", itemName: "甲" });
+c11.insertSegment({ startMs: clock - 70 * MIN, endMs: clock - 10 * MIN, slotId: "study", itemName: "长段" });
+c11.updateSegment(jia.id, { startMs: clock - 50 * MIN, endMs: clock - 30 * MIN });
+const parts = c11.segments.filter((r) => r.itemName === "长段");
+check("穿过段一分为二", parts.length === 2 && parts[0].endMs === clock - 50 * MIN && parts[1].startMs === clock - 30 * MIN && parts[0].sessionId === parts[1].sessionId);
+
+// 24. clearRange：跨界段截短保留区间外部分，区间外整段不动，8 秒内可撤销
+c11.clearRange(clock - 45 * MIN, clock - 35 * MIN);
+const jiaAfter = c11.segments.find((r) => r.itemName === "甲");
+check("clearRange 跨界段截短保留区间外", !!jiaAfter && jiaAfter.startMs === clock - 50 * MIN && jiaAfter.endMs === clock - 45 * MIN);
+check("clearRange 区间外整段保留", c11.segments.filter((r) => r.itemName === "长段").length === 2);
+check("clearRange 可撤销", typeof c11.peekUndo()?.label === "string");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

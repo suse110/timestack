@@ -9,6 +9,7 @@ import { useUi } from "./hooks";
 
 export type ModalState =
   | { kind: "note"; segId: string }
+  | { kind: "editseg"; segId: string }
   | { kind: "slot"; slotId: string | null }
   | { kind: "item"; slotId: string }
   | { kind: "import"; prefill?: string }
@@ -67,6 +68,8 @@ export function Modals({ state }: { state: ModalState }) {
   switch (state.kind) {
     case "note":
       return <NoteModal segId={state.segId} />;
+    case "editseg":
+      return <EditSegModal segId={state.segId} />;
     case "slot":
       return <SlotModal slotId={state.slotId} />;
     case "item":
@@ -276,6 +279,70 @@ function NoteModal({ segId }: { segId: string }) {
           }
         }}
       />
+    </Modal>
+  );
+}
+
+/** 编辑既有记录：改归属方块、事项名、起止时间与备注（备注复用 setNote，其余走 updateSegment） */
+function EditSegModal({ segId }: { segId: string }) {
+  const ui = useUi();
+  const seg = core.segments.find((r) => r.id === segId);
+  if (!seg) return null;
+  const [slotId, setSlotId] = useState(seg.slotId);
+  const [itemName, setItemName] = useState(seg.itemName);
+  const [startV, setStartV] = useState(toTimeInput(seg.startMs));
+  const [endV, setEndV] = useState(toTimeInput(seg.endMs));
+  const [note, setNoteV] = useState(seg.note ?? "");
+  const startMs = fromTimeInput(startV, seg.startMs);
+  const endMs = fromTimeInput(endV, seg.endMs);
+  return (
+    <Modal
+      title={`编辑：${seg.itemName}`}
+      desc={`${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）。改时间后，与其他记录重叠的部分会被裁掉（这次改动优先）`}
+      saveText="保存修改"
+      onSave={() => {
+        if (!itemName.trim()) {
+          ui.toast("事项名称不能为空");
+          return false;
+        }
+        const r = core.updateSegment(segId, { slotId, itemName, startMs, endMs });
+        if (!r) {
+          ui.toast("改不了：时长至少要有一分钟");
+          return false;
+        }
+        core.setNote(segId, note);
+        ui.toast("记录已更新，8 秒内可撤销");
+      }}
+    >
+      <div className="field">
+        起止时间（跨零点的记录请分段改，或改完后用补录补另一边）
+        <div className="row">
+          <input type="time" className="input" step={60} value={startV} onChange={(e) => setStartV(e.target.value)} />
+          <span className="muted" style={{ alignSelf: "center" }}>至</span>
+          <input type="time" className="input" step={60} value={endV} onChange={(e) => setEndV(e.target.value)} />
+          <span className="mono muted" style={{ alignSelf: "center", whiteSpace: "nowrap" }}>
+            {endMs > startMs ? fmtDur(endMs - startMs) : "结束需晚于开始"}
+          </span>
+        </div>
+      </div>
+      <div className="field">
+        所属方块
+        <select className="input" value={slotId} onChange={(e) => setSlotId(e.target.value)}>
+          {core.slots.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        事项名称
+        <input className="input" value={itemName} onChange={(e) => setItemName(e.target.value)} />
+      </div>
+      <div className="field">
+        备注
+        <input className="input" value={note} onChange={(e) => setNoteV(e.target.value)} placeholder="可空" />
+      </div>
     </Modal>
   );
 }

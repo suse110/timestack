@@ -965,47 +965,80 @@ export class TimeStackCore {
       sessionId: this.newSessionId(),
       note: input.note ?? "",
     };
-    // 1) 裁既有片段：与 [startMs, endMs) 重叠的部分让位给新段
+    this.segments.push(rec);
+    this.resolveOverlaps(rec);
+    this.segments.sort((a, b) => a.startMs - b.startMs);
+    this.emit();
+    return rec;
+  }
+
+  /**
+   * 让 rec 独占自己的 [startMs, endMs)：裁掉其它片段与之重叠的部分
+   * （完全覆盖删、部分截短、穿过一分为二），并处理计时中任务与挂起栈累计。
+   * 补录与编辑记录共用同一套让位规则（新范围优先）。
+   */
+  private resolveOverlaps(rec: Segment) {
     const kept: Segment[] = [];
     for (const r of this.segments) {
-      if (r.endMs <= startMs || r.startMs >= endMs) {
+      if (r === rec || r.endMs <= rec.startMs || r.startMs >= rec.endMs) {
         kept.push(r);
-      } else if (r.startMs >= startMs && r.endMs <= endMs) {
+      } else if (r.startMs >= rec.startMs && r.endMs <= rec.endMs) {
         // 完全被覆盖 → 删除
-      } else if (r.startMs < startMs && r.endMs > endMs) {
+      } else if (r.startMs < rec.startMs && r.endMs > rec.endMs) {
         // 跨覆盖 → 一分为二，session 保持
-        kept.push({ ...r, id: uid("R"), endMs: startMs });
-        kept.push({ ...r, id: uid("R"), startMs: endMs });
-      } else if (r.startMs < startMs) {
-        kept.push({ ...r, endMs: startMs });
+        kept.push({ ...r, id: uid("R"), endMs: rec.startMs });
+        kept.push({ ...r, id: uid("R"), startMs: rec.endMs });
+      } else if (r.startMs < rec.startMs) {
+        kept.push({ ...r, endMs: rec.startMs });
       } else {
-        kept.push({ ...r, startMs: endMs });
+        kept.push({ ...r, startMs: rec.endMs });
       }
     }
-    this.segments = [...kept, rec];
-    // 2) 正在计时的任务命中插入区间：在插入点断开，计时不断
-    if (this.active && this.active.startMs < endMs) {
-      if (this.active.startMs < startMs) {
+    this.segments = kept;
+    // 正在计时的任务命中区间：在边界断开，计时不断
+    if (this.active && this.active.startMs < rec.endMs && this.now() > rec.startMs) {
+      if (this.active.startMs < rec.startMs) {
         this.segments.push({
           id: uid("R"),
           startMs: this.active.startMs,
-          endMs: startMs,
+          endMs: rec.startMs,
           slotId: this.active.slotId,
           slotName: this.active.slotName,
           itemName: this.active.itemName,
           sessionId: this.active.sessionId,
           note: this.active.note,
         });
-        this.active.accumulatedMs += startMs - this.active.startMs;
+        this.active.accumulatedMs += rec.startMs - this.active.startMs;
       }
-      this.active.startMs = endMs;
+      this.active.startMs = rec.endMs;
     }
-    // 3) 挂起栈的累计时长按现存片段重算（被裁掉的部分不再虚计）
+    // 挂起栈的累计时长按现存片段重算（被裁掉的部分不再虚计）
     for (const e of this.stack) {
       e.accumulatedMs = this.segments
         .filter((r) => r.sessionId === e.sessionId)
         .reduce((s, r) => s + (r.endMs - r.startMs), 0);
     }
+  }
+
+  /**
+   * 编辑既有记录：归属方块、事项名、起止时间。时间改动沿用补录的让位规则
+   * （新范围优先），8 秒内可撤销。时长不足一分钟时拒绝并返回 null。
+   */
+  updateSegment(segId: string, patch: { slotId?: string; itemName?: string; startMs?: number; endMs?: number }): Segment | null {
+    const rec = this.segments.find((r) => r.id === segId);
+    if (!rec) return null;
+    const startMs = patch.startMs ?? rec.startMs;
+    const endMs = patch.endMs ?? rec.endMs;
+    if (endMs - startMs < MIN) return null;
+    this.snapshotUndoable("修改记录");
+    if (patch.slotId !== undefined) {
+      rec.slotId = patch.slotId;
+      rec.slotName = this.getSlot(patch.slotId)?.name ?? "";
+    }
+    if (patch.itemName !== undefined) rec.itemName = patch.itemName.trim() || rec.itemName;
+    rec.startMs = Math.max(0, startMs);
+    rec.endMs = endMs;
+    this.resolveOverlaps(rec);
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
     return rec;
@@ -1024,6 +1057,30 @@ export class TimeStackCore {
   deleteSegment(segId: string) {
     if (this.segments.some((r) => r.id === segId)) this.snapshotUndoable("删除记录");
     this.segments = this.segments.filter((r) => r.id !== segId);
+    this.emit();
+  }
+
+  /** 清除一段区间内的记录：完整落在区间内的删除，跨边界的截短保留区间外部分，挂起栈累计随之重算 */
+  clearRange(startMs: number, endMs: number) {
+    this.snapshotUndoable("清除区间记录");
+    const kept: Segment[] = [];
+    for (const r of this.segments) {
+      if (r.endMs <= startMs || r.startMs >= endMs) {
+        kept.push(r);
+      } else if (r.startMs >= startMs && r.endMs <= endMs) {
+        // 完整落在区间内 → 删除
+      } else if (r.startMs < startMs) {
+        kept.push({ ...r, id: uid("R"), endMs: startMs });
+      } else {
+        kept.push({ ...r, id: uid("R"), startMs: endMs });
+      }
+    }
+    this.segments = kept;
+    for (const e of this.stack) {
+      e.accumulatedMs = this.segments
+        .filter((r) => r.sessionId === e.sessionId)
+        .reduce((s, r) => s + (r.endMs - r.startMs), 0);
+    }
     this.emit();
   }
 
