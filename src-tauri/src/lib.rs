@@ -2,6 +2,9 @@
 //! 只做一件事：把前端状态机的快照可靠地存进本地 SQLite。
 //! 不含任何业务规则 —— 规则全部在前端 `src/core` 的状态机里，手机端和硬件端以后共用。
 
+mod companion;
+
+use companion::Companion;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -298,6 +301,28 @@ fn show_main(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 手机外屏：启动局域网 HTTP+WS 服务，返回外屏地址
+#[tauri::command]
+fn companion_start(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Companion>,
+    port: u16,
+) -> Result<String, String> {
+    companion::start(app, &state, port)
+}
+
+#[tauri::command]
+fn companion_stop(state: tauri::State<'_, Companion>) -> Result<(), String> {
+    companion::stop(&state);
+    Ok(())
+}
+
+/// 手机外屏：保存最新状态并推给所有已连接的手机
+#[tauri::command]
+fn companion_state(state: tauri::State<'_, Companion>, payload: String) -> Result<(), String> {
+    companion::broadcast(&state, payload)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -307,6 +332,7 @@ pub fn run() {
             let conn = Connection::open(dir.join("time-stack.db"))?;
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
             app.manage(Db(Mutex::new(conn)));
+            app.manage(Companion::new());
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
             let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
@@ -365,7 +391,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            db_load, db_save, db_path, idle_ms, toggle_mini, show_main
+            db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
+            companion_start, companion_stop, companion_state
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；
         // S（停止当前计时）要动状态机，转发事件给前端处理——主窗隐藏时也有效

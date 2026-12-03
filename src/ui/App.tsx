@@ -35,6 +35,8 @@ interface Settings {
   idle: { enabled: boolean; thresholdMin: number };
   /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
   longRun: { enabled: boolean; thresholdMin: number };
+  /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
+  companion: { enabled: boolean; port: number };
 }
 
 const SETTINGS_KEY = "timestack.settings.v1";
@@ -49,6 +51,7 @@ const DEFAULT_SETTINGS: Settings = {
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
+  companion: { enabled: false, port: 8789 },
 };
 const loadSettings = (): Settings => {
   try {
@@ -70,6 +73,11 @@ export function App() {
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [companionUrl, setCompanionUrl] = useState<string | null>(null);
+  // 订阅回调里要读最新设置（否则闭包里的 theme/enabled 是挂载时的旧值）
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const pushRef = useRef<() => void>(() => {});
 
   // 主题应用：换 CSS 变量层（data-theme）+ 同步原生窗口主题（标题栏跟随暗/亮）
   useEffect(() => {
@@ -242,6 +250,22 @@ export function App() {
     return () => unlisten?.();
   }, [ready, ui]);
 
+  // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("companion-resume", (e) => {
+          if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
+        }),
+      )
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten?.();
+  }, [ready, ui]);
+
   // 长时提醒：当前任务连续运行超过阈值 → 界面提示 + 系统通知；之后每过一个周期再提醒一次。
   // 计数只针对当前这段运行（换任务/停止即从零开始）；休息方块不提醒（见下）
   const lastLongRun = useRef(0);
@@ -271,15 +295,16 @@ export function App() {
     lastLongRun.current = 0;
   }, [activeItem?.itemName, activeItem?.slotId, activeItem?.startMs]);
 
-  // 状态广播：每次变化把「运行中任务 + 挂起栈」推给迷你条窗口；
-  // 迷你条只是显示器，不持状态不落盘，避免两窗口互相覆盖
+  // 状态广播：每次变化把「运行中任务 + 挂起栈」推给迷你条窗口与手机外屏；
+  // 迷你条/手机都只是显示器，不持状态不落盘，避免互相覆盖
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     const push = () => {
+      const s = settingsRef.current;
       void import("@tauri-apps/api/event")
         .then(({ emit }) =>
           emit("ts-state", {
-            theme: settings.theme,
+            theme: s.theme,
             active: core.active
               ? {
                   slotId: core.active.slotId,
@@ -293,10 +318,53 @@ export function App() {
           }),
         )
         .catch(() => {});
+      if (s.companion.enabled) {
+        const payload = JSON.stringify({
+          theme: s.theme,
+          active: core.active
+            ? {
+                slotName: core.active.slotName,
+                itemName: core.active.itemName,
+                startMs: core.active.startMs,
+                accumulatedMs: core.active.accumulatedMs,
+              }
+            : null,
+          stack: core.stack.map((e) => ({
+            slotId: e.slotId,
+            itemName: e.itemName,
+            suspendedAt: e.suspendedAt ?? null,
+          })),
+          todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
+          now: Date.now(),
+        });
+        void import("@tauri-apps/api/core")
+          .then(({ invoke }) => invoke("companion_state", { payload }))
+          .catch(() => {});
+      }
     };
+    pushRef.current = push;
     push();
     return core.subscribe(push);
   }, [ready]);
+
+  // 手机外屏服务开关：开启时启动 Rust 侧 HTTP+WS 服务并立即推一次状态
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    if (!settings.companion.enabled) {
+      setCompanionUrl(null);
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("companion_stop"))
+        .catch(() => {});
+      return;
+    }
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<string>("companion_start", { port: settings.companion.port }))
+      .then((url) => {
+        setCompanionUrl(url);
+        pushRef.current();
+      })
+      .catch(() => setCompanionUrl(null));
+  }, [ready, settings.companion.enabled]);
 
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
@@ -552,7 +620,7 @@ export function App() {
         </div>
 
         {modal && <Modals state={modal} />}
-        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} />}
+        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} />}
 
         {ctx && (
           <div
@@ -584,12 +652,13 @@ export function App() {
   );
 }
 
-function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void }) {
+function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
   const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
+  const setCompanion = (patch: Partial<Settings["companion"]>) => onChange({ ...settings, companion: { ...settings.companion, ...patch } });
   const ui = useUi();
 
   return (
@@ -772,6 +841,24 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
                 ))}
               </select>
             </label>
+          )}
+          <label className="field check">
+            <input
+              type="checkbox"
+              checked={settings.companion.enabled}
+              onChange={(e) => setCompanion({ enabled: e.target.checked })}
+            />
+            手机外屏（同一 Wi-Fi 下用手机浏览器打开下方地址；桌面是唯一数据源，手机只显示和发指令）
+          </label>
+          {settings.companion.enabled && (
+            <div className="field">
+              外屏地址
+              <span className="muted" style={{ lineHeight: 1.7 }}>
+                {companionUrl ?? "启动中…（端口被占用会自动顺延）"}
+                <br />
+                显示当前任务、大计时器、挂起栈与今日累计；可远程停止，点挂起项可切回那件事
+              </span>
+            </div>
           )}
           <div className="field">
             布局

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#101215" />
+    <title>TimeStack 外屏</title>
+    <style>
+      :root {
+        --bg: #101215; --panel: #171a1f; --line: #262b34; --text: #eceff4;
+        --dim: #9ba5b3; --muted: #5c6573; --run: #3fb97c; --amber: #e2b564;
+        --red: #e28484; --blue: #8ab4d6; --chip: #23272f;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+      html, body { height: 100%; }
+      body {
+        background: var(--bg); color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+        display: flex; flex-direction: column; user-select: none;
+      }
+      #conn {
+        position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted);
+        display: flex; align-items: center; gap: 5px; z-index: 2;
+      }
+      #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
+      #conn.on i { background: var(--run); }
+      main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 14px; }
+      #slot { font-size: 14px; color: var(--dim); letter-spacing: 2px; }
+      #name { font-size: clamp(28px, 8vw, 44px); font-weight: 700; line-height: 1.25; word-break: break-all; }
+      #name.idle { color: var(--muted); }
+      #timer { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; font-size: clamp(52px, 17vw, 96px); font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+      main.running #timer { color: var(--run); }
+      #meta { font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+      #stack { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px; }
+      .chip {
+        font-size: 13px; color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+        padding: 7px 12px; border-radius: 8px; font-variant-numeric: tabular-nums;
+      }
+      .chip b { font-weight: 600; }
+      #stackwrap { display: none; }
+      #stackwrap.show { display: block; }
+      #stackhint { padding: 0 24px 8px; font-size: 11px; color: var(--muted); display: none; }
+      #stackwrap.show ~ #stackhint { display: block; }
+      footer { padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); }
+      #stop {
+        width: 100%; padding: 16px; font-size: 17px; font-weight: 600;
+        color: var(--red); background: color-mix(in srgb, var(--red) 10%, var(--panel));
+        border: 1px solid color-mix(in srgb, var(--red) 45%, transparent); border-radius: 12px;
+      }
+      #stop:disabled { opacity: 0.35; }
+      #open { margin-top: 10px; width: 100%; padding: 12px; font-size: 14px; color: var(--blue); background: none; border: 1px solid color-mix(in srgb, var(--blue) 40%, transparent); border-radius: 12px; display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="conn"><i></i><span>连接中…</span></div>
+    <main id="main">
+      <div id="slot">TIMESTACK</div>
+      <div id="name" class="idle">空闲</div>
+      <div id="timer">00:00:00</div>
+      <div id="meta">今日累计 0 分钟</div>
+    </main>
+    <div id="stackhint">点击挂起项 = 在电脑上恢复它</div>
+    <div id="stack"></div>
+    <footer>
+      <button id="stop" disabled>■ 停止计时</button>
+      <button id="open" onclick="location.reload()">↻ 重新连接</button>
+    </footer>
+    <script>
+      const PALETTES = {
+        graphite: { bg: "#101215", panel: "#171a1f", line: "#262b34", text: "#eceff4", dim: "#9ba5b3", muted: "#5c6573", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#23272f" },
+        midnight: { bg: "#0b0f18", panel: "#121a2a", line: "#1e2a3e", text: "#e7edf8", dim: "#92a1b8", muted: "#56657e", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#1a2538" },
+        paper:    { bg: "#f1ecdf", panel: "#faf7f0", line: "#d9d0bd", text: "#33302a", dim: "#6b675e", muted: "#a09a8c", run: "#2e9e64", amber: "#96690f", red: "#b55454", blue: "#316a94", chip: "#e7e0d2" },
+        mist:     { bg: "#eef1f4", panel: "#f7f9fb", line: "#ced5de", text: "#2b313a", dim: "#5d6672", muted: "#98a0ac", run: "#2f9e63", amber: "#93680f", red: "#b45555", blue: "#2e6490", chip: "#e2e7ee" },
+      };
+      let st = null;        // 最新状态
+      let ws = null;
+      const $ = (id) => document.getElementById(id);
+      const pad = (n) => String(n).padStart(2, "0");
+      function fmtDur(ms) {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+      }
+      function applyTheme(t) {
+        const p = PALETTES[t] || PALETTES.graphite;
+        const r = document.documentElement.style;
+        for (const [k, v] of Object.entries(p)) r.setProperty("--" + k, v);
+      }
+      function render() {
+        if (!st) return;
+        const now = Date.now();
+        const a = st.active;
+        const el = $("main");
+        if (a) {
+          el.classList.add("running");
+          $("slot").textContent = (a.slotName || "").toUpperCase() || "TIMESTACK";
+          $("name").textContent = a.itemName;
+          $("name").classList.remove("idle");
+          $("timer").textContent = fmtDur((a.accumulatedMs || 0) + Math.max(0, now - a.startMs));
+        } else {
+          el.classList.remove("running");
+          $("slot").textContent = "TIMESTACK";
+          $("name").textContent = "空闲";
+          $("name").classList.add("idle");
+          $("timer").textContent = "00:00:00";
+        }
+        // 今日累计：桌面推送的快照值 + 推送后经过的运行时间
+        const drift = a ? Math.max(0, now - st.now) : 0;
+        $("meta").textContent = `今日累计 ${Math.round((st.todayMs + drift) / 60000)} 分钟`;
+        // 挂起栈
+        const sw = $("stack");
+        sw.innerHTML = "";
+        (st.stack || []).forEach((e) => {
+          const b = document.createElement("button");
+          b.className = "chip";
+          const susp = e.suspendedAt ? Math.max(0, now - e.suspendedAt) : 0;
+          b.innerHTML = `<b>${e.itemName}</b> ⏸${Math.floor(susp / 60000)}′`;
+          b.onclick = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "resume", slotId: e.slotId })); };
+          sw.appendChild(b);
+        });
+        sw.style.display = (st.stack || []).length ? "flex" : "none";
+        $("stackhint").style.display = (st.stack || []).length ? "block" : "none";
+        $("stop").disabled = !a;
+      }
+      function setConn(on, text) {
+        $("conn").className = on ? "on" : "";
+        $("conn").querySelector("span").textContent = text;
+        $("open").style.display = on ? "none" : "block";
+      }
+      function connect() {
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        ws = new WebSocket(`${proto}://${location.host}/ws`);
+        ws.onopen = () => setConn(true, "已连接");
+        ws.onclose = () => { setConn(false, "已断开，重连中…"); setTimeout(connect, 3000); };
+        ws.onerror = () => ws.close();
+        ws.onmessage = (ev) => {
+          try {
+            st = JSON.parse(ev.data);
+            if (st.theme) applyTheme(st.theme);
+            render();
+          } catch (e) {}
+        };
+      }
+      setInterval(render, 1000);
+      connect();
+    </script>
+  </body>
+</html>
