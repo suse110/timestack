@@ -14,10 +14,14 @@ import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
+/** 可选主题：石墨（默认）/ 午夜蓝 / 暖纸（浅）/ 晨雾（浅） */
+export type ThemeName = "graphite" | "midnight" | "paper" | "mist";
 
 interface Settings {
   sound: boolean;
   layout: Layout;
+  /** 主题 */
+  theme: ThemeName;
   ai: typeof DEFAULT_AI_CONFIG;
   /** 用户保存的自定义模板（内置模板不在这里） */
   userTemplates: Template[];
@@ -37,6 +41,7 @@ const SETTINGS_KEY = "timestack.settings.v1";
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
+  theme: "graphite",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
   enabledTemplates: ["工作日"],
@@ -65,6 +70,17 @@ export function App() {
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // 主题应用：换 CSS 变量层（data-theme）+ 同步原生窗口主题（标题栏跟随暗/亮）
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) =>
+        getCurrentWebviewWindow().setTheme(settings.theme === "paper" || settings.theme === "mist" ? "light" : "dark"),
+      )
+      .catch(() => {});
+  }, [settings.theme]);
   const [ctx, setCtx] = useState<{ x: number; y: number; header: string; items: (CtxItem | "sep")[] } | null>(null);
   const [quickAdd, setQuickAdd] = useState("");
   const toastTimer = useRef(0);
@@ -263,6 +279,7 @@ export function App() {
       void import("@tauri-apps/api/event")
         .then(({ emit }) =>
           emit("ts-state", {
+            theme: settings.theme,
             active: core.active
               ? {
                   slotId: core.active.slotId,
@@ -672,6 +689,32 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
               </label>
             </div>
           )}
+          <div className="field">
+            主题
+            <div className="theme-row">
+              {(
+                [
+                  { id: "graphite", label: "石墨", dots: ["#17191c", "#23272f", "#3fb97c"] },
+                  { id: "midnight", label: "午夜蓝", dots: ["#101726", "#1a2538", "#5c84b4"] },
+                  { id: "paper", label: "暖纸", dots: ["#eae3d2", "#faf7f0", "#d9a53c"] },
+                  { id: "mist", label: "晨雾", dots: ["#e4e9ee", "#f7f9fb", "#3b719c"] },
+                ] as { id: ThemeName; label: string; dots: string[] }[]
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  className={"theme-card" + (settings.theme === t.id ? " on" : "")}
+                  onClick={() => set({ theme: t.id })}
+                >
+                  <span className="theme-dots">
+                    {t.dots.map((c, i) => (
+                      <i key={i} style={{ background: c }} />
+                    ))}
+                  </span>
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="chk">
             <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
             操作音效

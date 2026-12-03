@@ -262,6 +262,7 @@ fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     }
     WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("index.html".into()))
         .title("TimeStack")
+        .theme(Some(tauri::Theme::Dark))
         .inner_size(280.0, 48.0)
         .position(x, y)
         .decorations(false)

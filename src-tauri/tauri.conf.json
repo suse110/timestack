@@ -14,6 +14,7 @@
       {
         "label": "main",
         "title": "TimeStack",
+        "theme": "dark",
         "width": 1180,
         "height": 760,
         "minWidth": 820,

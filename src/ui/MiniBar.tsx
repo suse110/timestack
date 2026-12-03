@@ -4,9 +4,11 @@ import { listen, emit } from "@tauri-apps/api/event";
 import type { ActiveTask } from "../core/types";
 import { fmtDurShort } from "../core/format";
 import { useNow } from "./hooks";
+import type { ThemeName } from "./App";
 
 /** 主窗广播过来的状态（ts-state 事件），迷你条只显示不持有状态 */
 export interface MiniState {
+  theme?: ThemeName;
   active: Pick<ActiveTask, "slotId" | "slotName" | "itemName" | "startMs" | "accumulatedMs"> | null;
   stack: string[];
 }
@@ -32,7 +34,20 @@ export function MiniBar() {
       } catch {
         /* 非 Tauri 环境或读取失败，等广播 */
       }
-      unlisten = await listen<MiniState>("ts-state", (e) => setSt(e.payload));
+      unlisten = await listen<MiniState>("ts-state", (e) => {
+        setSt(e.payload);
+        // 跟随主窗主题（小窗自己没有设置入口）
+        if (e.payload.theme) {
+          document.documentElement.dataset.theme = e.payload.theme;
+          void import("@tauri-apps/api/webviewWindow")
+            .then(({ getCurrentWebviewWindow }) =>
+              getCurrentWebviewWindow().setTheme(
+                e.payload.theme === "paper" || e.payload.theme === "mist" ? "light" : "dark",
+              ),
+            )
+            .catch(() => {});
+        }
+      });
     })();
     return () => unlisten?.();
   }, []);
