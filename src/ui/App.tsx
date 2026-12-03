@@ -62,7 +62,19 @@ const DEFAULT_SETTINGS: Settings = {
 };
 const loadSettings = (): Settings => {
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
+    // 深合并：旧存档里嵌套对象可能缺新字段，浅合并会让 settings.xxx.yyy 变 undefined 直接崩渲染
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Record<string, unknown>;
+    const merged = (base: unknown, patch: unknown): unknown => {
+      if (base && typeof base === "object" && !Array.isArray(base) && patch && typeof patch === "object" && !Array.isArray(patch)) {
+        const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+        for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+          out[k] = k in (base as Record<string, unknown>) ? merged((base as Record<string, unknown>)[k], v) : v;
+        }
+        return out;
+      }
+      return patch === undefined ? base : patch;
+    };
+    return merged(DEFAULT_SETTINGS, saved) as Settings;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
