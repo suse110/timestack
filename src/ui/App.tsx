@@ -280,20 +280,30 @@ export function App() {
     return () => unlisten?.();
   }, [ready, ui]);
 
-  // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）
+  // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）；
+  // 顺带监听连接数（Rust 在手机 WS 建立断开时广播 companion-clients）
+  const [companionClients, setCompanionClients] = useState(0);
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
+    let unlisten2: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen<string>("companion-resume", (e) => {
-          if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
-        }),
+        Promise.all([
+          listen<string>("companion-resume", (e) => {
+            if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
+          }),
+          listen<number>("companion-clients", (e) => setCompanionClients(Number(e.payload) || 0)),
+        ]),
       )
-      .then((fn) => {
-        unlisten = fn;
+      .then(([f1, f2]) => {
+        unlisten = f1;
+        unlisten2 = f2;
       });
-    return () => unlisten?.();
+    return () => {
+      unlisten?.();
+      unlisten2?.();
+    };
   }, [ready, ui]);
 
   // 长时提醒：当前任务连续运行超过阈值 → 界面提示 + 系统通知；之后每过一个周期再提醒一次。
@@ -665,7 +675,7 @@ export function App() {
         </div>
 
         {modal && <Modals state={modal} />}
-        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} />}
+        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
 
         {ctx && (
           <div
@@ -697,7 +707,7 @@ export function App() {
   );
 }
 
-function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null }) {
+function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: number }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
@@ -904,6 +914,26 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
                 {companionUrl ?? "启动中…（端口被占用会自动顺延）"}
                 <br />
                 显示当前任务、大计时器、挂起栈与今日累计；可远程停止，点挂起项可切回那件事
+              </span>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  marginTop: 4,
+                  color: companionClients > 0 ? "var(--accent-green-text)" : "var(--muted)",
+                }}
+              >
+                <i
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    display: "inline-block",
+                    background: companionClients > 0 ? "var(--led-run)" : "var(--led-idle)",
+                  }}
+                />
+                {companionClients > 0 ? `已连接 ${companionClients} 台手机` : "暂无手机连接"}
               </span>
             </div>
           )}

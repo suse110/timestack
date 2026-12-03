@@ -3,7 +3,7 @@
 //! Tauri 命令壳在 lib.rs（宏作用域限制），本模块只提供普通函数。
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -57,7 +57,15 @@ fn serve_html(mut stream: TcpStream) {
     let _ = stream.flush();
 }
 
-/// 单个手机连接：先按 HTTP 解析请求行，/ws 升级为 WebSocket，其余回外屏页面
+/// 客户端集合变化后把当前连接数广播给桌面主窗（设置页显示手机连接状态）
+fn notify_clients_changed(app: &tauri::AppHandle, clients: &ClientMap) {
+    let n = clients.lock().map(|c| c.len()).unwrap_or(0);
+    let _ = app.emit("companion-clients", n);
+}
+
+/// 单个手机连接：用 peek 非消费式窥探请求行路由；
+/// /ws 必须把原始流交给 tungstenite::accept 让它自己读握手——若先用 BufReader
+/// 把请求头读走再 accept，accept 会等一段已被缓存消费的请求而超时（手机表现为无限重连）
 fn handle_stream(
     stream: TcpStream,
     shutdown: Arc<AtomicBool>,
@@ -68,26 +76,24 @@ fn handle_stream(
 ) {
     let stream = stream;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut reader = match stream.try_clone() {
-        Ok(s) => BufReader::new(s),
-        Err(_) => return,
-    };
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
-        return;
-    }
-    let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_string();
-    // 读掉剩余请求头
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) if line.trim().is_empty() => break,
-            Ok(_) => continue,
+    let mut peek = [0u8; 512];
+    let mut n = 0usize;
+    // 等请求行（含 \n）到达为止；peek 不消费字节
+    for _ in 0..50 {
+        match stream.peek(&mut peek) {
+            Ok(k) if k > n => {
+                n = k;
+                if peek[..k].iter().any(|&b| b == b'\n') {
+                    break;
+                }
+            }
+            Ok(_) => {}
             Err(_) => return,
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
-
+    let first = String::from_utf8_lossy(&peek[..n]);
+    let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
     if path.starts_with("/ws") {
         let ws = match tungstenite::accept(stream) {
             Ok(w) => w,
@@ -113,6 +119,8 @@ fn ws_session(
     let id = next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel::<String>();
     clients.lock().unwrap().insert(id, tx);
+    notify_clients_changed(app, &clients);
+    let mut last_ping = std::time::Instant::now();
 
     // 连接建立即推最新状态
     if let Ok(latest) = latest.lock() {
@@ -124,6 +132,13 @@ fn ws_session(
     loop {
         if shutdown.load(Ordering::Relaxed) {
             break;
+        }
+        // 空闲心跳：移动网络/NAT 会掐掉长时间无流量的连接，每 25s 发 ping 保活
+        if last_ping.elapsed() > Duration::from_secs(25) {
+            if ws.send(Message::Ping("".into())).is_err() {
+                break;
+            }
+            last_ping = std::time::Instant::now();
         }
         // 广播队列里有待发状态就发
         match rx.try_recv() {
@@ -159,6 +174,7 @@ fn ws_session(
         }
     }
     clients.lock().unwrap().remove(&id);
+    notify_clients_changed(app, &clients);
     let _ = ws.close(None);
 }
 
