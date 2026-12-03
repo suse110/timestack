@@ -228,10 +228,88 @@ fn ws_session(
                         if let Some(slot) = v["slotId"].as_str() {
                             let _ = app.emit("companion-done", slot.to_string());
                         }
+                    } else if v["type"] == "doneItem" {
+                        // 手机长按拆分小方块：标记指定子项完成
+                        let (slot, item) = (v["slotId"].as_str(), v["itemId"].as_str());
+                        if let (Some(slot), Some(item)) = (slot, item) {
+                            let _ = app.emit(
+                                "companion-done-item",
+                                serde_json::json!({ "slotId": slot, "itemId": item }),
+                            );
+                        }
+                    } else if v["type"] == "moveSlot" {
+                        // 手机长按菜单：前移/后移一位
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let delta = v["delta"].as_i64().unwrap_or(0);
+                            if delta == 1 || delta == -1 {
+                                let _ = app.emit(
+                                    "companion-move-slot",
+                                    serde_json::json!({ "slotId": slot, "delta": delta }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "deleteSlot" {
+                        // 手机长按菜单：删除方块（App 层仍有「至少保留 2 个」保护）
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit(
+                                "companion-delete-slot",
+                                serde_json::json!({ "slotId": slot }),
+                            );
+                        }
+                    } else if v["type"] == "updateSlot" {
+                        // 手机编辑方块：改名 / 配色 / 子项 / 拆分方式
+                        if let (Some(slot), Some(name)) = (v["slotId"].as_str(), v["name"].as_str()) {
+                            let name = name.trim();
+                            if !slot.is_empty() && !name.is_empty() && name.len() <= 40 {
+                                let _ = app.emit("companion-update-slot", v.clone());
+                            }
+                        }
+                    } else if v["type"] == "addItemToSlot" {
+                        // 手机长按菜单：快速新增一条子项
+                        let (slot, text) = (v["slotId"].as_str(), v["text"].as_str());
+                        if let (Some(slot), Some(text)) = (slot, text) {
+                            let text = text.trim();
+                            if !text.is_empty() && text.len() <= 2000 {
+                                let _ = app.emit(
+                                    "companion-add-item-to-slot",
+                                    serde_json::json!({ "slotId": slot, "text": text }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "clearStack" {
+                        // 手机长按菜单：收工并清空挂起栈
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit(
+                                "companion-clear-stack",
+                                serde_json::json!({ "slotId": slot }),
+                            );
+                        }
+                    } else if v["type"] == "removeStack" {
+                        // 手机长按菜单：从挂起栈移出
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit(
+                                "companion-remove-stack",
+                                serde_json::json!({ "slotId": slot }),
+                            );
+                        }
+                    } else if v["type"] == "startBackfill" {
+                        // 手机长按菜单：开始并提前补记时间
+                        if let Some(slot) = v["slotId"].as_str() {
+                            let _ = app.emit(
+                                "companion-start-backfill",
+                                serde_json::json!({ "slotId": slot }),
+                            );
+                        }
+                    } else if v["type"] == "backfillActive" {
+                        // 手机长按菜单：调整当前计时开始时间
+                        let _ = app.emit("companion-backfill-active", ());
+                    } else if v["type"] == "discardActive" {
+                        // 手机长按菜单：丢弃本次误触记录
+                        let _ = app.emit("companion-discard-active", ());
                     } else if v["type"] == "setSetting" {
                         // 手机设置页：只放行白名单键，避免任意键写入
                         let key = v["key"].as_str().unwrap_or("");
-                        if key == "theme" || key == "sound" || key.starts_with("companion.") {
+                        if key == "theme" || key == "sound" || key == "enabledTemplates" || key.starts_with("companion.") {
                             let _ = app.emit(
                                 "companion-setting",
                                 serde_json::json!({ "key": key, "value": v["value"] }),
@@ -239,14 +317,65 @@ fn ws_session(
                         }
                     } else if v["type"] == "note" {
                         // 手机右滑备注：写入该方块当前段或最近一段（App 层定位）
+                        // segId 可选：长按子项菜单里指定某一段时带过来，避免写到别的子项
                         let (slot, text) = (v["slotId"].as_str(), v["text"].as_str());
                         if let (Some(slot), Some(text)) = (slot, text) {
                             let text = text.trim();
-                            if !text.is_empty() && text.len() <= 500 {
+                            if !text.is_empty() && text.len() <= 2000 {
+                                let seg = v["segId"].as_str().unwrap_or("");
                                 let _ = app.emit(
                                     "companion-note",
-                                    serde_json::json!({ "slotId": slot, "text": text }),
+                                    serde_json::json!({ "slotId": slot, "segId": seg, "text": text }),
                                 );
+                            }
+                        }
+                    } else if v["type"] == "addItem" {
+                        // 手机外屏加任务：把原始文本转给桌面解析（编号按桌面当前顺序，不会过期）
+                        if let Some(text) = v["text"].as_str() {
+                            let text = text.trim();
+                            if !text.is_empty() && text.len() <= 2000 {
+                                let _ = app.emit("companion-add-item", serde_json::json!({ "text": text }));
+                            }
+                        }
+                    } else if v["type"] == "saveTemplate" {
+                        // 手机编辑模板：保存为用户模板并自动启用
+                        if let (Some(name), Some(slots)) = (v["name"].as_str(), v["slots"].as_array()) {
+                            let name = name.trim();
+                            if !name.is_empty() && name.len() <= 60 && slots.len() <= 60 {
+                                let _ = app.emit(
+                                    "companion-save-template",
+                                    serde_json::json!({ "name": name, "slots": slots }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "saveCurrentTemplate" {
+                        // 手机：把桌面当前面板存成模板
+                        if let Some(name) = v["name"].as_str() {
+                            let name = name.trim();
+                            if !name.is_empty() && name.len() <= 60 {
+                                let _ = app.emit(
+                                    "companion-save-current-template",
+                                    serde_json::json!({ "name": name }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "deleteTemplate" {
+                        // 手机：删除用户模板（内置模板不会被删）
+                        if let Some(name) = v["name"].as_str() {
+                            let name = name.trim();
+                            if !name.is_empty() && name.len() <= 60 {
+                                let _ = app.emit(
+                                    "companion-delete-template",
+                                    serde_json::json!({ "name": name }),
+                                );
+                            }
+                        }
+                    } else if v["type"] == "addSlot" {
+                        // 手机长按空白处新增方块
+                        if let Some(name) = v["name"].as_str() {
+                            let name = name.trim();
+                            if !name.is_empty() && name.len() <= 40 {
+                                let _ = app.emit("companion-add-slot", v.clone());
                             }
                         }
                     } else if v["type"] == "template" {

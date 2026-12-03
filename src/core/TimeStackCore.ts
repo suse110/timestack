@@ -601,6 +601,23 @@ export class TimeStackCore {
     return item;
   }
 
+  /** 给某条子项追加备注：多条用换行分隔，历史不覆盖。
+   *  若这条子项正在计时，活动备注也同步追加，停下时一起落盘。 */
+  appendItemNote(slotId: string, itemId: string, note: string): boolean {
+    const slot = this.getSlot(slotId);
+    const clean = note.trim();
+    if (!slot || !clean) return false;
+    const item = slot.items.find((it) => it.id === itemId);
+    if (!item) return false;
+    const join = (cur: string) => (cur ? `${cur}\n${clean}` : clean);
+    item.note = join(item.note ?? "");
+    if (this.active && this.active.slotId === slotId && this.active.itemName === item.text) {
+      this.active.note = join(this.active.note);
+    }
+    this.emit();
+    return true;
+  }
+
   addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
     const slot: Slot = {
       id: uid("slot_"),
@@ -1050,6 +1067,19 @@ export class TimeStackCore {
     else {
       const rec = this.segments.find((r) => r.id === segId);
       if (rec) rec.note = clean;
+    }
+    this.emit();
+  }
+
+  /** 追加一条备注：多条用换行分隔，历史不覆盖（手机备注框 / 追加场景） */
+  appendNote(segId: string, note: string) {
+    const clean = note.trim();
+    if (!clean) return;
+    const join = (cur: string) => (cur ? `${cur}\n${clean}` : clean);
+    if (segId === "ACTIVE" && this.active) this.active.note = join(this.active.note);
+    else {
+      const rec = this.segments.find((r) => r.id === segId);
+      if (rec) rec.note = join(rec.note);
     }
     this.emit();
   }

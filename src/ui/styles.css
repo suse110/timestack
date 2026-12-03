@@ -672,6 +672,15 @@ select {
   justify-content: center;
   overflow-y: auto;
 }
+/* 拖拽暂时禁用：去掉抓取光标，避免误导（DRAG_ENABLED=false） */
+.tile-grid.drag-disabled .tile-head,
+.tile-grid.drag-disabled .spread-head,
+.tile-grid.drag-disabled .grip {
+  cursor: pointer;
+}
+.tile-grid.drag-disabled .grip {
+  opacity: 0.3;
+}
 .tile-wrap {
   position: relative;
   width: var(--tile-w);
@@ -793,6 +802,22 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 方块编号：加任务时输入「编号 任务」即可直达 */
+.tile-no {
+  display: inline-block;
+  min-width: 14px;
+  margin-right: 5px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  vertical-align: 1px;
 }
 .tile.running .tile-cat {
   color: var(--veil-strong);

@@ -257,22 +257,23 @@ function NoteModal({ segId }: { segId: string }) {
   return (
     <Modal
       title={`备注：${name ?? ""}`}
-      desc={live ? "趁还记得，记一句关键上下文" : seg ? `${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）` : undefined}
+      desc={live ? "趁还记得，记几句关键上下文；每行一条，可写多条" : seg ? `${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）` : undefined}
       saveText="保存备注"
       onSave={() => {
         core.setNote(segId, val);
         ui.toast("备注已保存");
       }}
     >
-      <input
-        className="input"
+      <textarea
+        className="textarea"
         autoFocus
+        rows={3}
         value={val}
         onChange={(e) => setVal(e.target.value)}
-        placeholder="例如：定位到 DMA 抢占根因，已验证"
+        placeholder="可写多行，例如：&#10;定位到 DMA 抢占根因&#10;已验证 3 种复现场景"
         onKeyDown={(e) => {
-          // Enter = 保存并关闭，和点「保存备注」一致
-          if (e.key === "Enter") {
+          // Ctrl/Cmd+Enter = 保存并关闭；普通 Enter 用来换行
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             core.setNote(segId, val);
             ui.toast("备注已保存");
             ui.closeModal();
@@ -340,8 +341,8 @@ function EditSegModal({ segId }: { segId: string }) {
         <input className="input" value={itemName} onChange={(e) => setItemName(e.target.value)} />
       </div>
       <div className="field">
-        备注
-        <input className="input" value={note} onChange={(e) => setNoteV(e.target.value)} placeholder="可空" />
+        备注（可写多行，每行一条）
+        <textarea className="textarea" rows={3} value={note} onChange={(e) => setNoteV(e.target.value)} placeholder="可空" />
       </div>
     </Modal>
   );

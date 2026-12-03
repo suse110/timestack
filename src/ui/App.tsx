@@ -11,14 +11,63 @@ import { AdjustPill, type PillState } from "./AdjustPill";
 import { SETTINGS_KEY } from "./settingsStore";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
-import { markDone, tapSlot } from "../store/actions";
+import { longPressSlot, markDone, tapSlot } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
+import { PALETTE, item } from "../core/defaults";
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
 /** 可选主题：石墨（默认）/ 午夜蓝 / 暖纸（浅）/ 晨雾（浅） */
 export type ThemeName = "graphite" | "midnight" | "paper" | "mist";
+/** 手机外屏手势可绑定的动作 */
+export type GestureAction = "tap" | "done" | "next" | "prev" | "note" | "menu" | "none";
+/** 点按 / 双击 / 三击 / 左右滑的行为分配 */
+export interface GestureMap {
+  single: GestureAction;
+  double: GestureAction;
+  triple: GestureAction;
+  left: GestureAction;
+  right: GestureAction;
+}
+export const GESTURE_ACTION_LABELS: Record<GestureAction, string> = {
+  tap: "开始/停止",
+  done: "完成",
+  next: "下一项",
+  prev: "上一项",
+  note: "备注",
+  menu: "菜单",
+  none: "无",
+};
+const DEFAULT_GESTURES: GestureMap = { single: "tap", double: "none", triple: "none", left: "done", right: "note" };
+
+/** 手机外屏保存模板时传来的纯数据 → 完整模板方块（配色/ID 由桌面补全） */
+function buildTemplateSlots(raw: unknown): Template["slots"] {
+  if (!Array.isArray(raw)) return [];
+  const out: Template["slots"] = [];
+  for (const [i, value] of raw.slice(0, 60).entries()) {
+    const o = (value ?? {}) as Record<string, unknown>;
+    const name = String(o.name ?? "").trim().slice(0, 40);
+    if (!name) continue;
+    const p = PALETTE[i % PALETTE.length];
+    const lines = Array.isArray(o.items)
+      ? o.items.map((x) => String(x).trim()).filter(Boolean).slice(0, 200)
+      : [];
+    const goal = Number(o.weeklyGoalMin);
+    out.push({
+      id: `tpl_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      accent: typeof o.accent === "string" ? o.accent : p.accent,
+      accentBg: typeof o.accentBg === "string" ? o.accentBg : p.bg,
+      isMajor: !!o.isMajor,
+      weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
+      spread: o.spread === "h" || o.spread === "v" ? o.spread : "none",
+      items: (lines.length ? lines : [name]).map((text) => item(text)),
+      index: 0,
+    });
+  }
+  return out;
+}
 
 interface Settings {
   sound: boolean;
@@ -39,7 +88,14 @@ interface Settings {
   /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
   longRun: { enabled: boolean; thresholdMin: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
-  companion: { enabled: boolean; port: number; columns: number; stopHoldMs: number };
+  companion: {
+    enabled: boolean;
+    port: number;
+    columns: number;
+    stopHoldMs: number;
+    startHoldMs: number;
+    gestures: GestureMap;
+  };
   /** 补时浮条：距上一段空白超过阈值才自动弹（分钟，0 = 从不自动弹） */
   backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
@@ -57,7 +113,7 @@ const DEFAULT_SETTINGS: Settings = {
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
-  companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500 },
+  companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500, startHoldMs: 0, gestures: { ...DEFAULT_GESTURES } },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
 };
@@ -114,6 +170,8 @@ export function App() {
   const toastTimer = useRef(0);
   const bannerTimer = useRef(0);
   const quickRef = useRef<HTMLInputElement>(null);
+  /** 手机外屏加任务回调：函数定义在后面，用 ref 让只注册一次的 listener 拿到最新闭包 */
+  const addTaskRef = useRef<(text: string) => boolean>(() => false);
 
   useEffect(() => {
     void initStore().then((r) => {
@@ -290,10 +348,7 @@ export function App() {
   applyTemplateRef.current = applyTemplate;
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
-    let unlisten: (() => void) | undefined;
-    let unlisten2: (() => void) | undefined;
-    let unlisten3: (() => void) | undefined;
-    let unlisten4: (() => void) | undefined;
+    let unlisteners: (() => void)[] = [];
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
         Promise.all([
@@ -321,29 +376,217 @@ export function App() {
           listen<{ slotId: string }>("companion-done", (e) => {
             if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
           }),
-          // 手机端右滑备注：运行中写入当前段，否则写最近一段
-          listen<{ slotId: string; text: string }>("companion-note", (e) => {
+          // 手机长按拆分小方块：先定位子项再标记完成
+          listen<{ slotId: string; itemId: string }>("companion-done-item", (e) => {
+            const { slotId, itemId } = e.payload ?? {};
+            if (!slotId || !itemId) return;
+            if (!core.setCurrentItemIndex(slotId, itemId)) return;
+            markDone(core, ui, slotId);
+          }),
+          // 手机长按菜单：方块排序 / 删除 / 编辑 / 加子项
+          listen<{ slotId: string; delta: number }>("companion-move-slot", (e) => {
+            const { slotId, delta } = e.payload ?? {};
+            if (slotId && (delta === 1 || delta === -1)) core.moveSlot(slotId, delta);
+          }),
+          listen<{ slotId: string }>("companion-delete-slot", (e) => {
+            const slotId = e.payload?.slotId;
+            if (!slotId) return;
+            const r = core.deleteSlot(slotId);
+            toast(r.ok ? `已删除「${r.name}」` : r.err);
+          }),
+          listen<Record<string, unknown>>("companion-update-slot", (e) => {
+            const p = e.payload ?? {};
+            const slotId = String(p.slotId ?? "");
+            const slot = core.getSlot(slotId);
+            if (!slot) return;
+            const name = String(p.name ?? "").trim().slice(0, 40);
+            const lines = Array.isArray(p.items)
+              ? p.items.map((x) => String(x).trim()).filter(Boolean).slice(0, 200)
+              : [];
+            if (!name || !lines.length) {
+              toast("手机编辑方块失败：名称或子项为空");
+              return;
+            }
+            const dup = lines.find((t, i) => lines.indexOf(t) !== i);
+            if (dup) {
+              toast(`子项「${dup}」重复了，方块未更新`);
+              return;
+            }
+            // 与桌面方块编辑器一致：正在计时/挂起的子项不能被删掉
+            const old = new Map(slot.items.filter((it) => !it.done).map((it) => [it.text, it]));
+            const removed = slot.items.filter((it) => !it.done && !lines.includes(it.text));
+            const busy = removed.find(
+              (it) =>
+                (core.active?.slotId === slotId && core.active.itemName === it.text) ||
+                core.stack.some((x) => x.slotId === slotId && x.itemName === it.text),
+            );
+            if (busy) {
+              toast(`「${busy.text}」正在计时或挂起中，先停止再删除`);
+              return;
+            }
+            const next = lines.map((t) => old.get(t) ?? item(t));
+            slot.items = [...next, ...slot.items.filter((it) => it.done)];
+            const goal = Number(p.weeklyGoalMin);
+            core.updateSlot(slotId, {
+              name,
+              accent: typeof p.accent === "string" ? p.accent : slot.accent,
+              accentBg: typeof p.accentBg === "string" ? p.accentBg : slot.accentBg,
+              isMajor: !!p.isMajor,
+              spread: p.spread === "h" || p.spread === "v" ? p.spread : "none",
+              weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
+            });
+            core.syncSlotToItem(
+              slotId,
+              core.active?.slotId === slotId
+                ? core.active.itemName
+                : next[Math.min(slot.index, next.length - 1)].text,
+            );
+            toast(`手机已更新方块「${name}」`);
+          }),
+          listen<{ slotId: string; text: string }>("companion-add-item-to-slot", (e) => {
             const { slotId, text } = e.payload ?? {};
             if (!slotId || !text) return;
+            const slot = core.getSlot(slotId);
+            const added = core.addItem(slotId, text, { source: "manual", toFront: true });
+            if (added) toast(`已给「${slot?.name ?? "方块"}」新增子项「${added.text}」`);
+            else toast("子项已存在或为空");
+          }),
+          // 手机长按菜单：收工清栈 / 移出挂起 / 开始前补记 / 调整开始时间 / 丢弃误触
+          listen<{ slotId: string }>("companion-clear-stack", (e) => {
+            if (e.payload?.slotId) longPressSlot(core, ui, e.payload.slotId);
+          }),
+          listen<{ slotId: string }>("companion-remove-stack", (e) => {
+            if (e.payload?.slotId) void core.longPress(e.payload.slotId);
+          }),
+          listen<{ slotId: string }>("companion-start-backfill", (e) => {
+            if (e.payload?.slotId) ui.startWithBackfill(e.payload.slotId);
+          }),
+          listen("companion-backfill-active", () => ui.openBackfill()),
+          listen("companion-discard-active", () => {
+            const n = core.discardActive();
+            if (n) {
+              sfx.stop();
+              toast(`已丢弃「${n}」`);
+            }
+          }),
+          // 手机端右滑备注：追加到当前段或最近一段，多条备注不覆盖
+          listen<{ slotId: string; text: string; segId?: string }>("companion-note", (e) => {
+            const { slotId, text, segId: wanted } = e.payload ?? {};
+            if (!slotId || !text) return;
+            const slot = core.getSlot(slotId);
+            if (!slot) return;
             let segId: string | null = null;
             if (core.active?.slotId === slotId) segId = "ACTIVE";
+            else if (wanted && core.segments.some((s) => s.id === wanted && s.slotId === slotId)) segId = wanted;
             else {
               const segs = core.segments.filter((s) => s.slotId === slotId);
               segId = segs.length ? segs[segs.length - 1].id : null;
             }
             if (!segId) {
+              // 还没计过时：追加到当前子项，下次开始计时会带进片段
+              const items = core.visibleItems(slot);
+              const cur = items[Math.max(0, Math.min(slot.index, items.length - 1))];
+              if (cur && core.appendItemNote(slotId, cur.id, text)) {
+                ui.toast(`已给「${slot.name}」的「${cur.text}」追加备注`);
+                return;
+              }
               ui.toast("这个方块还没有任何记录，先计时一段");
               return;
             }
-            core.setNote(segId, text);
-            ui.toast(`备注已写入「${core.getSlot(slotId)?.name ?? slotId}」最近一段`);
+            core.appendNote(segId, text);
+            ui.toast(`备注已追加到「${slot.name}」最近一段`);
           }),
-          // 手机设置页：模板远程切换（手机侧有二次确认，桌面静默应用；只认启用列表内的模板）
+          // 手机外屏加任务：桌面按当前方块顺序解析「1 写作」，编号以桌面为准不会过期
+          listen<{ text: string }>("companion-add-item", (e) => {
+            const text = e.payload?.text;
+            if (typeof text === "string" && text.trim()) addTaskRef.current(text);
+          }),
+          // 手机模板编辑 / 保存当前面板为模板（桌面统一落盘并启用）
+          listen<{ name: string; slots: unknown }>("companion-save-template", (e) => {
+            const name = String(e.payload?.name ?? "").trim().slice(0, 60);
+            const slots = buildTemplateSlots(e.payload?.slots);
+            if (!name || !slots.length) {
+              toast("手机保存模板失败：名称或方块为空");
+              return;
+            }
+            setSettings((prev) => ({
+              ...prev,
+              userTemplates: [...prev.userTemplates.filter((x) => x.name !== name), { name, builtin: false, slots }],
+              enabledTemplates: prev.enabledTemplates.includes(name) ? prev.enabledTemplates : [...prev.enabledTemplates, name],
+            }));
+            toast(`手机已保存模板「${name}」（${slots.length} 个方块）`);
+          }),
+          listen<{ name: string }>("companion-save-current-template", (e) => {
+            const name = String(e.payload?.name ?? "").trim().slice(0, 60);
+            if (!name) return;
+            const raw = core.slots.map((s) => ({
+              name: s.name,
+              accent: s.accent,
+              accentBg: s.accentBg,
+              isMajor: s.isMajor,
+              spread: s.spread,
+              weeklyGoalMin: s.weeklyGoalMin,
+              items: core.visibleItems(s).map((it) => it.text),
+            }));
+            const slots = buildTemplateSlots(raw);
+            if (!slots.length) {
+              toast("当前面板没有方块，无法保存模板");
+              return;
+            }
+            setSettings((prev) => ({
+              ...prev,
+              userTemplates: [...prev.userTemplates.filter((x) => x.name !== name), { name, builtin: false, slots }],
+              enabledTemplates: prev.enabledTemplates.includes(name) ? prev.enabledTemplates : [...prev.enabledTemplates, name],
+            }));
+            toast(`已把当前面板保存为模板「${name}」（${slots.length} 个方块）`);
+          }),
+          listen<{ name: string }>("companion-delete-template", (e) => {
+            const name = String(e.payload?.name ?? "").trim();
+            if (!name) return;
+            setSettings((prev) => ({
+              ...prev,
+              userTemplates: prev.userTemplates.filter((x) => x.name !== name),
+              enabledTemplates: prev.enabledTemplates.filter((n) => n !== name),
+            }));
+            toast(`手机已删除模板「${name}」`);
+          }),
+          // 手机长按空白处新增方块
+          listen<Record<string, unknown>>("companion-add-slot", (e) => {
+            const p = e.payload ?? {};
+            const name = String(p.name ?? "").trim().slice(0, 40);
+            const lines = Array.isArray(p.items)
+              ? p.items.map((x) => String(x).trim()).filter(Boolean).slice(0, 200)
+              : [];
+            if (!name) {
+              toast("手机新增方块失败：名称不能为空");
+              return;
+            }
+            if (!lines.length) {
+              toast("手机新增方块失败：至少保留一条子项");
+              return;
+            }
+            const dup = lines.find((t, i) => lines.indexOf(t) !== i);
+            if (dup) {
+              toast(`子项「${dup}」重复了，方块未创建`);
+              return;
+            }
+            const p2 = PALETTE[core.slots.length % PALETTE.length];
+            const goal = Number(p.weeklyGoalMin);
+            core.addSlot({
+              name,
+              accent: typeof p.accent === "string" ? p.accent : p2.accent,
+              accentBg: typeof p.accentBg === "string" ? p.accentBg : p2.bg,
+              items: lines,
+              isMajor: !!p.isMajor,
+              spread: p.spread === "h" || p.spread === "v" ? p.spread : "none",
+              weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
+            });
+            toast(`手机已新增方块「${name}」`);
+          }),
+          // 手机设置页：模板远程应用（手机侧有二次确认，桌面静默应用；applyTemplate 内部校验模板是否存在）
           listen<string>("companion-template", (e) => {
             const name = e.payload;
-            if (typeof name === "string" && settingsRef.current.enabledTemplates.includes(name)) {
-              applyTemplateRef.current(name, true);
-            }
+            if (typeof name === "string" && name) applyTemplateRef.current(name, true);
           }),
           // 手机设置页：主题/音效等改动写回桌面（持久化走 settings effect）
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
@@ -359,17 +602,11 @@ export function App() {
           }),
         ]),
       )
-      .then(([f1, f2, f3, f4]) => {
-        unlisten = f1;
-        unlisten2 = f2;
-        unlisten3 = f3;
-        unlisten4 = f4;
+      .then((fns) => {
+        unlisteners = fns;
       });
     return () => {
-      unlisten?.();
-      unlisten2?.();
-      unlisten3?.();
-      unlisten4?.();
+      for (const fn of unlisteners) fn();
     };
   }, [ready, ui]);
 
@@ -427,15 +664,17 @@ export function App() {
         .catch(() => {});
       if (s.companion.enabled) {
         // 方块板快照：手机外屏镜像桌面主界面（桌面是唯一数据源，手机点方块 = 发指令回桌面执行）
-        const board = core.slots.map((slot) => {
+        const board = core.slots.map((slot, i) => {
           const items = core.visibleItems(slot);
           return {
             id: slot.id,
+            no: i + 1,
             name: slot.name,
             accent: slot.accent,
             accentBg: slot.accentBg,
             isMajor: slot.isMajor,
             spread: slot.spread,
+            weeklyGoalMin: slot.weeklyGoalMin,
             idx: Math.max(0, Math.min(slot.index, items.length - 1)),
             items: items.map((it) => ({ id: it.id, text: it.text })),
           };
@@ -445,6 +684,7 @@ export function App() {
         const today = core.segments
           .filter((seg) => seg.endMs > dayStart)
           .map((seg) => ({
+            id: seg.id,
             slotId: seg.slotId,
             slotName: seg.slotName,
             itemName: seg.itemName,
@@ -484,6 +724,8 @@ export function App() {
           board,
           columns: s.companion.columns ?? 0,
           stopHold: s.companion.stopHoldMs ?? 500,
+          startHold: s.companion.startHoldMs ?? 0,
+          gestures: s.companion.gestures ?? DEFAULT_GESTURES,
           today,
           stats: [...statsMap.values()],
           report: {
@@ -503,6 +745,23 @@ export function App() {
               .map((sl) => ({ id: sl.id, name: sl.name, goal: sl.weeklyGoalMin })),
           },
           templates: s.enabledTemplates,
+          // 手机模板管理：完整模板定义（含内置），手机可编辑/另存/启用/应用
+          templateDefs: [...s.userTemplates, ...BUILTIN_TEMPLATES]
+            .filter((t, i, arr) => arr.findIndex((x) => x.name === t.name) === i)
+            .map((t) => ({
+              name: t.name,
+              builtin: !!t.builtin,
+              enabled: s.enabledTemplates.includes(t.name),
+              slots: t.slots.map((sl) => ({
+                name: sl.name,
+                accent: sl.accent,
+                accentBg: sl.accentBg,
+                isMajor: sl.isMajor,
+                spread: sl.spread,
+                weeklyGoalMin: sl.weeklyGoalMin,
+                items: sl.items.filter((it) => !it.done).map((it) => it.text),
+              })),
+            })),
           todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
           now: Date.now(),
         });
@@ -617,37 +876,82 @@ export function App() {
     };
   }, [modal, pill, settingsOpen, ctx]);
 
-  /** 顶栏快速加任务：「核心研发 补单测」归到该方块，否则进正在计时的方块；
-   *  「任务 #备注」会把 #号后面的部分存为子项备注，开始计时后随片段落盘 */
-  const submitQuickAdd = () => {
-    const text = quickAdd.trim();
-    if (!text) return;
-    let slot = core.slots.find((s) => text.startsWith(s.name));
-    let task = text;
-    if (slot) task = text.slice(slot.name.length).replace(/^[\s:：,，-]+/, "").trim();
-    slot ??= core.active ? core.getSlot(core.active.slotId) : undefined;
-    slot ??= core.slots[0];
-    if (!slot) return;
-    let note = "";
-    const hash = task.match(/\s#([^\s#].*)$/);
-    if (hash) {
-      note = hash[1].trim();
-      task = task.slice(0, hash.index).trim();
-    }
-    const name = task || text;
-    if (!name) {
-      toast("任务名不能为空");
-      return;
-    }
-    const added = core.addItem(slot.id, name, { toFront: true, note: note || undefined });
-    if (added) {
-      sfx.done();
-      toast(note ? `已加到「${slot.name}」：${added.text}（备注：${note}）` : `已加到「${slot.name}」：${added.text}`);
-      setQuickAdd("");
-    } else {
-      // 重名被拒：保留输入并提示，别让用户以为加了
+  /** 快速加任务（桌面输入框 / 手机外屏共用）：
+   *  - 「1 写作」「1.写作」「1、写作」「1：写作」「1号 写作」→ 加到第 1 号方块（编号优先）
+   *  - 「核心研发 补单测」→ 按方块名前缀匹配
+   *  - 都没写 → 正在计时的方块，再否则第一个方块
+   *  - 「任务 #备注」把 # 后面的部分存为子项备注；可写多个 #备注，逐条保存
+   *  返回 true 表示已加入（调用方据此清空输入框） */
+  const addTaskFromText = useCallback(
+    (raw: string): boolean => {
+      const text = raw.trim();
+      if (!text) return false;
+      let slot: (typeof core.slots)[number] | undefined;
+      let task = text;
+      // 编号格式：数字 +（号 / 空白 / 标点）+ 任务名；「3D建模」这类不会误判
+      const numMatch = text.match(/^#?(\d{1,3})\s*(?:号\s*|[.、,，:：)）\-]\s*|\s+)(\S.*)$/);
+      if (numMatch) {
+        const no = Number(numMatch[1]);
+        if (no < 1 || no > core.slots.length) {
+          const max = core.slots.length;
+          toast(max ? `没有 ${no} 号方块，当前编号 1–${max}` : "还没有任何方块，先加一个方块");
+          return false;
+        }
+        slot = core.slots[no - 1];
+        task = numMatch[2].trim();
+      } else {
+        const byName = core.slots.find((s) => text.startsWith(s.name));
+        if (byName) {
+          slot = byName;
+          task = text.slice(byName.name.length).replace(/^[\s:：,，-]+/, "").trim();
+        }
+      }
+      slot ??= core.active ? core.getSlot(core.active.slotId) : undefined;
+      slot ??= core.slots[0];
+      if (!slot) return false;
+      // 支持一条命令写多个备注：`1 写作 #查资料 #补图` → 备注两行，历史不覆盖
+      const noteParts: string[] = [];
+      task = task
+        .replace(/(?:^|\s)#([^\s#][\s\S]*?)(?=\s+#|$)/g, (_m, n: string) => {
+          const clean = n.trim();
+          if (clean) noteParts.push(clean);
+          return "";
+        })
+        .trim();
+      const note = noteParts.join("\n");
+      const name = task || text;
+      if (!name) {
+        toast("任务名不能为空");
+        return false;
+      }
+      // 任务已存在且这次带了备注：追加到该任务，而不是被重名拒绝
+      const existing = core.visibleItems(slot).find((it) => it.text === name);
+      if (existing) {
+        if (note) {
+          core.appendItemNote(slot.id, existing.id, note);
+          sfx.done();
+          toast(`已给「${slot.name}」的「${name}」追加 ${noteParts.length} 条备注`);
+          return true;
+        }
+        toast(`「${slot.name}」里已经有「${name}」了，写「#备注」可给它追加备注`);
+        return false;
+      }
+      const added = core.addItem(slot.id, name, { toFront: true, note: note || undefined });
+      if (added) {
+        sfx.done();
+        const noteTip = noteParts.length ? `（备注 ${noteParts.length} 条：${noteParts.join("；")}）` : "";
+        toast(`已加到「${slot.name}」：${added.text}${noteTip}`);
+        return true;
+      }
       toast(`「${slot.name}」里已经有「${name}」了，换个名字或先指定别的方块`);
-    }
+      return false;
+    },
+    [toast],
+  );
+  addTaskRef.current = addTaskFromText;
+
+  const submitQuickAdd = () => {
+    if (addTaskFromText(quickAdd)) setQuickAdd("");
   };
 
   const active = core.active;
@@ -669,7 +973,7 @@ export function App() {
                 value={quickAdd}
                 onChange={(e) => setQuickAdd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                placeholder="＋ 加任务，可写「核心研发 补单测 #备注」指定方块和备注"
+                placeholder="＋ 加任务：1 写作（编号+任务），#备注 可写多条"
                 title="回车加入方块（快捷键 F2）"
               />
               <div className="topright">
@@ -822,16 +1126,13 @@ export function App() {
             <span className="kbd">长按</span> 运行格收工清栈 · 空闲格编辑
           </span>
           <span className="cheat">
-            <span className="kbd">拖动方块 / 组头</span> 随意排位（拖头部立刻起，主体长按微浮或拖出边界也可拖，Esc 取消）
-          </span>
-          <span className="cheat">
-            <span className="kbd">拖小方块</span> 组内重排 · 拖进别组精准插位 · 拖进折叠方块吸入
-          </span>
-          <span className="cheat">
             <span className="kbd">双击方块 / 组头</span> 编辑（含子项拆分方向）
           </span>
           <span className="cheat">
             <span className="kbd">右键</span> 完整快捷菜单
+          </span>
+          <span className="cheat">
+            <span className="kbd">1 写作</span> 快速加到 1 号方块，「#备注」可写多条
           </span>
           <span className="cheat">
             <span className="kbd">Ctrl+V</span> 直接粘贴表格导入任务
@@ -878,6 +1179,12 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
   const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
   const setCompanion = (patch: Partial<Settings["companion"]>) => onChange({ ...settings, companion: { ...settings.companion, ...patch } });
+  const setGesture = (key: keyof GestureMap, value: GestureAction) =>
+    setCompanion({ gestures: { ...settings.companion.gestures, [key]: value } });
+  const fmtHold = (ms: number) => {
+    if (!(ms > 0)) return "关闭";
+    return `${(ms / 1000).toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 秒`;
+  };
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const ui = useUi();
@@ -1100,6 +1407,71 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
                 {companionClients > 0 ? `已连接 ${companionClients} 台手机` : "暂无手机连接"}
               </span>
             </div>
+          )}
+          {settings.companion.enabled && (
+            <>
+              <div className="field">
+                外屏防误触（按住时长，0 = 点按即生效）
+                <div style={{ display: "flex", gap: 12, marginTop: 6 }}>
+                  <label style={{ flex: 1, minWidth: 0 }}>
+                    <span className="muted" style={{ fontSize: 11, display: "flex", justifyContent: "space-between" }}>
+                      <span>开始</span>
+                      <span>{fmtHold(settings.companion.startHoldMs)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2000}
+                      step={50}
+                      value={settings.companion.startHoldMs}
+                      onChange={(e) => setCompanion({ startHoldMs: Number(e.target.value) })}
+                      style={{ width: "100%", accentColor: "var(--led-run)" }}
+                    />
+                  </label>
+                  <label style={{ flex: 1, minWidth: 0 }}>
+                    <span className="muted" style={{ fontSize: 11, display: "flex", justifyContent: "space-between" }}>
+                      <span>停止</span>
+                      <span>{fmtHold(settings.companion.stopHoldMs)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2000}
+                      step={50}
+                      value={settings.companion.stopHoldMs}
+                      onChange={(e) => setCompanion({ stopHoldMs: Number(e.target.value) })}
+                      style={{ width: "100%", accentColor: "var(--led-run)" }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="field">
+                外屏手势（双击/三击启用后，单击会等 0.28 秒再执行）
+                {([
+                  ["single", "点按"],
+                  ["double", "双击"],
+                  ["triple", "三击"],
+                  ["left", "左滑"],
+                  ["right", "右滑"],
+                ] as [keyof GestureMap, string][]).map(([key, label]) => (
+                  <label key={key} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
+                    <span className="muted" style={{ width: 40, flexShrink: 0 }}>{label}</span>
+                    <select
+                      className="input"
+                      style={{ flex: 1 }}
+                      value={settings.companion.gestures[key]}
+                      onChange={(e) => setGesture(key, e.target.value as GestureAction)}
+                    >
+                      {(Object.keys(GESTURE_ACTION_LABELS) as GestureAction[]).map((a) => (
+                        <option key={a} value={a}>
+                          {GESTURE_ACTION_LABELS[a]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </>
           )}
           <label className="field check">
             <input

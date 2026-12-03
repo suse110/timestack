@@ -24,6 +24,8 @@ const LIFT_HOLD_MS = 240;
 const LONG_PRESS_MS = 680;
 const BREAKOUT_PAD = 20;
 const BREAKOUT_DIST = 108;
+/** 桌面方块拖拽总开关：先禁用（代码保留），避免和左右滑手势冲突 */
+const DRAG_ENABLED = false;
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -107,6 +109,7 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
     };
 
     const promoteToSlotDrag = (e: PointerEvent) => {
+      if (!DRAG_ENABLED) return;
       clearTimers();
       const capId = pid;
       pid = -1;
@@ -147,12 +150,14 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       }
 
       setG({ ...IDLE_G, pressing: true });
-      liftTimer = window.setTimeout(() => {
-        if (pid === e.pointerId && !axis) {
-          liftReady = true;
-          setG({ ...IDLE_G, liftReady: true });
-        }
-      }, LIFT_HOLD_MS);
+      if (DRAG_ENABLED) {
+        liftTimer = window.setTimeout(() => {
+          if (pid === e.pointerId && !axis) {
+            liftReady = true;
+            setG({ ...IDLE_G, liftReady: true });
+          }
+        }, LIFT_HOLD_MS);
+      }
 
       lpTimer = window.setTimeout(() => {
         if (pid === e.pointerId && !axis) {
@@ -184,7 +189,7 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       }
 
       // 3. 主体直接拖出方块边界（或远距离拖拽）：自动升格为整块自由拖拽
-      if (rect0) {
+      if (DRAG_ENABLED && rect0) {
         const outside =
           e.clientX < rect0.left - BREAKOUT_PAD ||
           e.clientX > rect0.right + BREAKOUT_PAD ||
@@ -354,6 +359,8 @@ export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym:
 
 function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   const slotId = slot.id;
+  /** 方块编号按 core.slots 当前顺序派生（不写入数据），加任务时可用「编号 任务」直达 */
+  const slotNo = core.slots.findIndex((s) => s.id === slotId) + 1;
   const ui = useUi();
   const now = useNow();
   const drag = useContext(DragContext);
@@ -410,7 +417,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
   else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
   else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>左滑完成 · ↕ 切项 · 拖动排序</span>;
+  else foot = <span>左滑完成 · ↕ 切项</span>;
 
   const wrapCls = [
     "tile-wrap",
@@ -470,9 +477,12 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
           ui.openSlotEditor(slotId);
         }}
       >
-        <div className="tile-head" title="按住拖动可随意调整位置 · 单击开始计时">
+        <div className="tile-head" title="单击开始计时">
           <i className="grip" />
           <span className="tile-cat">
+            <span className="tile-no" title={`${slotNo} 号方块 · 加任务时输入「${slotNo} 任务名」`}>
+              {slotNo}
+            </span>
             {slot.name}
             {slot.weeklyGoalMin && (
               <span className="goal" title="本周累计 / 每周目标">
@@ -547,6 +557,7 @@ function startOfToday(ms: number): number {
  */
 export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   const ui = useUi();
+  const slotNo = core.slots.findIndex((s) => s.id === slot.id) + 1;
   const now = useNow();
   const drag = useContext(DragContext);
   const items = core.visibleItems(slot);
@@ -614,7 +625,7 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
     >
       <div
         className="spread-head"
-        title="按住拖动可整组移动 · 双击编辑"
+        title="双击编辑"
         onDoubleClick={() => ui.openSlotEditor(slot.id)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -641,6 +652,9 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
         <i className="grip" />
         <i className="spread-strip" />
         <span className="spread-name">
+          <span className="tile-no" title={`${slotNo} 号方块 · 加任务时输入「${slotNo} 任务名」`}>
+            {slotNo}
+          </span>
           {slot.name}
           {slot.weeklyGoalMin && (
             <span className="goal" title="本周累计 / 每周目标">
@@ -677,7 +691,7 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
                 tapItem(i);
               }}
               onContextMenu={(e) => itemCtx(e, i)}
-              title={runningThis ? "点击停止 · 拖动可组内重排" : "点击开始 · 拖动可自由排序或移到其他组"}
+              title={runningThis ? "点击停止" : "点击开始"}
             >
               <div className="spread-item-name">
                 <i className="grip sm" />
@@ -1088,6 +1102,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
 
   const startSlotDrag = useCallback(
     (slotId: string, sourceEl: HTMLElement, e: PointerEvent, startX: number, startY: number) => {
+      if (!DRAG_ENABLED) return;
       pendingRef.current = null;
       beginDrag("slot", slotId, sourceEl, e.clientX, e.clientY, startX, startY);
     },
@@ -1099,6 +1114,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
     const gridEl = gridRef.current;
 
     const onDownGrid = (e: PointerEvent) => {
+      if (!DRAG_ENABLED) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const target = e.target as HTMLElement;
       // 拆分组组头 → 0 延迟整组拖拽
@@ -1179,7 +1195,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
     <DragContext.Provider value={bridge}>
       <div
         ref={gridRef}
-        className="tile-grid"
+        className={"tile-grid" + (DRAG_ENABLED ? "" : " drag-disabled")}
         onContextMenu={(e) => {
           if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
           e.preventDefault();
