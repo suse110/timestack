@@ -286,8 +286,10 @@ fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .build()
 }
 
+/// 注：必须是 async —— Windows 上同步命令在主线程内创建新窗口会死锁（build 等主线程泵消息、
+/// 主线程等命令返回）；async 让命令跑在运行时线程，主线程空闲可完成窗口创建
 #[tauri::command]
-fn toggle_mini(app: tauri::AppHandle) -> Result<bool, String> {
+async fn toggle_mini(app: tauri::AppHandle) -> Result<bool, String> {
     if let Some(w) = app.get_webview_window("mini") {
         if w.is_visible().map_err(|e| e.to_string())? {
             w.hide().map_err(|e| e.to_string())?;
