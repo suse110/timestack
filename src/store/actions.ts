@@ -3,6 +3,7 @@ import type { TimeStackCore } from "../core/TimeStackCore";
 import { sfx } from "../core/sound";
 import { startOfDay } from "../core/format";
 import { readBackfillThresholdMin } from "../ui/settingsStore";
+import { presence } from "../ui/presence";
 import type { UiApi } from "../ui/hooks";
 
 /**
@@ -18,13 +19,27 @@ function maybeBackfill(core: TimeStackCore, ui: UiApi) {
   for (const s of core.segments) {
     if (s.endMs > dayStart && s.endMs > lastEnd) lastEnd = s.endMs;
   }
+  // 刚结束的无任务离座（≤3 分钟内点方块才算新鲜）：把离座时长预填进补时，提示而非猜测
+  const away = presence.lastAway;
+  const freshAway =
+    away && Date.now() - away.endedAt <= 3 * 60_000 && away.awayMs >= 60_000
+      ? Math.min(Math.round(away.awayMs / 60000), 240)
+      : 0;
   if (lastEnd === 0) {
-    ui.openBackfill();
+    // 今天第一段：最典型的「忘按开始」，弹；有离座信号则预填
+    ui.openBackfill(freshAway ? { prefillMin: freshAway } : undefined);
+    if (freshAway) presence.lastAway = null;
     return;
   }
   const gapMs = Date.now() - lastEnd;
   if (thresholdMin > 0 && gapMs >= thresholdMin * 60_000) {
-    ui.openBackfill(Math.round(gapMs / 60_000));
+    const gapMin = Math.round(gapMs / 60_000);
+    if (freshAway) {
+      ui.openBackfill({ gapMin, prefillMin: Math.min(freshAway, gapMin) });
+      presence.lastAway = null;
+    } else {
+      ui.openBackfill({ gapMin });
+    }
   }
 }
 

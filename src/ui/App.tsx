@@ -9,6 +9,7 @@ import { TodayView } from "./TodayView";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
 import { SETTINGS_KEY } from "./settingsStore";
+import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
 import { tapSlot } from "../store/actions";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -164,6 +165,7 @@ export function App() {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let stop = false;
     let awayBeganAt: number | null = null;
+    let awayAnyBeganAt: number | null = null;
     const poll = async () => {
       if (stop) return;
       try {
@@ -175,16 +177,25 @@ export function App() {
         if (idle >= thresholdMs) {
           // 离座中：记下离座时刻（now - idle 就是最后一次键鼠输入的精确时刻）
           if (core.active && awayBeganAt === null) awayBeganAt = Math.max(nowMs - idle, core.active.startMs);
+          if (awayAnyBeganAt === null) awayAnyBeganAt = nowMs - idle;
+          if (awayBeganAt === null) presence.lastAway = null; // 新离座开始，旧的信号作废
         } else if (awayBeganAt !== null) {
           // 归来：idle 很小，returnAt 反推回来的精确时刻
           const began = awayBeganAt;
           const returnAt = nowMs - idle;
           awayBeganAt = null;
+          awayAnyBeganAt = null;
           const awayMs = returnAt - began;
           if (core.active && awayMs >= thresholdMs) {
             // 已有弹窗打开时不抢，下次轮询再说
             setModal((m) => m ?? { kind: "idle", awayBeganAt: began, returnAt, minutes: Math.round(awayMs / 60000) });
           }
+        } else if (awayAnyBeganAt !== null) {
+          // 无任务的离座归来：不弹窗（没打扰的理由），只把信号留给下一次点方块时预填
+          const returnAt = nowMs - idle;
+          const awayMs = returnAt - awayAnyBeganAt;
+          awayAnyBeganAt = null;
+          if (awayMs >= thresholdMs) presence.lastAway = { endedAt: returnAt, awayMs };
         }
       } catch {
         /* 后端没有 idle_ms（旧构建）→ 静默禁用 */
@@ -202,7 +213,8 @@ export function App() {
     () => ({
       toast,
       resumeBanner: showResumeBanner,
-      openBackfill: (gapMin?: number) => core.active && setPill({ kind: "backfill", gapMin }),
+      openBackfill: (opts?: { gapMin?: number; prefillMin?: number }) =>
+        core.active && setPill({ kind: "backfill", gapMin: opts?.gapMin, prefillMin: opts?.prefillMin }),
       openRollback: (segId) => {
         const s = core.segments.find((r) => r.id === segId);
         if (s && s.endMs - s.startMs >= 60000) setPill({ kind: "rollback", segId });

@@ -4,7 +4,7 @@ import { fmtClock, fmtDur } from "../core/format";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 
-export type PillState = { kind: "backfill"; gapMin?: number } | { kind: "rollback"; segId: string } | null;
+export type PillState = { kind: "backfill"; gapMin?: number; prefillMin?: number } | { kind: "rollback"; segId: string } | null;
 
 const AUTO_HIDE_MS = 9000;
 
@@ -16,7 +16,9 @@ const AUTO_HIDE_MS = 9000;
  */
 export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>; onClose: () => void }) {
   const ui = useUi();
-  const [min, setMin] = useState(0);
+  const [min, setMin] = useState(() =>
+    state.kind === "backfill" ? Math.max(0, Math.min(240, state.prefillMin ?? 0)) : 0,
+  );
   const [borrow, setBorrow] = useState(false);
   const [left, setLeft] = useState(AUTO_HIDE_MS);
   const deadline = useRef(0);
@@ -105,7 +107,8 @@ export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>
         <span className="pill-text">
           {isBackfill
             ? `「${core.active?.itemName ?? ""}」开始于 ${fmtClock(core.active?.startMs ?? 0)}` +
-              (state.kind === "backfill" && state.gapMin ? ` · 距上一段空白 ${state.gapMin} 分钟` : "")
+              (state.kind === "backfill" && state.gapMin ? ` · 距上一段空白 ${state.gapMin} 分钟` : "") +
+              (state.kind === "backfill" && state.prefillMin ? ` · 已按离座时长预填` : "")
             : `刚结束「${seg?.itemName ?? ""} ${seg ? fmtDur(seg.endMs - seg.startMs) : ""}」`}
         </span>
         <div className="pill-actions">
