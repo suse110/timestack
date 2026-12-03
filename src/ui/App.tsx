@@ -316,6 +316,12 @@ export function App() {
           listen<{ slotId: string }>("companion-done", (e) => {
             if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
           }),
+          // 手机设置页：主题/音效等改动写回桌面（持久化走 settings effect）
+          listen<{ key: string; value: unknown }>("companion-setting", (e) => {
+            const { key, value } = e.payload ?? {};
+            if (!key) return;
+            setSettings((prev) => ({ ...prev, [key]: value } as Settings));
+          }),
         ]),
       )
       .then(([f1, f2, f3, f4]) => {
@@ -399,8 +405,28 @@ export function App() {
             items: items.map((it) => ({ id: it.id, text: it.text })),
           };
         });
+        // 今日时间线 + 每方块统计（手机「今日」「统计」页签数据源）
+        const dayStart = startOfDay(Date.now());
+        const today = core.segments
+          .filter((seg) => seg.endMs > dayStart)
+          .map((seg) => ({
+            slotId: seg.slotId,
+            slotName: seg.slotName,
+            itemName: seg.itemName,
+            startMs: seg.startMs,
+            endMs: seg.endMs,
+            note: seg.note,
+          }));
+        const statsMap = new Map<string, { name: string; ms: number; count: number }>();
+        for (const seg of today) {
+          const e = statsMap.get(seg.slotId) ?? { name: seg.slotName, ms: 0, count: 0 };
+          e.ms += seg.endMs - seg.startMs;
+          e.count += 1;
+          statsMap.set(seg.slotId, e);
+        }
         const payload = JSON.stringify({
           theme: s.theme,
+          sound: s.sound,
           active: core.active
             ? {
                 slotId: core.active.slotId,
@@ -417,6 +443,8 @@ export function App() {
             suspendedAt: e.suspendedAt ?? null,
           })),
           board,
+          today,
+          stats: [...statsMap.values()],
           todayMs: core.statsInRange(startOfDay(Date.now()), Date.now() + 1).totalMs,
           now: Date.now(),
         });
@@ -429,6 +457,41 @@ export function App() {
     push();
     return core.subscribe(push);
   }, [ready]);
+
+  // 设置里的主题/音效变化后立即重推状态（手机设置页改主题要立刻反映）
+  useEffect(() => {
+    if (!ready) return;
+    pushRef.current?.();
+  }, [ready, settings.theme, settings.sound]);
+
+  // 手机端「统计」页签的程序使用数据：30s 推一次（独立于状态广播）
+  useEffect(() => {
+    if (!ready || !settings.companion.enabled || !("__TAURI_INTERNALS__" in window)) return;
+    let dead = false;
+    const tick = async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const r = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
+          startMs: startOfDay(Date.now()),
+          endMs: Date.now(),
+        });
+        if (dead) return;
+        const payload = JSON.stringify({
+          type: "appusage",
+          apps: r.apps.slice(0, 6).map((a) => ({ app: a.app, ms: a.ms })),
+          afkMs: r.afkMs,
+          now: Date.now(),
+        });
+        await invoke("companion_state", { payload });
+      } catch {}
+    };
+    void tick();
+    const id = setInterval(tick, 30000);
+    return () => {
+      dead = true;
+      clearInterval(id);
+    };
+  }, [ready, settings.companion.enabled]);
 
   // 手机外屏服务开关：开启时启动 Rust 侧 HTTP+WS 服务并立即推一次状态
   useEffect(() => {

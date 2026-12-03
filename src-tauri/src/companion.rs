@@ -217,6 +217,15 @@ fn ws_session(
                         if let Some(slot) = v["slotId"].as_str() {
                             let _ = app.emit("companion-done", slot.to_string());
                         }
+                    } else if v["type"] == "setSetting" {
+                        // 手机设置页：只放行白名单键，避免任意键写入
+                        let key = v["key"].as_str().unwrap_or("");
+                        if key == "theme" || key == "sound" {
+                            let _ = app.emit(
+                                "companion-setting",
+                                serde_json::json!({ "key": key, "value": v["value"] }),
+                            );
+                        }
                     }
                 }
             }

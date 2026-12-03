@@ -17,39 +17,29 @@
         background: var(--bg); color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
         display: flex; flex-direction: column; user-select: none;
-        overflow-y: auto;
+        overflow-y: auto; padding-bottom: 58px;
       }
       #conn { position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; z-index: 2; }
       #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
       #conn.on i { background: var(--run); }
       #conn.off { cursor: pointer; }
-      main { flex: 0 0 auto; display: flex; flex-direction: column; padding: 18px 24px 6px; gap: 10px; }
+      .tab-page { display: none; }
+      .tab-page.active { display: block; }
+      main { display: flex; flex-direction: column; padding: 18px 24px 6px; gap: 10px; }
       #slot { font-size: 14px; color: var(--dim); letter-spacing: 2px; }
       #name { font-size: clamp(24px, 6vw, 34px); font-weight: 700; line-height: 1.25; word-break: break-all; }
       #name.idle { color: var(--muted); }
       #timer { font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; font-size: clamp(44px, 13vw, 72px); font-weight: 700; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
       main.running #timer { color: var(--run); }
       #meta { font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
-      #stack { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px; }
-      .chip {
-        font-size: 13px; color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
-        padding: 7px 12px; border-radius: 8px; font-variant-numeric: tabular-nums;
-      }
-      .chip b { font-weight: 600; }
-      #stackwrap { display: none; }
-      #stackwrap.show { display: block; }
-      #stackhint { padding: 0 24px 8px; font-size: 11px; color: var(--muted); display: none; }
-      #stackwrap.show ~ #stackhint { display: block; }
-      /* —— 方块板镜像：样式对齐桌面 .tile —— */
       #board {
-        display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-        gap: 8px; padding: 10px 24px 4px;
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+        gap: 10px; padding: 10px 24px 4px;
       }
       .ptile {
         background: var(--tileBg); border: 1px solid var(--line2); border-radius: 10px;
-        padding: 9px 11px; min-height: 62px; text-align: left; cursor: pointer;
-        font: inherit; color: inherit; display: flex; flex-direction: column; gap: 5px;
+        padding: 10px 12px; min-height: 86px; text-align: left; cursor: pointer;
+        font: inherit; color: inherit; display: flex; flex-direction: column; gap: 4px;
         touch-action: none; user-select: none;
       }
       .ptile.major { grid-column: span 2; }
@@ -58,13 +48,22 @@
       .ptile-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--ledRun); }
       .ptile-badge.run { color: var(--run); }
       .ptile-badge.susp { color: var(--amber); }
-      .ptile-item { font-size: 16px; font-weight: 600; line-height: 1.3; word-break: break-all; }
+      .ptile-item { font-size: 18px; font-weight: 600; line-height: 1.3; word-break: break-all; }
+      .ptile-neighbor { font-size: 11px; color: var(--muted); opacity: 0.85; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ptile-neighbor.empty { visibility: hidden; }
+      .ptile.running .ptile-neighbor { color: rgba(255, 255, 255, 0.45); }
       .ptile.running { background: var(--accentBg); border-color: var(--accent); }
       .ptile.running .ptile-head,
       .ptile.running .ptile-item { color: rgba(255, 255, 255, 0.82); }
       .ptile.suspended { background: var(--well); border: 1.5px dashed var(--accent); }
-      /* 手势提示条 */
-      .ptile-hintchip { font-size: 10px; color: var(--muted); }
+      #stackhint { padding: 8px 24px 6px; font-size: 11px; color: var(--muted); }
+      #stack { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 24px 10px; }
+      .chip {
+        font-size: 13px; color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+        padding: 7px 12px; border-radius: 8px; font-variant-numeric: tabular-nums;
+      }
+      .chip b { font-weight: 600; }
       /* 长按菜单 */
       #tmenu {
         position: fixed; z-index: 50; display: none; min-width: 130px;
@@ -78,25 +77,105 @@
       #tmenu button:last-child { border-bottom: none; }
       #tmenu button:active { background: color-mix(in srgb, var(--run) 16%, transparent); }
       #tmenu .tmenu-title { padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
-      footer { padding: 14px 24px calc(16px + env(safe-area-inset-bottom)); }
-      #hint-stop { text-align: center; font-size: 12px; color: var(--muted); }
+      /* —— 今日 / 统计 / 设置 页签 —— */
+      section.tab-page { padding: 16px 24px 24px; }
+      .sec-title { font-size: 13px; color: var(--dim); letter-spacing: 2px; margin-bottom: 10px; }
+      .seg-list { display: flex; flex-direction: column; }
+      .seg-row {
+        display: flex; align-items: baseline; gap: 8px; padding: 8px 2px;
+        border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); font-size: 13px;
+      }
+      .seg-row i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; align-self: center; }
+      .seg-time { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+      .seg-name { flex: 1; word-break: break-all; }
+      .seg-name small { color: var(--muted); }
+      .seg-dur { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+      .stat-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
+      .stat-line { display: flex; justify-content: space-between; font-size: 13px; }
+      .stat-line .nm { word-break: break-all; }
+      .stat-line .ms { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .stat-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--line) 55%, transparent); overflow: hidden; }
+      .stat-bar i { display: block; height: 100%; border-radius: 3px; }
+      .stat-count { font-size: 11px; color: var(--muted); }
+      .set-group { margin-bottom: 18px; }
+      .set-label { font-size: 12px; color: var(--dim); margin-bottom: 8px; }
+      .theme-row { display: flex; gap: 10px; }
+      .theme-swatch {
+        width: 64px; height: 48px; border-radius: 10px; cursor: pointer; font: inherit;
+        border: 2px solid transparent; background: var(--tileBg); color: var(--text);
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 11px;
+      }
+      .theme-swatch.cur { border-color: var(--run); }
+      .theme-swatch .dots { display: flex; gap: 4px; }
+      .theme-swatch .dots i { width: 9px; height: 9px; border-radius: 50%; }
+      .set-toggle {
+        width: 100%; padding: 12px; font-size: 13px; text-align: left; font-family: inherit;
+        background: var(--tileBg); color: var(--text); border: 1px solid var(--line2); border-radius: 10px; cursor: pointer;
+      }
+      .set-info { font-size: 11px; color: var(--muted); line-height: 1.7; }
+      /* 底部页签栏 */
+      #tabs {
+        position: fixed; bottom: 0; left: 0; right: 0; z-index: 40; display: flex;
+        background: var(--panel); border-top: 1px solid var(--line);
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      #tabs button {
+        flex: 1; padding: 11px 0 9px; font-size: 12px; background: none; border: none;
+        color: var(--muted); font-family: inherit; cursor: pointer;
+      }
+      #tabs button.cur { color: var(--run); font-weight: 600; }
     </style>
   </head>
   <body>
     <div id="conn" onclick="if (this.className !== 'on') location.reload()"><i></i><span>连接中…</span></div>
-    <main id="main">
-      <div id="slot">TIMESTACK</div>
-      <div id="name" class="idle">空闲</div>
-      <div id="timer">00:00:00</div>
-      <div id="meta">今日累计 0 分钟</div>
-    </main>
-    <div id="board"></div>
-    <div id="stackhint">点按 = 开始/停止 · 上下滑 = 切子项 · 长按 = 菜单</div>
+
+    <div id="tab-panel" class="tab-page active">
+      <main id="main">
+        <div id="slot">TIMESTACK</div>
+        <div id="name" class="idle">空闲</div>
+        <div id="timer">00:00:00</div>
+        <div id="meta">今日累计 0 分钟</div>
+      </main>
+      <div id="board"></div>
+      <div id="stackhint">点按 = 开始/停止 · 上下滑 = 切子项 · 长按 = 菜单</div>
+      <div id="stack"></div>
+    </div>
+
+    <section id="tab-today" class="tab-page">
+      <div class="sec-title">今天做了什么</div>
+      <div class="seg-list" id="seglist"></div>
+    </section>
+
+    <section id="tab-stats" class="tab-page">
+      <div class="sec-title">今日统计</div>
+      <div id="statlist"></div>
+      <div class="sec-title" style="margin-top: 18px">程序使用 · 今日</div>
+      <div id="applist" style="font-size: 12px; color: var(--muted)">加载中…</div>
+    </section>
+
+    <section id="tab-settings" class="tab-page">
+      <div class="sec-title">设置（改动即同步到桌面）</div>
+      <div class="set-group">
+        <div class="set-label">主题</div>
+        <div class="theme-row" id="themes"></div>
+      </div>
+      <div class="set-group">
+        <div class="set-label">操作音效</div>
+        <button class="set-toggle" id="sndbtn"></button>
+      </div>
+      <div class="set-info">
+        桌面是唯一数据源：这里的改动即时写入桌面并持久保存；任务面板、模板管理与完整报表在桌面端操作。
+      </div>
+    </section>
+
     <div id="tmenu"></div>
-    <div id="stack"></div>
-    <footer>
-      <div id="hint-stop">点运行中的方块 = 停止（与桌面一致）</div>
-    </footer>
+    <nav id="tabs">
+      <button data-tab="tab-panel" class="cur">面板</button>
+      <button data-tab="tab-today">今日</button>
+      <button data-tab="tab-stats">统计</button>
+      <button data-tab="tab-settings">设置</button>
+    </nav>
+
     <script>
       const PALETTES = {
         graphite: { bg: "#101215", panel: "#171a1f", line: "#262b34", text: "#eceff4", dim: "#9ba5b3", muted: "#5c6573", run: "#3fb97c", amber: "#e2b564", red: "#e28484", blue: "#8ab4d6", chip: "#23272f", tileBg: "#181b20", line2: "#343c49", well: "#12151a", ledRun: "#3fb97c" },
@@ -104,33 +183,81 @@
         paper:    { bg: "#f1ecdf", panel: "#faf7f0", line: "#d9d0bd", text: "#33302a", dim: "#6b675e", muted: "#a09a8c", run: "#2e9e64", amber: "#96690f", red: "#b55454", blue: "#316a94", chip: "#e7e0d2", tileBg: "#fbf8f2", line2: "#c1b69e", well: "#e9e2d3", ledRun: "#2e9e64" },
         mist:     { bg: "#eef1f4", panel: "#f7f9fb", line: "#ced5de", text: "#2b313a", dim: "#5d6672", muted: "#98a0ac", run: "#2f9e63", amber: "#93680f", red: "#b45555", blue: "#2e6490", chip: "#e2e7ee", tileBg: "#f2f5f8", line2: "#b2bcc8", well: "#e2e7ed", ledRun: "#2f9e63" },
       };
-      let st = null;        // 最新状态
+      const THEME_DOTS = {
+        graphite: ["#2b313c", "#3fb97c", "#e2b564"],
+        midnight: ["#1a2538", "#3fb97c", "#e2b564"],
+        paper: ["#e7e0d2", "#2e9e64", "#96690f"],
+        mist: ["#e2e7ee", "#2f9e63", "#93680f"],
+      };
+      let st = null;          // 最新状态（桌面广播）
+      let appInfo = null;     // 程序使用快照（30s 单独推送）
       let ws = null;
+      // 乐观计时：点按后不等桌面广播，本地立即推演结果并开走计时；
+      // 广播到达（或 4s 超时）后以桌面权威状态对表。桌面是唯一数据源，这里只是显示层预演。
+      let optimistic = null;
       const $ = (id) => document.getElementById(id);
       const pad = (n) => String(n).padStart(2, "0");
       function fmtDur(ms) {
         const s = Math.max(0, Math.floor(ms / 1000));
         return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
       }
-      // 与桌面 fmtDurShort 同款短格式：<1m / 45m / 2h 37m
       function fmtShort(ms) {
         const m = Math.max(0, Math.floor(ms / 60000));
         if (m < 1) return "<1m";
         if (m < 60) return `${m}m`;
         return `${Math.floor(m / 60)}h ${m % 60}m`;
       }
+      function fmtClock(ms) {
+        const d = new Date(ms);
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
       function send(obj) {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+      }
+      // 点按后的乐观推演（与桌面 tapSlot 同一套 LIFO 语义的显示层预演）
+      function optimisticForTap(slot) {
+        if (!st) return;
+        const now = Date.now();
+        if (st.active && st.active.slotId === slot.id) {
+          optimistic = { stopped: true, until: now + 4000 };
+          return;
+        }
+        const stackEntry = (st.stack || []).find((e) => e.slotId === slot.id);
+        const cur = slot.items[slot.idx] || slot.items[0];
+        optimistic = {
+          slotId: slot.id,
+          slotName: slot.name,
+          itemName: stackEntry ? stackEntry.itemName : cur ? cur.text : slot.name,
+          startMs: now,
+          accumulatedMs: stackEntry ? stackEntry.accumulatedMs || 0 : 0,
+          until: now + 4000,
+        };
       }
       function applyTheme(t) {
         const p = PALETTES[t] || PALETTES.graphite;
         const r = document.documentElement.style;
         for (const [k, v] of Object.entries(p)) r.setProperty("--" + k, v);
       }
+      function setConn(on, text) {
+        $("conn").className = on ? "on" : "off";
+        $("conn").querySelector("span").textContent = text;
+      }
       function render() {
         if (!st) return;
-        const now = Date.now();
-        const a = st.active;
+        renderPanel(Date.now());
+      }
+      // 1s tick 只重绘面板；今日/统计/设置仅在广播到达或切页时重绘（避免列表滚动位置丢失）
+      function renderPanel(now) {
+        const optActive = optimistic && !optimistic.stopped
+          ? {
+              slotId: optimistic.slotId,
+              slotName: optimistic.slotName,
+              itemName: optimistic.itemName,
+              startMs: optimistic.startMs,
+              accumulatedMs: optimistic.accumulatedMs,
+            }
+          : null;
+        const a = optActive || st.active;
         const el = $("main");
         if (a) {
           el.classList.add("running");
@@ -145,9 +272,9 @@
           $("name").classList.add("idle");
           $("timer").textContent = "00:00:00";
         }
-        // 今日累计：桌面推送的快照值 + 推送后经过的运行时间
-        const drift = a ? Math.max(0, now - st.now) : 0;
-        $("meta").textContent = `今日累计 ${Math.round((st.todayMs + drift) / 60000)} 分钟`;
+        const drift = a && !optActive ? Math.max(0, now - st.now) : 0;
+        const optMs = optActive ? Math.max(0, now - optActive.startMs) : 0;
+        $("meta").textContent = `今日累计 ${Math.round(((st.todayMs || 0) + drift + optMs) / 60000)} 分钟`;
         // 挂起栈
         const sw = $("stack");
         sw.innerHTML = "";
@@ -156,15 +283,28 @@
           b.className = "chip";
           const susp = e.suspendedAt ? Math.max(0, now - e.suspendedAt) : 0;
           b.innerHTML = `<b>${e.itemName}</b> ⏸${Math.floor(susp / 60000)}′`;
-          b.onclick = () => send({ type: "resume", slotId: e.slotId });
+          b.onclick = () => {
+            const slot = (st.board || []).find((s) => s.id === e.slotId);
+            optimistic = { slotId: e.slotId, slotName: slot ? slot.name : "", itemName: e.itemName, startMs: Date.now(), accumulatedMs: e.accumulatedMs || 0, until: Date.now() + 4000 };
+            send({ type: "resume", slotId: e.slotId });
+            render();
+          };
           sw.appendChild(b);
         });
         sw.style.display = (st.stack || []).length ? "flex" : "none";
-        $("stackhint").style.display = "block";
-        renderBoard(now);
+        renderBoard(now, a);
       }
-      // 方块板镜像：与桌面主界面同一份状态，同一套点按语义（tap/tapItem 指令回桌面 tapSlot 执行）
-      function renderBoard(now) {
+      // 广播到达：全量刷新（含数据页签）
+      function onData() {
+        if (!st) return;
+        const now = Date.now();
+        renderPanel(now);
+        renderToday();
+        renderStats();
+        renderSettings();
+      }
+      // —— 方块板镜像 ——
+      function renderBoard(now, a) {
         const board = $("board");
         board.innerHTML = "";
         const slots = st.board || [];
@@ -172,13 +312,12 @@
         board.style.display = slots.length ? "grid" : "none";
         for (const slot of slots) {
           const stackEntry = stack.find((e) => e.slotId === slot.id);
-          const runningItem = st.active && st.active.slotId === slot.id ? st.active.itemName : null;
+          const runningItem = a && a.slotId === slot.id ? a.itemName : null;
           if ((slot.spread === "h" || slot.spread === "v") && slot.items.length > 1) {
-            // 拆分组：每个子项一个独立方块（与桌面 spread 行为一致）
             for (const it of slot.items) {
               const isRunning = runningItem === it.text;
               const isSusp = !isRunning && stackEntry && stackEntry.itemName === it.text;
-              const el = makeTile(slot, it.text, isRunning, isSusp, stackEntry, `${slot.items.indexOf(it) + 1}/${slot.items.length}`);
+              const el = makeTile(slot, it, isRunning, isSusp, stackEntry, `${slot.items.indexOf(it) + 1}/${slot.items.length}`, false, a);
               attachGestures(el, slot, () => send({ type: "tapItem", slotId: slot.id, itemId: it.id }), isRunning);
               board.appendChild(el);
             }
@@ -186,22 +325,30 @@
             const isRunning = !!runningItem;
             const isSusp = !isRunning && !!stackEntry;
             const cur = slot.items[slot.idx] || slot.items[0];
-            const el = makeTile(slot, cur ? cur.text : slot.name, isRunning, isSusp, stackEntry, `${(slot.idx ?? 0) + 1}/${slot.items.length}`);
+            const el = makeTile(slot, cur, isRunning, isSusp, stackEntry, `${(slot.idx ?? 0) + 1}/${slot.items.length}`, true, a);
             attachGestures(el, slot, () => send({ type: "tap", slotId: slot.id }), isRunning);
             board.appendChild(el);
           }
         }
       }
-      function makeTile(slot, itemText, isRunning, isSusp, stackEntry, badgeIdle) {
+      function makeTile(slot, cur, isRunning, isSusp, stackEntry, badgeIdle, withNeighbors, a) {
         const el = document.createElement("button");
         el.className = "ptile" + (slot.isMajor ? " major" : "") + (isRunning ? " running" : "") + (isSusp ? " suspended" : "");
         el.style.setProperty("--accent", slot.accent);
         el.style.setProperty("--accentBg", slot.accentBg);
         let badge;
-        if (isRunning) badge = `<span class="ptile-badge run"><i></i>${fmtShort((st.active.accumulatedMs || 0) + Math.max(0, Date.now() - st.active.startMs))}</span>`;
+        if (isRunning) badge = `<span class="ptile-badge run"><i></i>${fmtShort((a.accumulatedMs || 0) + Math.max(0, Date.now() - a.startMs))}</span>`;
         else if (isSusp) badge = `<span class="ptile-badge susp">⏸ 挂起 ${fmtShort((stackEntry && stackEntry.accumulatedMs) || 0)}</span>`;
         else badge = `<span class="ptile-badge">${badgeIdle}</span>`;
-        el.innerHTML = `<div class="ptile-head"><span>${slot.name}</span>${badge}</div><div class="ptile-item">${itemText}</div>`;
+        const curText = cur ? cur.text : slot.name;
+        const idx = slot.idx ?? 0;
+        const prev = withNeighbors && slot.items[idx - 1];
+        const next = withNeighbors && slot.items[idx + 1];
+        el.innerHTML =
+          `<div class="ptile-head"><span>${slot.name}</span>${badge}</div>` +
+          (withNeighbors ? `<div class="ptile-neighbor${prev ? "" : " empty"}">${prev ? prev.text : "·"}</div>` : "") +
+          `<div class="ptile-item">${curText}</div>` +
+          (withNeighbors ? `<div class="ptile-neighbor${next ? "" : " empty"}">${next ? next.text : "·"}</div>` : "");
         return el;
       }
       // —— 手势：点按=开始/停止 · 纵滑=切子项 · 长按=菜单（对齐桌面手势语义，无拖拽排序）——
@@ -217,15 +364,16 @@
           const dx = e.clientX - sx, dy = e.clientY - sy;
           if (!moved && Math.hypot(dx, dy) > 12) { moved = true; clearTimeout(lpTimer); }
           if (moved && Math.abs(dy) > 34 && Math.abs(dy) > Math.abs(dx) + 6) {
+            optimistic = null; // 切子项后等桌面权威滚轮位置
             send({ type: "browse", slotId: slot.id, delta: dy < 0 ? 1 : -1 });
-            sx = e.clientX; sy = e.clientY; moved = false; // 重置起点允许连续滑
+            sx = e.clientX; sy = e.clientY; moved = false;
           }
         });
         const end = () => {
           if (!active) return;
           active = false;
           clearTimeout(lpTimer);
-          if (!lpFired && !moved) onTap();
+          if (!lpFired && !moved) { optimisticForTap(slot); onTap(); render(); }
         };
         el.addEventListener("pointerup", end);
         el.addEventListener("pointercancel", () => { active = false; clearTimeout(lpTimer); });
@@ -242,32 +390,120 @@
         };
         mk("✓ 标记完成「" + (cur ? cur.text : "") + "」", () => send({ type: "done", slotId: slot.id }));
         if (slot.items.length > 1) mk("↻ 切到下一项", () => send({ type: "browse", slotId: slot.id, delta: 1 }));
-        if (isRunning) mk("■ 停止计时", () => send({ type: "tap", slotId: slot.id }));
+        if (isRunning) mk("■ 停止计时", () => { optimisticForTap(slot); send({ type: "tap", slotId: slot.id }); render(); });
         m.style.display = "block";
         const r = el.getBoundingClientRect();
         m.style.left = Math.min(r.left, window.innerWidth - m.offsetWidth - 8) + "px";
         m.style.top = Math.min(r.bottom + 4, window.innerHeight - m.offsetHeight - 8) + "px";
       }
-      // 点菜单外任意处关闭
       document.addEventListener("pointerdown", (e) => {
         const m = $("tmenu");
         if (m.style.display === "block" && !m.contains(e.target)) m.style.display = "none";
       });
-      function setConn(on, text) {
-        $("conn").className = on ? "on" : "off";
-        $("conn").querySelector("span").textContent = text;
+      // —— 今日时间线 ——
+      function renderToday() {
+        if (!st) return;
+        const list = $("seglist");
+        const segs = (st.today || []).slice().sort((a, b) => b.startMs - a.startMs);
+        const accents = new Map((st.board || []).map((s) => [s.id, s.accent]));
+        list.innerHTML = "";
+        if (!segs.length) {
+          list.innerHTML = `<div style="font-size:12px;color:var(--muted)">今天还没有记录</div>`;
+          return;
+        }
+        for (const s of segs) {
+          const row = document.createElement("div");
+          row.className = "seg-row";
+          const dur = fmtShort(s.endMs - s.startMs);
+          row.innerHTML =
+            `<i style="background:${accents.get(s.slotId) || "var(--muted)"}"></i>` +
+            `<span class="seg-time">${fmtClock(s.startMs)}–${fmtClock(s.endMs)}</span>` +
+            `<span class="seg-name">${s.itemName} <small>${s.note ? "· " + s.note : ""}</small></span>` +
+            `<span class="seg-dur">${dur}</span>`;
+          list.appendChild(row);
+        }
       }
+      // —— 统计 ——
+      function renderStats() {
+        if (!st) return;
+        const stats = (st.stats || []).slice().sort((a, b) => b.ms - a.ms);
+        const list = $("statlist");
+        const max = stats.length ? stats[0].ms : 0;
+        const accents = new Map((st.board || []).map((s) => [s.name, s.accent]));
+        list.innerHTML = "";
+        if (!stats.length) {
+          list.innerHTML = `<div style="font-size:12px;color:var(--muted)">暂无数据</div>`;
+        } else {
+          for (const s of stats) {
+            const row = document.createElement("div");
+            row.className = "stat-row";
+            row.innerHTML =
+              `<div class="stat-line"><span class="nm">${s.name}</span><span class="ms">${fmtShort(s.ms)} · ${s.count} 段</span></div>` +
+              `<div class="stat-bar"><i style="width:${max ? Math.round((s.ms / max) * 100) : 0}%;background:${accents.get(s.name) || "var(--blue)"}"></i></div>`;
+            list.appendChild(row);
+          }
+        }
+        const apps = $("applist");
+        if (!appInfo || !(appInfo.apps || []).length) {
+          apps.textContent = "暂无数据（桌面开着才会记录）";
+        } else {
+          apps.innerHTML = "";
+          const maxApp = appInfo.apps[0].ms;
+          for (const a of appInfo.apps) {
+            const row = document.createElement("div");
+            row.className = "stat-row";
+            row.innerHTML =
+              `<div class="stat-line"><span class="nm">${a.app}</span><span class="ms">${fmtShort(a.ms)}</span></div>` +
+              `<div class="stat-bar"><i style="width:${maxApp ? Math.round((a.ms / maxApp) * 100) : 0}%;background:var(--blue)"></i></div>`;
+            apps.appendChild(row);
+          }
+        }
+      }
+      // —— 设置（改动即同步桌面） ——
+      function renderSettings() {
+        if (!st) return;
+        const themes = $("themes");
+        themes.innerHTML = "";
+        const cur = st.theme || "graphite";
+        for (const name of ["graphite", "midnight", "paper", "mist"]) {
+          const b = document.createElement("button");
+          b.className = "theme-swatch" + (name === cur ? " cur" : "");
+          b.innerHTML = `<span class="dots">${THEME_DOTS[name].map((c) => `<i style="background:${c}"></i>`).join("")}</span><span>${{ graphite: "石墨", midnight: "午夜蓝", paper: "暖纸", mist: "晨雾" }[name]}</span>`;
+          b.onclick = () => send({ type: "setSetting", key: "theme", value: name });
+          themes.appendChild(b);
+        }
+        $("sndbtn").textContent = st.sound ? "🔊 操作音效：开（点按关闭）" : "🔇 操作音效：关（点按开启）";
+        $("sndbtn").onclick = () => send({ type: "setSetting", key: "sound", value: !st.sound });
+      }
+      // 页签切换
+      document.querySelectorAll("#tabs button").forEach((b) => {
+        b.addEventListener("click", () => {
+          document.querySelectorAll("#tabs button").forEach((x) => x.classList.remove("cur"));
+          b.classList.add("cur");
+          document.querySelectorAll(".tab-page").forEach((p) => p.classList.remove("active"));
+          document.getElementById(b.dataset.tab).classList.add("active");
+          if (b.dataset.tab === "tab-today") renderToday();
+          if (b.dataset.tab === "tab-stats") renderStats();
+          if (b.dataset.tab === "tab-settings") renderSettings();
+        });
+      });
       function connect() {
         const proto = location.protocol === "https:" ? "wss" : "ws";
         ws = new WebSocket(`${proto}://${location.host}/ws`);
         ws.onopen = () => setConn(true, "已连接");
-        ws.onclose = () => { setConn(false, "已断开，重连中…"); setTimeout(connect, 3000); };
+        ws.onclose = () => { setConn(false, "已断开，点此重连"); setTimeout(connect, 3000); };
         ws.onerror = () => ws.close();
         ws.onmessage = (ev) => {
           try {
-            st = JSON.parse(ev.data);
+            const data = JSON.parse(ev.data);
+            if (data.type === "appusage") { appInfo = data; renderStats(); return; }
+            st = data;
+            if (optimistic) {
+              const authoritative = st.active && optimistic.slotId && st.active.slotId === optimistic.slotId;
+              if (authoritative || optimistic.stopped || Date.now() > optimistic.until) optimistic = null;
+            }
             if (st.theme) applyTheme(st.theme);
-            render();
+            onData();
           } catch (e) {}
         };
       }
