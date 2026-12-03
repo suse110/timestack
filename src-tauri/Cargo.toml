@@ -21,8 +21,14 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
-# 离座检测：GetLastInputInfo / GetTickCount（仅声明，编译很轻）
-windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+# 离座检测：GetLastInputInfo / GetTickCount；前台程序：GetForegroundWindow / QueryFullProcessImageName
+windows-sys = { version = "0.59", features = [
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_SystemInformation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Threading",
+  "Win32_Foundation",
+] }
 
 [profile.release]
 codegen-units = 1

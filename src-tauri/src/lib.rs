@@ -2,12 +2,14 @@
 //! 只做一件事：把前端状态机的快照可靠地存进本地 SQLite。
 //! 不含任何业务规则 —— 规则全部在前端 `src/core` 的状态机里，手机端和硬件端以后共用。
 
+mod appfocus;
 mod companion;
 
+use appfocus::AppFocus;
 use companion::Companion;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -61,6 +63,15 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS app_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            app TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            afk INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_app_events_start ON app_events(start_ms);
         "#,
     )
 }
@@ -323,6 +334,58 @@ fn companion_state(state: tauri::State<'_, Companion>, payload: String) -> Resul
     companion::broadcast(&state, payload)
 }
 
+/// 前台程序采集：开关与参数（前端设置变化时调用）
+#[tauri::command]
+fn appfocus_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppFocus>>,
+    enabled: bool,
+    poll_ms: u32,
+    idle_ms: u32,
+    record_titles: bool,
+) -> Result<(), String> {
+    let shared = state.inner().clone();
+    shared.poll_ms.store(poll_ms.max(500), Ordering::Relaxed);
+    shared.idle_ms.store(idle_ms, Ordering::Relaxed);
+    shared.record_titles.store(record_titles, Ordering::Relaxed);
+    let was = shared.enabled.swap(enabled, Ordering::Relaxed);
+    if enabled && !was {
+        appfocus::start(app, shared);
+    }
+    Ok(())
+}
+
+/// 区间内程序使用统计（排除离座段，区间边缘自动截断）
+#[tauri::command]
+fn app_usage(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut apps = Vec::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT app, SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)) AS ms
+             FROM app_events WHERE afk = 0 AND start_ms < ?2 AND end_ms > ?1
+             GROUP BY app ORDER BY ms DESC LIMIT 15",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![start_ms, end_ms], |r| {
+            Ok(json!({ "app": r.get::<_, String>(0)?, "ms": r.get::<_, i64>(1)? }))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        apps.push(row.map_err(|e| e.to_string())?);
+    }
+    let afk_ms: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)), 0)
+             FROM app_events WHERE afk = 1 AND start_ms < ?2 AND end_ms > ?1",
+            params![start_ms, end_ms],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Ok(json!({ "apps": apps, "afkMs": afk_ms }))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -331,7 +394,9 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let conn = Connection::open(dir.join("time-stack.db"))?;
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+            init_db(&conn)?;
             app.manage(Db(Mutex::new(conn)));
+            app.manage(Arc::new(AppFocus::new()));
             app.manage(Companion::new());
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
@@ -392,7 +457,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state
+            companion_start, companion_stop, companion_state,
+            appfocus_set, app_usage
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；
         // S（停止当前计时）要动状态机，转发事件给前端处理——主窗隐藏时也有效

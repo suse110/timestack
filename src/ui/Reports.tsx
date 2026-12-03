@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { DAY, dateKey, fmtClock, fmtDur, startOfDay } from "../core/format";
@@ -31,6 +31,9 @@ export function Reports() {
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
   const [search, setSearch] = useState("");
+  const [apps, setApps] = useState<{ app: string; ms: number }[]>([]);
+  const [afkMs, setAfkMs] = useState(0);
+  const [taskApps, setTaskApps] = useState<{ app: string; ms: number }[]>([]);
 
   const range = (() => {
     const d = new Date(anchor);
@@ -65,6 +68,49 @@ export function Reports() {
   const noun = MODE_LABEL[mode];
   const md = toMarkdown(report, false);
   const step = mode === "day" ? DAY : mode === "week" ? 7 * DAY : mode === "month" ? 30 * DAY : 365 * DAY;
+
+  // 程序使用：今日排行 + 当前任务（同一 sessionId 的所有段合并统计）；每 30 秒刷新一次
+  const activeSession = core.active?.sessionId ?? null;
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let dead = false;
+    const load = async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const r = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
+          startMs: startOfDay(Date.now()),
+          endMs: Date.now(),
+        });
+        if (dead) return;
+        setApps(r.apps);
+        setAfkMs(r.afkMs);
+        if (activeSession) {
+          const segs = core.segments.filter((s) => s.sessionId === activeSession);
+          const acc = new Map<string, number>();
+          for (const sg of segs) {
+            const r2 = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
+              startMs: sg.startMs,
+              endMs: Math.min(sg.endMs, Date.now()),
+            });
+            for (const a of r2.apps) acc.set(a.app, (acc.get(a.app) ?? 0) + a.ms);
+          }
+          if (!dead) {
+            setTaskApps([...acc.entries()].map(([app, ms]) => ({ app, ms })).sort((a, b) => b.ms - a.ms).slice(0, 8));
+          }
+        } else if (!dead) {
+          setTaskApps([]);
+        }
+      } catch {
+        /* 非 Tauri 环境 */
+      }
+    };
+    void load();
+    const t = window.setInterval(load, 30_000);
+    return () => {
+      dead = true;
+      clearInterval(t);
+    };
+  }, [activeSession, core]);
 
   return (
     <div className="reports">
@@ -205,6 +251,23 @@ export function Reports() {
 
         <div className="box">
           <div className="box-title">
+            <span>程序使用 · 今日</span>
+            <span className="muted">{afkMs > 0 ? `离座 ${fmtDur(afkMs)} 已排除` : "离座时段已排除"}</span>
+          </div>
+          <AppBars apps={apps} />
+          {taskApps.length > 0 && (
+            <>
+              <div className="box-sub" style={{ marginTop: 10 }}>
+                当前任务 · 程序使用（该任务所有时段合计）
+              </div>
+              <AppBars apps={taskApps} />
+            </>
+          )}
+          {!apps.length && <div className="muted pad">暂无数据（需在设置里开启「程序使用记录」，跑几分钟后出现）</div>}
+        </div>
+
+        <div className="box">
+          <div className="box-title">
             <span>分类投入分布</span>
             <span className="muted">{report.slotTotals.length ? `按${noun}累计` : ""}</span>
           </div>
@@ -334,6 +397,26 @@ function YearHeatmap({ days, max }: { days: { dayStart: number; key: string; tot
           {w.map((d, j) => (
             <i key={j} title={d ? `${d.key} ${fmtDur(d.totalMs)}` : ""} style={{ opacity: d && d.totalMs ? 0.25 + 0.75 * (d.totalMs / max) : 0.08 }} />
           ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 程序使用排行条（与打断复盘的条形样式同款） */
+function AppBars({ apps }: { apps: { app: string; ms: number }[] }) {
+  const max = Math.max(1, ...apps.map((a) => a.ms));
+  return (
+    <div>
+      {apps.slice(0, 8).map((a) => (
+        <div key={a.app} className="bar-row">
+          <div className="bar-meta">
+            <span>{a.app}</span>
+            <span className="mono muted">{fmtDur(a.ms)}</span>
+          </div>
+          <div className="bar-track">
+            <i style={{ width: `${(a.ms / max) * 100}%`, background: "var(--accent-blue-mid)" }} />
+          </div>
         </div>
       ))}
     </div>

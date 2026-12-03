@@ -37,6 +37,8 @@ interface Settings {
   longRun: { enabled: boolean; thresholdMin: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
   companion: { enabled: boolean; port: number };
+  /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
+  appUsage: { enabled: boolean; recordTitles: boolean };
 }
 
 const SETTINGS_KEY = "timestack.settings.v1";
@@ -52,6 +54,7 @@ const DEFAULT_SETTINGS: Settings = {
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
   companion: { enabled: false, port: 8789 },
+  appUsage: { enabled: true, recordTitles: true },
 };
 const loadSettings = (): Settings => {
   try {
@@ -366,6 +369,21 @@ export function App() {
       .catch(() => setCompanionUrl(null));
   }, [ready, settings.companion.enabled]);
 
+  // 程序使用记录：开关/参数变化时同步给 Rust 采集线程（离座阈值复用空闲检测的设置）
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke("appfocus_set", {
+          enabled: settings.appUsage.enabled,
+          pollMs: 2000,
+          idleMs: settings.idle.thresholdMin * 60_000,
+          recordTitles: settings.appUsage.recordTitles,
+        }),
+      )
+      .catch(() => {});
+  }, [ready, settings.appUsage.enabled, settings.appUsage.recordTitles, settings.idle.thresholdMin]);
+
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -659,6 +677,7 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
   const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
   const setCompanion = (patch: Partial<Settings["companion"]>) => onChange({ ...settings, companion: { ...settings.companion, ...patch } });
+  const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
   const ui = useUi();
 
   return (
@@ -859,6 +878,24 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
                 显示当前任务、大计时器、挂起栈与今日累计；可远程停止，点挂起项可切回那件事
               </span>
             </div>
+          )}
+          <label className="field check">
+            <input
+              type="checkbox"
+              checked={settings.appUsage.enabled}
+              onChange={(e) => setAppUsage({ enabled: e.target.checked })}
+            />
+            程序使用记录（每 2 秒记录前台程序，报表里出「程序使用」统计；离座时段自动排除）
+          </label>
+          {settings.appUsage.enabled && (
+            <label className="field check">
+              <input
+                type="checkbox"
+                checked={settings.appUsage.recordTitles}
+                onChange={(e) => setAppUsage({ recordTitles: e.target.checked })}
+              />
+              同时记录窗口标题（仅存本地；关闭则只记录程序名，更省隐私）
+            </label>
           )}
           <div className="field">
             布局
