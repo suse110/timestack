@@ -128,7 +128,8 @@ fn ws_session(
     next_id: &AtomicU64,
     app: &tauri::AppHandle,
 ) {
-    let _ = ws.get_ref().set_read_timeout(Some(Duration::from_secs(1)));
+    // 50ms 轮询：广播与指令的回显延迟从「最多 1s」降到 <100ms（轮询 20 次/秒，开销可忽）
+    let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(50)));
     let id = next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel::<String>();
     clients.lock().unwrap().insert(id, tx);

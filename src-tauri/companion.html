@@ -19,12 +19,10 @@
         display: flex; flex-direction: column; user-select: none;
         overflow-y: auto;
       }
-      #conn {
-        position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted);
-        display: flex; align-items: center; gap: 5px; z-index: 2;
-      }
+      #conn { position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; z-index: 2; }
       #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
       #conn.on i { background: var(--run); }
+      #conn.off { cursor: pointer; }
       main { flex: 0 0 auto; display: flex; flex-direction: column; padding: 18px 24px 6px; gap: 10px; }
       #slot { font-size: 14px; color: var(--dim); letter-spacing: 2px; }
       #name { font-size: clamp(24px, 6vw, 34px); font-weight: 700; line-height: 1.25; word-break: break-all; }
@@ -64,18 +62,12 @@
       .ptile.running .ptile-head,
       .ptile.running .ptile-item { color: rgba(255, 255, 255, 0.82); }
       .ptile.suspended { background: var(--well); border: 1.5px dashed var(--accent); }
-      footer { padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); }
-      #stop {
-        width: 100%; padding: 16px; font-size: 17px; font-weight: 600;
-        color: var(--red); background: color-mix(in srgb, var(--red) 10%, var(--panel));
-        border: 1px solid color-mix(in srgb, var(--red) 45%, transparent); border-radius: 12px;
-      }
-      #stop:disabled { opacity: 0.35; }
-      #open { margin-top: 10px; width: 100%; padding: 12px; font-size: 14px; color: var(--blue); background: none; border: 1px solid color-mix(in srgb, var(--blue) 40%, transparent); border-radius: 12px; display: none; }
+      footer { padding: 14px 24px calc(16px + env(safe-area-inset-bottom)); }
+      #hint-stop { text-align: center; font-size: 12px; color: var(--muted); }
     </style>
   </head>
   <body>
-    <div id="conn"><i></i><span>连接中…</span></div>
+    <div id="conn" onclick="if (this.className !== 'on') location.reload()"><i></i><span>连接中…</span></div>
     <main id="main">
       <div id="slot">TIMESTACK</div>
       <div id="name" class="idle">空闲</div>
@@ -86,8 +78,7 @@
     <div id="stackhint">点击挂起项 = 在电脑上恢复它</div>
     <div id="stack"></div>
     <footer>
-      <button id="stop" disabled>■ 停止计时</button>
-      <button id="open" onclick="location.reload()">↻ 重新连接</button>
+      <div id="hint-stop">点运行中的方块 = 停止（与桌面一致）</div>
     </footer>
     <script>
       const PALETTES = {
@@ -153,7 +144,6 @@
         });
         sw.style.display = (st.stack || []).length ? "flex" : "none";
         $("stackhint").style.display = (st.stack || []).length ? "block" : "none";
-        $("stop").disabled = !a;
         renderBoard(now);
       }
       // 方块板镜像：与桌面主界面同一份状态，同一套点按语义（tap/tapItem 指令回桌面 tapSlot 执行）
@@ -198,9 +188,8 @@
         return el;
       }
       function setConn(on, text) {
-        $("conn").className = on ? "on" : "";
+        $("conn").className = on ? "on" : "off";
         $("conn").querySelector("span").textContent = text;
-        $("open").style.display = on ? "none" : "block";
       }
       function connect() {
         const proto = location.protocol === "https:" ? "wss" : "ws";
