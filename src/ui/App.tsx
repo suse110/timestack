@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { core, getStorageError, initStore } from "../store";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
-import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
+import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
 import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
@@ -675,6 +675,16 @@ export function App() {
     const push = () => {
       const s = settingsRef.current;
       const activeSlot = core.active ? core.getSlot(core.active.slotId) : null;
+      const nowMs = Date.now();
+      const dayStartMs = startOfDay(nowMs);
+      const weekStartMs = startOfWeek(nowMs);
+      // 只算已落盘片段：statsInRange 会把正在计时的那段也算进去，
+      // 迷你条会用 startMs 自己补当前段，两边都算会重复。
+      const committedMs = (slotId: string, fromMs: number) =>
+        core.segments.reduce((sum, seg) => {
+          if (seg.slotId !== slotId) return sum;
+          return sum + Math.max(0, Math.min(nowMs, seg.endMs) - Math.max(fromMs, seg.startMs));
+        }, 0);
       void import("@tauri-apps/api/event")
         .then(({ emit }) =>
           emit("ts-state", {
@@ -686,6 +696,7 @@ export function App() {
                   itemName: core.active.itemName,
                   startMs: core.active.startMs,
                   accumulatedMs: core.active.accumulatedMs,
+                  note: core.active.note,
                 }
               : null,
             // 迷你条右键菜单：方块 → 子项两级菜单的完整数据。
@@ -695,6 +706,7 @@ export function App() {
               return {
                 slotId: sl.id,
                 slotName: sl.name,
+                accent: sl.accent,
                 items: core.visibleItems(sl).map((it) => {
                   const live = core.active?.slotId === sl.id && core.active.itemName === it.text;
                   const susp = suspended.find((e) => e.itemName === it.text);
@@ -706,6 +718,23 @@ export function App() {
                 }),
               };
             }),
+            // 迷你条第二行/底部时间轴：只发聚合数据，迷你条不碰业务状态
+            dayStartMs,
+            weekStartMs,
+            todaySegments: core.segments
+              .filter((seg) => seg.endMs > dayStartMs && seg.startMs < nowMs)
+              .map((seg) => ({
+                startMs: Math.max(seg.startMs, dayStartMs),
+                endMs: Math.min(seg.endMs, nowMs),
+                slotId: seg.slotId,
+              }))
+              .filter((seg) => seg.endMs > seg.startMs),
+            activeSlotTodayMs: activeSlot ? committedMs(activeSlot.id, dayStartMs) : 0,
+            activeSlotWeekMs: activeSlot ? committedMs(activeSlot.id, weekStartMs) : 0,
+            activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,
+            // 空闲时长从最后一段结束算起；未来时间的补录不参与
+            lastEndMs:
+              core.segments.reduce((max, seg) => (seg.endMs <= nowMs ? Math.max(max, seg.endMs) : max), 0) || null,
             // 挂起栈带 sessionId，迷你条按 id 精确恢复，避免下标错位
             stack: core.stack.map((e) => ({
               slotId: e.slotId,

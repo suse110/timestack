@@ -2673,18 +2673,41 @@ select.field:focus {
 
 /* ---------- 迷你条（置顶小窗） ---------- */
 .minibar {
+  position: relative;
   width: 100vw;
   height: 100vh;
   display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 8px 0 10px;
+  align-items: stretch;
+  padding: 4px 8px 4px 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 0;
   box-sizing: border-box;
   user-select: none;
   overflow: hidden;
+}
+/* 左侧方块色条：不占文字宽度，只标记当前属于哪个方块 */
+.mb-accent {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 2px;
+  width: 3px;
+}
+.mb-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+.mb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  min-width: 0;
 }
 .mb-dot {
   width: 9px;
@@ -2713,15 +2736,39 @@ select.field:focus {
   font-weight: 700;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
-.mb-stack {
-  flex-shrink: 0;
-  font-size: 11px;
+.mb-time.long {
   color: var(--accent-amber-text);
-  background: var(--accent-amber-bg);
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-family: var(--mono);
+}
+.mb-idle-time {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+/* 第二行：方块 · 今日累计 · 首个挂起项 */
+.mb-sub {
+  height: 11px;
+  line-height: 11px;
+  padding-left: 15px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mb-sub-slot {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.mb-sub-dot {
+  margin: 0 4px;
+  opacity: 0.6;
+}
+.mb-hold {
+  color: var(--accent-amber-text);
+}
+.mb-note {
+  color: var(--text-dim);
 }
 .mb-stop {
   flex-shrink: 0;
@@ -2743,6 +2790,30 @@ select.field:focus {
 }
 .mb-stop.open:hover {
   border-color: var(--info);
+}
+/* 底部 2px 今日时间轴：0 文字宽度，显示今天的时间都花在哪些方块 */
+.mb-timeline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.mb-timeline-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  opacity: 0.85;
+}
+.mb-timeline-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--text);
+  opacity: 0.55;
 }
 
 /* ---------- 快捷键帮助面板 ---------- */
