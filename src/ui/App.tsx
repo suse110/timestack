@@ -968,7 +968,17 @@ export function App() {
 
   return (
     <UiContext.Provider value={ui}>
-      <div className="app-shell" onPointerDown={() => setCtx(null)}>
+      <div
+        className="app-shell"
+        onPointerDown={() => setCtx(null)}
+        onContextMenu={(e) => {
+          // 输入框和弹窗保留原生菜单（粘贴/复制）；页面和方块自己的右键菜单已处理，
+          // 其余界面（顶栏、导航、状态条等）兜底屏蔽 WebView2 默认菜单。
+          const el = e.target as HTMLElement;
+          if (el.closest("input, textarea, select, [contenteditable='true']")) return;
+          if (!el.closest(".tile, .spread-group, .tile-grid, .today, .reports")) e.preventDefault();
+        }}
+      >
         <header className="app-bar">
           <div className="app-bar-inner">
             <div className="brand">

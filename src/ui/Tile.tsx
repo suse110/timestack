@@ -1197,8 +1197,10 @@ export function TileGrid({ asym }: { asym: boolean }) {
         ref={gridRef}
         className={"tile-grid" + (DRAG_ENABLED ? "" : " drag-disabled")}
         onContextMenu={(e) => {
-          if ((e.target as HTMLElement).closest(".tile") || (e.target as HTMLElement).closest(".spread-group")) return;
+          const el = e.target as HTMLElement;
+          if (el.closest(".tile") || el.closest(".spread-head") || el.closest(".spread-tile")) return;
           e.preventDefault();
+          if (el.closest(".spread-group")) return;
           ui.openCtx(e.clientX, e.clientY, "面板", [
             { label: "＋ 新增一个方块", fn: () => ui.openSlotEditor(null) },
             { label: "📥 导入今日任务（表格 / CSV / MD）", fn: () => ui.openImport() },

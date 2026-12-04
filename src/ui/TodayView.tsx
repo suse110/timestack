@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { core } from "../store";
 import { DAY, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
 import type { Segment } from "../core/types";
-import { useCore, useNow, useUi } from "./hooks";
+import { copyText } from "./copy";
+import { useCore, useNow, useUi, type CtxItem } from "./hooks";
 
 interface Gap {
   startMs: number;
@@ -67,8 +68,47 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
     window.setTimeout(() => setFlashId(null), 1400);
   };
 
+  const copy = (text: string) => {
+    void copyText(text).then((ok) => ui.toast(ok ? "已复制到剪贴板" : "复制失败，请手动选择文本"));
+  };
+
+  /** 同一事项最近的一段（用于补备注 / 改时间；ACTIVE 表示正在计时） */
+  const lastSegOf = (g: { seg: Segment }) => {
+    let best: Segment | null = null;
+    for (const r of list) {
+      if (r.slotId === g.seg.slotId && r.itemName === g.seg.itemName && (!best || r.endMs >= best.endMs)) best = r;
+    }
+    return best;
+  };
+
+  /** 今天页空白处右键：补录空白 / 清空这一天；具体行和片段有自己的菜单 */
+  const todayCtx = (e: MouseEvent) => {
+    e.preventDefault();
+    const el = e.target as HTMLElement;
+    if (el.closest(".sum-row, .seg-row, .ribbon, .gap-tip, .sum-slot, .pane-head, button, input, select, textarea, a")) return;
+    const items: (CtxItem | "sep")[] = [];
+    const lastGap = gaps[gaps.length - 1];
+    if (lastGap) {
+      items.push({ label: "＋ 补录最近一段空白", fn: () => ui.openGap(lastGap.startMs, lastGap.endMs) });
+    }
+    if (list.length) {
+      if (items.length) items.push("sep");
+      items.push({
+        label: `🗑 清空${isToday ? "今天" : fmtDate(dayStart)}的记录…`,
+        danger: true,
+        fn: () => {
+          if (!window.confirm(`清空${isToday ? "今天的" : fmtDate(dayStart) + "的"}全部 ${list.length} 段记录？\n8 秒内可撤销。`)) return;
+          core.clearRange(dayStart, rangeEnd);
+          ui.toast("已清空这一天的记录，8 秒内可撤销");
+        },
+      });
+    }
+    if (!items.length) return;
+    ui.openCtx(e.clientX, e.clientY, isToday ? "今天" : fmtDate(dayStart), items);
+  };
+
   return (
-    <div className="today">
+    <div className="today" onContextMenu={todayCtx}>
       <div className="pane-head">
         <div className="pane-title">
           {isToday ? "今天做了什么" : `${fmtDate(dayStart)} 做了什么`}
@@ -117,6 +157,13 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
               style={pct(g.startMs, g.endMs)}
               title={`未记录 ${fmtDur(g.endMs - g.startMs)}，点击补录`}
               onClick={() => ui.openGap(g.startMs, g.endMs)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                ui.openCtx(e.clientX, e.clientY, "未记录空白", [
+                  { label: "＋ 补录这一段", fn: () => ui.openGap(g.startMs, g.endMs) },
+                ]);
+              }}
             />
           ))}
           {list.map((r) => (
@@ -126,6 +173,14 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
               style={{ ...pct(r.startMs, r.endMs), background: slotColor(r.slotId) }}
               title={`${r.itemName} ${fmtClock(r.startMs)}–${fmtClock(r.endMs)}`}
               onClick={() => jump(r.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                ui.openCtx(e.clientX, e.clientY, r.itemName, [
+                  { label: "☰ 查看这一段", fn: () => jump(r.id) },
+                  { label: "📝 补备注…", fn: () => ui.openNote(r.id) },
+                ]);
+              }}
             />
           ))}
           {!list.length && <span className="ribbon-empty">这一天还没有记录</span>}
@@ -164,8 +219,25 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
                 .map((g) => {
                   const live = g.seg.id === "ACTIVE" || c.active?.slotId === slotId && c.active.itemName === g.seg.itemName;
                   const it = interruptsOf(g);
+                  const last = lastSegOf(g);
                   return (
-                    <div key={g.seg.slotId + g.seg.itemName} className={`sum-row ${live ? "live" : ""}`}>
+                    <div
+                      key={g.seg.slotId + g.seg.itemName}
+                      className={`sum-row ${live ? "live" : ""}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const items: (CtxItem | "sep")[] = [];
+                        if (last) items.push({ label: "📝 补备注…", fn: () => ui.openNote(last.id) });
+                        if (last && last.id !== "ACTIVE") items.push({ label: "✎ 改最近一段…", fn: () => ui.openSegEdit(last.id) });
+                        items.push({
+                          label: "📋 复制「事项 时长」",
+                          fn: () => copy(`${name} / ${g.seg.itemName}\t${fmtDur(g.ms)}`),
+                        });
+                        items.push("sep", { label: "☰ 查看逐段明细", fn: () => jump(g.seg.id) });
+                        ui.openCtx(e.clientX, e.clientY, g.seg.itemName, items);
+                      }}
+                    >
                       <i className="sum-dot" style={{ background: slotColor(slotId) }} />
                       <div className="sum-body">
                         <div className="sum-name">{g.seg.itemName}</div>
@@ -219,8 +291,40 @@ function SegmentRow({ seg, color, slotLabel, flash }: { seg: Segment; color: str
   else if (drag !== null) body = <span className="mono">{fmtDurShort(drag)}</span>;
   else body = <span className="mono">{fmtDur(dur)}</span>;
 
+  const remove = () => {
+    // 删除的是一条真实的时间记录，不可撤销，确认一下
+    if (!window.confirm(`删除这段记录？\n${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)} ${seg.itemName}（${fmtDur(seg.endMs - seg.startMs)}）`)) return;
+    core.deleteSegment(seg.id);
+    ui.toast("已删除这段记录");
+  };
+
+  const copySeg = () => {
+    const text = `${fmtDate(seg.startMs)} ${fmtClock(seg.startMs)}–${live ? "进行中" : fmtClock(seg.endMs)} ${slotLabel} / ${seg.itemName}\t${fmtDur(dur)}`;
+    void copyText(text).then((ok) => ui.toast(ok ? "已复制到剪贴板" : "复制失败，请手动选择文本"));
+  };
+
   return (
-    <div className={`seg-row ${flash ? "flash" : ""}`} style={{ ["--c" as string]: color }}>
+    <div
+      className={`seg-row ${flash ? "flash" : ""}`}
+      style={{ ["--c" as string]: color }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const items: (CtxItem | "sep")[] = live
+          ? [
+              { label: "📝 补备注…", fn: () => ui.openNote("ACTIVE") },
+              { label: "📋 复制当前耗时", fn: copySeg },
+            ]
+          : [
+              { label: "✎ 改这条记录…", fn: () => ui.openSegEdit(seg.id) },
+              { label: "📝 补备注…", fn: () => ui.openNote(seg.id) },
+              { label: "📋 复制时间段", fn: copySeg },
+              "sep",
+              { label: "🗑 删除这段…", danger: true, fn: remove },
+            ];
+        ui.openCtx(e.clientX, e.clientY, seg.itemName, items);
+      }}
+    >
       <i className="seg-color" />
       <div className="seg-time">
         <span className="mono muted">
@@ -244,15 +348,7 @@ function SegmentRow({ seg, color, slotLabel, flash }: { seg: Segment; color: str
           备注
         </button>
         {!live && (
-          <button
-            className="mini danger"
-            onClick={() => {
-              // 删除的是一条真实的时间记录，不可撤销，确认一下
-              if (!window.confirm(`删除这段记录？\n${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)} ${seg.itemName}（${fmtDur(seg.endMs - seg.startMs)}）`)) return;
-              core.deleteSegment(seg.id);
-              ui.toast("已删除这段记录");
-            }}
-          >
+          <button className="mini danger" onClick={remove}>
             删
           </button>
         )}

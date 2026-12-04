@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { DAY, dateKey, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 
 const MODES: { id: RangeMode; label: string }[] = [
@@ -69,6 +70,39 @@ export function Reports() {
   const md = toMarkdown(report, false);
   const step = mode === "day" ? DAY : mode === "week" ? 7 * DAY : mode === "month" ? 30 * DAY : 365 * DAY;
 
+  const copy = (text: string) => {
+    void copyText(text).then((ok) => ui.toast(ok ? "已复制到剪贴板" : "复制失败，请手动选择文本"));
+  };
+
+  /** 当前区间的纯文本汇总，适合直接贴到日报 / 站会记录 */
+  const intervalSummary = () => {
+    const endKey = dateKey(Math.max(range.startMs, sliceEnd - 1));
+    return [
+      `${dateKey(range.startMs)} ~ ${endKey}`,
+      `总投入 ${fmtDur(report.totalMs)} · 被打断 ${report.interruptCount} 次`,
+      ...report.slotTotals.map((s) => `${s.slotName} ${fmtDur(s.ms)}（${Math.round(s.pct * 100)}%）`),
+    ].join("\n");
+  };
+
+  /** 洞察页空白处右键：复制区间汇总 / 导出；日柱和备注行有各自的菜单 */
+  const reportsCtx = (e: MouseEvent) => {
+    e.preventDefault();
+    const el = e.target as HTMLElement;
+    if (el.closest(".bar-col, .note-row, .reports-bar, .box-title, button, input, select, textarea, a")) return;
+    ui.openCtx(e.clientX, e.clientY, "洞察", [
+      { label: "📋 复制区间汇总", fn: () => copy(intervalSummary()) },
+      {
+        label: "↧ 导出 Markdown",
+        fn: () => download(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown"),
+      },
+      {
+        label: "↧ 导出 CSV",
+        fn: () => download(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv"),
+      },
+    ]);
+  };
+
+
   // 程序使用：今日排行 + 当前任务（同一 sessionId 的所有段合并统计）；每 30 秒刷新一次
   const activeSession = core.active?.sessionId ?? null;
   useEffect(() => {
@@ -113,7 +147,7 @@ export function Reports() {
   }, [activeSession, core]);
 
   return (
-    <div className="reports">
+    <div className="reports" onContextMenu={reportsCtx}>
       <div className="reports-bar">
         <div className="seg">
           {MODES.map((m) => (
@@ -318,7 +352,26 @@ export function Reports() {
           ) : (
             <div className="bars">
               {report.days.map((d) => (
-                <button key={d.key} className="bar-col" title={`${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`} onClick={() => ui.go("today", startOfDay(d.dayStart))}>
+                <button
+                  key={d.key}
+                  className="bar-col"
+                  title={`${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`}
+                  onClick={() => ui.go("today", startOfDay(d.dayStart))}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const lines = [
+                      `${d.key}\t${fmtDur(d.totalMs)}\t被打断 ${d.interruptCount} 次`,
+                      ...[...d.bySlot.entries()]
+                        .sort((a, b) => b[1] - a[1])
+                        .map(([id, ms]) => `${core.getSlot(id)?.name ?? id}\t${fmtDur(ms)}`),
+                    ];
+                    ui.openCtx(e.clientX, e.clientY, d.key, [
+                      { label: "↗ 跳到这一天", fn: () => ui.go("today", startOfDay(d.dayStart)) },
+                      { label: "📋 复制当天汇总", fn: () => copy(lines.join("\n")) },
+                    ]);
+                  }}
+                >
                   <div className="bar-stack" style={{ height: `${Math.max(3, (d.totalMs / maxDay) * 100)}%` }}>
                     {[...d.bySlot.entries()]
                       .sort((a, b) => b[1] - a[1])
@@ -365,7 +418,23 @@ export function Reports() {
           {report.notes
             .filter((n) => !kw || n.note.includes(kw) || n.itemName.includes(kw))
             .map((n) => (
-              <div key={n.segId} className="note-row" onClick={() => ui.openNote(n.segId)}>
+              <div
+                key={n.segId}
+                className="note-row"
+                onClick={() => ui.openNote(n.segId)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  ui.openCtx(e.clientX, e.clientY, n.itemName, [
+                    { label: "✎ 编辑备注…", fn: () => ui.openNote(n.segId) },
+                    {
+                      label: "📋 复制备注",
+                      fn: () => copy(`${dateKey(n.time)} ${fmtClock(n.time)} ${n.slotName} / ${n.itemName}\n${n.note}`),
+                    },
+                    { label: "↗ 跳到当天", fn: () => ui.go("today", startOfDay(n.time)) },
+                  ]);
+                }}
+              >
                 <span className="mono muted">
                   {dateKey(n.time)} {fmtClock(n.time)}
                 </span>
