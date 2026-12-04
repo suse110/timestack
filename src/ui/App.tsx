@@ -343,6 +343,40 @@ export function App() {
     return () => unlisten?.();
   }, [ready, ui]);
 
+  // 迷你条右键遥控：切换方块 / 恢复挂起 / 完成当前事项。
+  // 迷你条本身不持数据，只把意图发回来，由主窗走同一套状态机与音效。
+  useEffect(() => {
+    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void)[] = [];
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        Promise.all([
+          listen<string>("mini-switch", (e) => {
+            if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
+          }),
+          listen<string>("mini-resume", (e) => {
+            const idx = core.stack.findIndex((x) => x.sessionId === e.payload);
+            if (idx < 0) return;
+            const entry = core.stack[idx];
+            core.resumeStackAt(idx);
+            sfx.resume();
+            const held = entry.suspendedAt ? Math.max(1, Math.round((Date.now() - entry.suspendedAt) / 60000)) : null;
+            ui.resumeBanner(held ? `已恢复「${entry.itemName}」· 挂起了 ${held} 分钟` : `恢复「${entry.itemName}」`);
+          }),
+          listen<{ slotId?: string; itemName?: string }>("mini-done", (e) => {
+            const { slotId, itemName } = e.payload ?? {};
+            // 菜单打开后状态可能已变，确认还是同一项再归档，避免误完成别的任务
+            if (!slotId || !core.active || core.active.slotId !== slotId || core.active.itemName !== itemName) return;
+            markDone(core, ui, slotId);
+          }),
+        ]),
+      )
+      .then((fns) => {
+        unlisten = fns;
+      });
+    return () => unlisten.forEach((fn) => fn());
+  }, [ready, ui]);
+
   // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）；
   // 顺带监听连接数（Rust 在手机 WS 建立断开时广播 companion-clients）
   const [companionClients, setCompanionClients] = useState(0);
@@ -648,6 +682,7 @@ export function App() {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     const push = () => {
       const s = settingsRef.current;
+      const activeSlot = core.active ? core.getSlot(core.active.slotId) : null;
       void import("@tauri-apps/api/event")
         .then(({ emit }) =>
           emit("ts-state", {
@@ -661,7 +696,23 @@ export function App() {
                   accumulatedMs: core.active.accumulatedMs,
                 }
               : null,
-            stack: core.stack.map((e) => e.itemName),
+            // 迷你条右键菜单：每个方块当前滚轮停的子项，点一下就能远程切换。
+            // 排除有挂起项的方块——core.tap 对这类方块会优先恢复挂起项，和菜单文案对不上；
+            // 它们改从「恢复挂起」里按真实事项名进入。
+            switchTo: core.slots
+              .filter((sl) => sl.id !== core.active?.slotId && !core.stack.some((e) => e.slotId === sl.id))
+              .map((sl) => ({ slotId: sl.id, slotName: sl.name, itemName: core.currentItem(sl).text }))
+              .filter((x) => x.itemName),
+            // 挂起栈带 sessionId，迷你条按 id 精确恢复，避免下标错位
+            stack: core.stack.map((e) => ({
+              slotId: e.slotId,
+              slotName: e.slotName,
+              itemName: e.itemName,
+              sessionId: e.sessionId,
+              accumulatedMs: e.accumulatedMs,
+              suspendedAt: e.suspendedAt ?? null,
+            })),
+            canDone: !!activeSlot && core.visibleItems(activeSlot).length > 1,
           }),
         )
         .catch(() => {});
