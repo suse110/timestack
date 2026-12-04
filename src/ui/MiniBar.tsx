@@ -358,7 +358,7 @@ export function MiniBar() {
   return (
     <div
       className="minibar"
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
       title={details}
       onDoubleClick={openMain}
       onContextMenu={openMenu}
@@ -369,17 +369,17 @@ export function MiniBar() {
           <>
             <div className="mb-row">
               <span className="mb-dot" />
-              <span className="mb-name" data-tauri-drag-region title={details}>
+              <span className="mb-name" title={details}>
                 {active.itemName}
               </span>
-              <span className={`mb-time${longSession ? " long" : ""}`} data-tauri-drag-region title={details}>
+              <span className={`mb-time${longSession ? " long" : ""}`} title={details}>
                 {fmtDurShort(elapsed)}
               </span>
               <button className="mb-stop" onClick={stop} title="停止（有挂起则自动恢复上一项）">
                 ■
               </button>
             </div>
-            <div className="mb-sub" data-tauri-drag-region title={details}>
+            <div className="mb-sub" title={details}>
               <span className="mb-sub-slot">{active.slotName}</span>
               <span className="mb-sub-dot">·</span>
               <span>今日 {fmtDurShort(todayLive)}</span>
@@ -404,11 +404,11 @@ export function MiniBar() {
           <>
             <div className="mb-row">
               <span className="mb-dot idle" />
-              <span className="mb-name muted" data-tauri-drag-region title={details}>
+              <span className="mb-name muted" title={details}>
                 空闲
               </span>
               {idleLabel && (
-                <span className="mb-time mb-idle-time" data-tauri-drag-region title={details}>
+                <span className="mb-time mb-idle-time" title={details}>
                   {idleLabel}
                 </span>
               )}
