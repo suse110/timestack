@@ -16,11 +16,19 @@ export interface MiniStackEntry {
   suspendedAt?: number | null;
 }
 
-/** 右键菜单里可一键切换的方块当前项 */
-export interface MiniSwitchItem {
+/** 二级菜单里的一个子项 */
+export interface MiniMenuItem {
+  itemName: string;
+  state: "active" | "suspended" | "normal";
+  /** 挂起项已累计的时长，用于菜单里的 ⏸ 文案 */
+  suspendedMs?: number;
+}
+
+/** 右键菜单的一级项：一个方块 + 它的全部可见子项 */
+export interface MiniSlotMenu {
   slotId: string;
   slotName: string;
-  itemName: string;
+  items: MiniMenuItem[];
 }
 
 /** 主窗广播过来的状态（ts-state 事件），迷你条只显示不持有状态 */
@@ -28,8 +36,8 @@ export interface MiniState {
   theme?: ThemeName;
   active: Pick<ActiveTask, "slotId" | "slotName" | "itemName" | "startMs" | "accumulatedMs"> | null;
   stack: MiniStackEntry[];
-  /** 每个方块当前滚轮停的子项（不含正在计时的方块） */
-  switchTo?: MiniSwitchItem[];
+  /** 方块 → 子项两级菜单的完整数据 */
+  slotMenu?: MiniSlotMenu[];
   /** 当前方块的子项数 > 1，才允许「完成并归档」 */
   canDone?: boolean;
 }
@@ -40,18 +48,26 @@ interface MiniSnapshot {
   slots?: Slot[];
 }
 
-/** 与 core.currentItem 同一口径：跳过已完成项，夹住滚动下标 */
-function currentItemOf(slot: Pick<Slot, "items" | "index">): string {
-  const list = slot.items.filter((it) => !it.done);
-  const idx = Math.max(0, Math.min(slot.index, list.length - 1));
-  return list[idx]?.text ?? "";
-}
-
-function switchItemsOf(slots: Slot[], activeSlotId?: string): MiniSwitchItem[] {
-  return slots
-    .filter((sl) => sl.id !== activeSlotId)
-    .map((sl) => ({ slotId: sl.id, slotName: sl.name, itemName: currentItemOf(sl) }))
-    .filter((x) => x.itemName);
+/** 从快照拼出与主窗广播同构的「方块 → 子项」菜单数据 */
+function slotMenuOf(slots: Slot[], active: MiniState["active"], stack: MiniStackEntry[]): MiniSlotMenu[] {
+  return slots.map((sl) => {
+    const suspended = stack.filter((e) => e.slotId === sl.id);
+    return {
+      slotId: sl.id,
+      slotName: sl.name,
+      items: sl.items
+        .filter((it) => !it.done)
+        .map((it) => {
+          const live = active?.slotId === sl.id && active.itemName === it.text;
+          const susp = suspended.find((e) => e.itemName === it.text);
+          return {
+            itemName: it.text,
+            state: live ? ("active" as const) : susp ? ("suspended" as const) : ("normal" as const),
+            suspendedMs: susp?.accumulatedMs ?? 0,
+          };
+        }),
+    };
+  });
 }
 
 /**
@@ -76,10 +92,7 @@ export function MiniBar() {
           setSt({
             active,
             stack: snap.stack ?? [],
-            // 与主窗广播同一口径：有挂起项的方块从「恢复挂起」进入，不在「切换到」里重复列
-            switchTo: switchItemsOf(snap.slots ?? [], active?.slotId).filter(
-              (x) => !(snap.stack ?? []).some((e) => e.slotId === x.slotId),
-            ),
+            slotMenu: slotMenuOf(snap.slots ?? [], active, snap.stack ?? []),
             canDone: !!activeSlot && activeSlot.items.filter((it) => !it.done).length > 1,
           });
         }
@@ -121,21 +134,23 @@ export function MiniBar() {
   };
 
   /**
-   * 右键菜单：只用「不打开主窗就做不了、或明显更慢」的动作。
+   * 右键菜单：每个方块一个子菜单，里面列出它的全部子项。
    * 必须用原生菜单——窗口只有 280×48，HTML 菜单会被窗口边界裁掉。
+   * 所有动作都转发回主窗执行（mini-start / mini-done），迷你条自己不碰状态。
    */
   const openMenu = async (e: ReactMouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (!("__TAURI_INTERNALS__" in window)) return;
     try {
-      const [{ Menu, MenuItem, PredefinedMenuItem }, { LogicalPosition }] = await Promise.all([
+      const [{ Menu, MenuItem, PredefinedMenuItem, Submenu }, { LogicalPosition }] = await Promise.all([
         import("@tauri-apps/api/menu"),
         import("@tauri-apps/api/dpi"),
       ]);
       type Entry =
         | Awaited<ReturnType<typeof MenuItem.new>>
-        | Awaited<ReturnType<typeof PredefinedMenuItem.new>>;
+        | Awaited<ReturnType<typeof PredefinedMenuItem.new>>
+        | Awaited<ReturnType<typeof Submenu.new>>;
       const items: Entry[] = [];
       const active = st?.active ?? null;
 
@@ -148,41 +163,50 @@ export function MiniBar() {
         );
       }
 
-      const switchTo = (st?.switchTo ?? []).filter((x) => x.slotId !== active?.slotId);
-      if (switchTo.length) {
+      // 一级 = 方块，二级 = 该方块的全部可见子项
+      const slotMenu = st?.slotMenu ?? [];
+      if (slotMenu.length) {
         items.push(await PredefinedMenuItem.new({ item: "Separator" }));
         items.push(
-          await PredefinedMenuItem.new({ item: "SectionHeader", text: active ? "切换到" : "开始计时" }),
+          await PredefinedMenuItem.new({ item: "SectionHeader", text: active ? "切换子项" : "开始计时" }),
         );
-        for (const s of switchTo.slice(0, 8)) {
-          items.push(
-            await MenuItem.new({
-              text: `${s.slotName} · ${s.itemName}`,
-              action: () => {
-                void emit("mini-switch", s.slotId);
-              },
-            }),
-          );
-        }
       }
-
-      const stack = st?.stack ?? [];
-      if (stack.length) {
-        items.push(await PredefinedMenuItem.new({ item: "Separator" }));
-        items.push(
-          await PredefinedMenuItem.new({ item: "SectionHeader", text: `恢复挂起（${stack.length}）` }),
-        );
-        // 最近挂起的排前面（栈顶优先）
-        for (const s of [...stack].reverse().slice(0, 6)) {
-          items.push(
-            await MenuItem.new({
-              text: `⏸ ${s.itemName} · ${fmtDurShort(s.accumulatedMs)}`,
-              action: () => {
-                void emit("mini-resume", s.sessionId);
-              },
-            }),
-          );
+      for (const slot of slotMenu) {
+        const live = slot.items.some((it) => it.state === "active");
+        const held = !live && slot.items.some((it) => it.state === "suspended");
+        const children: Entry[] = [];
+        for (const it of slot.items) {
+          if (it.state === "active") {
+            children.push(await MenuItem.new({ text: `● ${it.itemName} · 进行中`, enabled: false }));
+          } else if (it.state === "suspended") {
+            children.push(
+              await MenuItem.new({
+                text: `⏸ ${it.itemName} · ${fmtDurShort(it.suspendedMs ?? 0)}`,
+                action: () => {
+                  void emit("mini-start", { slotId: slot.slotId, itemName: it.itemName });
+                },
+              }),
+            );
+          } else {
+            children.push(
+              await MenuItem.new({
+                text: it.itemName,
+                action: () => {
+                  void emit("mini-start", { slotId: slot.slotId, itemName: it.itemName });
+                },
+              }),
+            );
+          }
         }
+        if (!children.length) {
+          children.push(await MenuItem.new({ text: "（没有可计时的子项）", enabled: false }));
+        }
+        items.push(
+          await Submenu.new({
+            text: `${live ? "●" : held ? "⏸" : "　"} ${slot.slotName}`,
+            items: children,
+          }),
+        );
       }
 
       if (active && st?.canDone) {
@@ -232,7 +256,7 @@ export function MiniBar() {
     <div
       className="minibar"
       data-tauri-drag-region
-      title="双击打开主窗口 · 右键切换任务"
+      title="双击打开主窗口 · 右键选择子项"
       onDoubleClick={openMain}
       onContextMenu={openMenu}
     >

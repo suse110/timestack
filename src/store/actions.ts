@@ -45,7 +45,15 @@ function maybeBackfill(core: TimeStackCore, ui: UiApi) {
 
 /** 统一的「点按方块」入口：改状态、放音效、提示、按需弹出补时浮条 */
 export function tapSlot(core: TimeStackCore, ui: UiApi, slotId: string, mode: "interrupt" | "switch" = "interrupt"): TapResult {
-  const res = core.tap(slotId, mode);
+  return applyTap(core, ui, core.tap(slotId, mode));
+}
+
+/** 按「方块 + 子项名」精确开始/恢复（迷你条多级菜单用） */
+export function tapItemSlot(core: TimeStackCore, ui: UiApi, slotId: string, itemName: string): TapResult {
+  return applyTap(core, ui, core.tapItem(slotId, itemName));
+}
+
+function applyTap(core: TimeStackCore, ui: UiApi, res: TapResult): TapResult {
   switch (res.type) {
     case "start":
       sfx.start();

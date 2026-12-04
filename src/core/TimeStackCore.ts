@@ -419,6 +419,84 @@ export class TimeStackCore {
   }
 
   /**
+   * 按「方块 + 子项名」精确开始/恢复，供迷你条多级菜单使用。
+   * 与 tap 的区别：不依赖滚轮当前项，可以直接选中任意子项；
+   * 仍沿用同一套语义：同方块不足 1 分钟原地改名、打断入栈、挂起项恢复原 session。
+   */
+  tapItem(slotId: string, itemName: string): TapResult {
+    const now = this.now();
+    const slot = this.getSlot(slotId);
+    if (!slot) return { type: "noop" };
+    const list = this.visibleItems(slot);
+    const targetIdx = list.findIndex((it) => it.text === itemName);
+    if (targetIdx < 0) return { type: "noop" };
+
+    // 1. 选中的就是正在计时的同一项 → 按停止处理（菜单里该项是禁用的，这里只做兜底）
+    if (this.active && this.active.slotId === slotId && this.active.itemName === itemName) {
+      const finished = this.commitActive(now, true);
+      if (this.stack.length > 0) {
+        const resumed = this.resumeEntry(this.stack.pop()!, now);
+        this.emit();
+        return { type: "stop_and_resume", finished, resumed };
+      }
+      this.emit();
+      return { type: "stop", finished };
+    }
+
+    // 2. 目标在挂起栈里 → 优先恢复它（即使同方块还挂着别的子项）
+    const si = this.stack.findIndex((e) => e.slotId === slotId && e.itemName === itemName);
+    if (si !== -1) {
+      this.pushCurrent(now);
+      const resumed = this.resumeEntry(this.stack.splice(si, 1)[0], now);
+      this.emit();
+      return { type: "resume", active: resumed };
+    }
+
+    // 滚轮跟着菜单选择走，主窗的方块状态与迷你条保持一致
+    slot.index = targetIdx;
+
+    // 3. 同方块、不足 1 分钟 → 原地改名，不产生切片（与 tap 一致）
+    if (this.active && this.active.slotId === slotId) {
+      const elapsed = now - this.active.startMs;
+      if (elapsed < AMEND_WINDOW_MS) {
+        const oldName = this.active.itemName;
+        this.active.itemName = itemName;
+        this.emit();
+        return { type: "amend", oldName, newName: itemName };
+      }
+    }
+
+    // 4. 开始目标子项；有其他任务在跑就先压栈
+    const target = list[targetIdx];
+    if (this.active) {
+      const interrupted = { ...this.active };
+      this.pushCurrent(now);
+      this.active = {
+        slotId,
+        slotName: slot.name,
+        itemName,
+        sessionId: this.newSessionId(),
+        startMs: now,
+        accumulatedMs: 0,
+        note: target.note ?? "",
+      };
+      this.emit();
+      return { type: "interrupt", interrupted, active: this.active };
+    }
+    this.active = {
+      slotId,
+      slotName: slot.name,
+      itemName,
+      sessionId: this.newSessionId(),
+      startMs: now,
+      accumulatedMs: 0,
+      note: target.note ?? "",
+    };
+    this.emit();
+    return { type: "start", active: this.active };
+  }
+
+  /**
    * 把正在计时的任务在 atMs 处断开：[startMs, atMs] 落盘，计时从 resumeAtMs 继续（同 session）。
    * 用于「离座归来丢弃离开时间」：atMs = 离座时刻，resumeAtMs = 归来时刻。
    * 断开后同一 session 分成两段 → 打断统计自动 +1。

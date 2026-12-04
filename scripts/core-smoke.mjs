@@ -302,5 +302,33 @@ check("clearRange 跨界段截短保留区间外", !!jiaAfter && jiaAfter.startM
 check("clearRange 区间外整段保留", c11.segments.filter((r) => r.itemName === "长段").length === 2);
 check("clearRange 可撤销", typeof c11.peekUndo()?.label === "string");
 
+// 25. tapItem：按「方块 + 子项」精确启动/恢复（迷你条多级菜单）
+const c12 = new m.TimeStackCore(() => clock);
+c12.load(m.emptySnapshot());
+// 滚轮停在别的子项上，tapItem 仍应命中选择的名字
+c12.setSlotIndex("dev", 1);
+const t25a = c12.tapItem("dev", "主线开发");
+check("tapItem 精确启动指定子项（不看滚轮）", t25a.type === "start" && c12.active.itemName === "主线开发" && c12.currentItem(c12.slots.find((s) => s.id === "dev")).text === "主线开发");
+check("tapItem 未知子项返回 noop", c12.tapItem("dev", "不存在的子项").type === "noop");
+adv(5);
+const t25b = c12.tapItem("interrupt", "同事答疑");
+check("tapItem 打断时旧项入栈", t25b.type === "interrupt" && c12.stack.length === 1 && c12.stack[0].itemName === "主线开发");
+adv(3);
+const sess25 = c12.stack[0].sessionId;
+const t25c = c12.tapItem("dev", "主线开发");
+check("tapItem 选中挂起项恢复原 session", t25c.type === "resume" && c12.active.sessionId === sess25 && c12.stack.length === 1 && c12.stack[0].itemName === "同事答疑");
+const segsBefore25 = c12.segments.length;
+const t25d = c12.tapItem("dev", "修 Bug / 技术债");
+check("tapItem 同方块不足 1 分钟原地改名", t25d.type === "amend" && c12.active.itemName === "修 Bug / 技术债" && c12.segments.length === segsBefore25);
+const t25e = c12.tapItem("dev", "修 Bug / 技术债");
+check("tapItem 选中当前项即停止并恢复挂起", t25e.type === "stop_and_resume" && c12.active.itemName === "同事答疑" && c12.stack.length === 0);
+// 有挂起项时启动另一个方块的子项：只入栈，不误恢复栈里的项
+adv(2);
+c12.tapItem("dev", "修 Bug / 技术债");
+adv(2);
+const stackBefore25 = c12.stack.length;
+const t25f = c12.tapItem("study", "看技术书");
+check("tapItem 有挂起项时启动别的子项保留围栈", t25f.type === "interrupt" && c12.active.itemName === "看技术书" && c12.stack.length === stackBefore25 + 1 && c12.stack[0].itemName === "同事答疑");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
