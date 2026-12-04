@@ -372,7 +372,7 @@ fn app_usage(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, Str
         .prepare(
             "SELECT app, SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)) AS ms
              FROM app_events WHERE afk = 0 AND start_ms < ?2 AND end_ms > ?1
-             GROUP BY app ORDER BY ms DESC LIMIT 15",
+             GROUP BY app ORDER BY ms DESC LIMIT 50",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -391,7 +391,60 @@ fn app_usage(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, Str
             |r| r.get(0),
         )
         .unwrap_or(0);
-    Ok(json!({ "apps": apps, "afkMs": afk_ms }))
+    // 常用窗口标题：只在用户开启「记录窗口标题」后才有数据
+    let mut titles = Vec::new();
+    let mut tstmt = conn
+        .prepare(
+            "SELECT app, title, SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)) AS ms
+             FROM app_events
+             WHERE afk = 0 AND start_ms < ?2 AND end_ms > ?1 AND TRIM(title) <> ''
+             GROUP BY app, title ORDER BY ms DESC LIMIT 20",
+        )
+        .map_err(|e| e.to_string())?;
+    let trows = tstmt
+        .query_map(params![start_ms, end_ms], |r| {
+            Ok(json!({
+                "app": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "ms": r.get::<_, i64>(2)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    for row in trows {
+        titles.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(json!({ "apps": apps, "afkMs": afk_ms, "titles": titles }))
+}
+
+/// 区间内的前台程序时间线：按事件返回，前端按本地日期画成条形图。
+/// 只取最近 8000 段（单日/周视图远小于这个量级），避免年视图把大 JSON 推给前端。
+#[tauri::command]
+fn app_timeline(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT MAX(start_ms, ?1) AS s, MIN(end_ms, ?2) AS e, app, title, afk
+             FROM app_events WHERE start_ms < ?2 AND end_ms > ?1
+             ORDER BY start_ms DESC LIMIT 8000",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![start_ms, end_ms], |r| {
+            Ok(json!({
+                "startMs": r.get::<_, i64>(0)?,
+                "endMs": r.get::<_, i64>(1)?,
+                "app": r.get::<_, String>(2)?,
+                "title": r.get::<_, String>(3)?,
+                "afk": r.get::<_, i64>(4)? != 0,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut segments = Vec::new();
+    for row in rows {
+        segments.push(row.map_err(|e| e.to_string())?);
+    }
+    segments.reverse();
+    Ok(json!({ "segments": segments }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -466,7 +519,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
             companion_start, companion_stop, companion_state, companion_appusage,
-            appfocus_set, app_usage
+            appfocus_set, app_usage, app_timeline
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；
         // S（停止当前计时）要动状态机，转发事件给前端处理——主窗隐藏时也有效

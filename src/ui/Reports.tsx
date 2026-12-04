@@ -1,7 +1,8 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
-import { DAY, dateKey, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { DAY, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 
@@ -32,9 +33,11 @@ export function Reports() {
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
   const [search, setSearch] = useState("");
-  const [apps, setApps] = useState<{ app: string; ms: number }[]>([]);
+  const [apps, setApps] = useState<AppMs[]>([]);
   const [afkMs, setAfkMs] = useState(0);
-  const [taskApps, setTaskApps] = useState<{ app: string; ms: number }[]>([]);
+  const [titles, setTitles] = useState<AppTitle[]>([]);
+  const [timeline, setTimeline] = useState<AppTimelineSegment[]>([]);
+  const [taskApps, setTaskApps] = useState<AppMs[]>([]);
 
   const range = (() => {
     const d = new Date(anchor);
@@ -103,7 +106,10 @@ export function Reports() {
   };
 
 
-  // 程序使用：今日排行 + 当前任务（同一 sessionId 的所有段合并统计）；每 30 秒刷新一次
+  // 程序使用：跟随报表区间（排行 / 窗口标题 / 分类 / 时间线）；每 30 秒刷新一次
+  const rangeStart = range.startMs;
+  const rangeEnd = range.endMs;
+  const showTimeline = Math.round((rangeEnd - rangeStart) / DAY) <= 31;
   const activeSession = core.active?.sessionId ?? null;
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
@@ -111,22 +117,47 @@ export function Reports() {
     const load = async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const r = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
-          startMs: startOfDay(Date.now()),
-          endMs: Date.now(),
+        const end = Math.min(rangeEnd, Date.now());
+        if (end <= rangeStart) {
+          if (!dead) {
+            setApps([]);
+            setTitles([]);
+            setAfkMs(0);
+            setTimeline([]);
+            setTaskApps([]);
+          }
+          return;
+        }
+        const r = await invoke<{ apps: AppMs[]; afkMs: number; titles?: AppTitle[] }>("app_usage", {
+          startMs: rangeStart,
+          endMs: end,
         });
         if (dead) return;
         setApps(r.apps);
         setAfkMs(r.afkMs);
+        setTitles(r.titles ?? []);
+        if (showTimeline) {
+          const tl = await invoke<{ segments: AppTimelineSegment[] }>("app_timeline", {
+            startMs: rangeStart,
+            endMs: end,
+          });
+          if (!dead) setTimeline(tl.segments);
+        } else if (!dead) {
+          setTimeline([]);
+        }
         if (activeSession) {
-          const segs = core.segments.filter((s) => s.sessionId === activeSession);
+          const nowMs = Date.now();
+          const inRange = rangeStart <= nowMs && rangeEnd > nowMs;
           const acc = new Map<string, number>();
-          for (const sg of segs) {
-            const r2 = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
-              startMs: sg.startMs,
-              endMs: Math.min(sg.endMs, Date.now()),
-            });
-            for (const a of r2.apps) acc.set(a.app, (acc.get(a.app) ?? 0) + a.ms);
+          if (inRange) {
+            const segs = core.segments.filter((s) => s.sessionId === activeSession);
+            for (const sg of segs) {
+              const r2 = await invoke<{ apps: AppMs[] }>("app_usage", {
+                startMs: sg.startMs,
+                endMs: Math.min(sg.endMs, nowMs),
+              });
+              for (const a of r2.apps) acc.set(a.app, (acc.get(a.app) ?? 0) + a.ms);
+            }
           }
           if (!dead) {
             setTaskApps([...acc.entries()].map(([app, ms]) => ({ app, ms })).sort((a, b) => b.ms - a.ms).slice(0, 8));
@@ -144,7 +175,7 @@ export function Reports() {
       dead = true;
       clearInterval(t);
     };
-  }, [activeSession, core]);
+  }, [rangeStart, rangeEnd, showTimeline, activeSession, core]);
 
   return (
     <div className="reports" onContextMenu={reportsCtx}>
@@ -296,9 +327,19 @@ export function Reports() {
           )}
         </div>
 
+        {showTimeline && (
+          <div className="box wide">
+            <div className="box-title">
+              <span>程序时间线 · {noun}</span>
+              <span className="muted">斜纹 = 离座；颜色 = 程序分类</span>
+            </div>
+            <AppTimeline segments={timeline} startMs={rangeStart} endMs={rangeEnd} />
+          </div>
+        )}
+
         <div className="box">
           <div className="box-title">
-            <span>程序使用 · 今日</span>
+            <span>程序使用 · {noun}</span>
             <span className="muted">{afkMs > 0 ? `离座 ${fmtDur(afkMs)} 已排除` : "离座时段已排除"}</span>
           </div>
           <AppBars apps={apps} />
@@ -311,6 +352,28 @@ export function Reports() {
             </>
           )}
           {!apps.length && <div className="muted pad">暂无数据（需在设置里开启「程序使用记录」，跑几分钟后出现）</div>}
+        </div>
+
+        <div className="box">
+          <div className="box-title">
+            <span>常用窗口标题 · {noun}</span>
+            <span className="muted">仅存本地</span>
+          </div>
+          <TitleBars titles={titles} />
+          {!titles.length && (
+            <div className="muted pad">
+              {apps.length ? "没有窗口标题数据（设置里可开启「记录窗口标题」）" : "暂无数据"}
+            </div>
+          )}
+        </div>
+
+        <div className="box">
+          <div className="box-title">
+            <span>程序分类 · {noun}</span>
+            <span className="muted">按内置规则归并</span>
+          </div>
+          <CategoryBars apps={apps} />
+          {!apps.length && <div className="muted pad">暂无数据</div>}
         </div>
 
         <div className="box">
@@ -486,7 +549,7 @@ function YearHeatmap({ days, max }: { days: { dayStart: number; key: string; tot
 }
 
 /** 程序使用排行条（与打断复盘的条形样式同款） */
-function AppBars({ apps }: { apps: { app: string; ms: number }[] }) {
+function AppBars({ apps }: { apps: AppMs[] }) {
   const max = Math.max(1, ...apps.map((a) => a.ms));
   return (
     <div>
@@ -501,6 +564,100 @@ function AppBars({ apps }: { apps: { app: string; ms: number }[] }) {
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** 常用窗口标题：同一程序 + 标题聚合，展示占用的时长 */
+function TitleBars({ titles }: { titles: AppTitle[] }) {
+  const max = Math.max(1, ...titles.map((t) => t.ms));
+  return (
+    <div>
+      {titles.slice(0, 12).map((t, i) => (
+        <div key={`${t.app}|${t.title}|${i}`} className="bar-row">
+          <div className="bar-meta">
+            <span className="title-name" title={`${t.app} · ${t.title}`}>
+              {t.title}
+              <span className="muted"> · {t.app}</span>
+            </span>
+            <span className="mono muted">{fmtDur(t.ms)}</span>
+          </div>
+          <div className="bar-track">
+            <i style={{ width: `${(t.ms / max) * 100}%`, background: "var(--accent-blue-mid)" }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 程序分类：把前台程序按内置规则归并成开发 / 浏览 / 沟通等大类 */
+function CategoryBars({ apps }: { apps: AppMs[] }) {
+  const totals = categoryTotals(apps);
+  return (
+    <div>
+      {totals.map(({ cat, ms, pct }) => (
+        <div key={cat.id} className="bar-row">
+          <div className="bar-meta">
+            <span>
+              <i className="cat-dot" style={{ background: cat.color }} />
+              {cat.name}
+            </span>
+            <span className="mono muted">
+              {fmtDur(ms)} · {Math.round(pct * 100)}%
+            </span>
+          </div>
+          <div className="bar-track">
+            <i style={{ width: `${pct * 100}%`, background: cat.color }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 前台程序时间线：每天一条 24 小时轨道，按事件画色块（离座画斜纹） */
+function AppTimeline({ segments, startMs, endMs }: { segments: AppTimelineSegment[]; startMs: number; endMs: number }) {
+  const days = eachDay(startMs, endMs).filter((day) => segments.some((s) => s.endMs > day && s.startMs < Math.min(day + DAY, endMs)));
+  if (!days.length) return <div className="muted pad">暂无前台程序时间线（需开启「程序使用记录」并运行一段时间）</div>;
+  return (
+    <div className="app-timeline">
+      {days.map((day) => {
+        const dayEnd = Math.min(day + DAY, endMs);
+        const span = Math.max(1, dayEnd - day);
+        const rows = segments.filter((s) => s.endMs > day && s.startMs < dayEnd);
+        return (
+          <div className="app-tl-row" key={day}>
+            <span className="app-tl-day">{dateKey(day).slice(5)}</span>
+            <div className="app-tl-track">
+              {rows.map((s, i) => {
+                const a = Math.max(s.startMs, day);
+                const b = Math.min(s.endMs, dayEnd);
+                const cat = appCategory(s.app);
+                return (
+                  <i
+                    key={i}
+                    className={s.afk ? "afk" : ""}
+                    style={{
+                      left: `${((a - day) / span) * 100}%`,
+                      width: `${Math.max(0.15, ((b - a) / span) * 100)}%`,
+                      background: s.afk ? undefined : cat.color,
+                    }}
+                    title={`${fmtClock(a)}–${fmtClock(b)} ${s.afk ? "离座" : `${s.app}${s.title ? ` · ${s.title}` : ""}`}`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      <div className="app-tl-axis">
+        <span>00:00</span>
+        <span>06:00</span>
+        <span>12:00</span>
+        <span>18:00</span>
+        <span>24:00</span>
+      </div>
     </div>
   );
 }

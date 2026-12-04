@@ -2643,6 +2643,67 @@ select.field:focus {
   height: 100%;
   border-radius: 4px;
 }
+.title-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title-name .muted {
+  font-size: 10.5px;
+}
+.cat-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.app-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.app-tl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-tl-day {
+  width: 42px;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.app-tl-track {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  background: var(--well);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.app-tl-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.app-tl-track i.afk {
+  background: repeating-linear-gradient(135deg, var(--line-strong) 0 3px, transparent 3px 6px);
+  opacity: 0.8;
+}
+.app-tl-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 50px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
 .note-row {
   display: grid;
   grid-template-columns: 120px 180px 1fr;

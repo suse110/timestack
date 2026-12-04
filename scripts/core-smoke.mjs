@@ -14,7 +14,8 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/defaults";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/report";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/insight";
-   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";`,
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
 const built = readdirSync(dir).find((f) => /\.(m?js)$/.test(f));
@@ -370,6 +371,24 @@ c15.tapItem("dev", x15.text);
 adv(2);
 const done15 = c15.markItemDone("dev", x15.id);
 check("完成正在计时的项会先停止", done15?.id === x15.id && c15.active === null);
+
+// 28. 程序分类：按 exe 归并，未知落到「其他」
+check("已知程序归入开发类", m.appCategory("Code.exe").name === "开发");
+check("未知程序归入其他", m.appCategory("mystery.exe").name === "其他");
+const cats28 = m.categoryTotals([
+  { app: "chrome.exe", ms: 60000 },
+  { app: "msedge.exe", ms: 60000 },
+  { app: "code.exe", ms: 180000 },
+]);
+check(
+  "分类按时长降序且百分比正确",
+  cats28.length === 2 &&
+    cats28[0].cat.name === "开发" &&
+    cats28[0].ms === 180000 &&
+    Math.round(cats28[0].pct * 100) === 60 &&
+    cats28[1].cat.name === "浏览" &&
+    Math.round(cats28[1].pct * 100) === 40,
+);
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
