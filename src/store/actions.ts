@@ -124,3 +124,15 @@ export function markDone(core: TimeStackCore, ui: UiApi, slotId: string) {
     ui.toast("方块至少保留一条子项");
   }
 }
+
+/** 按子项 id 精确完成（今日计划用，不依赖滚轮当前项） */
+export function markItemDone(core: TimeStackCore, ui: UiApi, slotId: string, itemId: string) {
+  const d = core.markItemDone(slotId, itemId);
+  if (d) {
+    sfx.done();
+    ui.toast(`已完成「${d.text}」`);
+  } else {
+    sfx.ui();
+    ui.toast("方块至少保留一条子项");
+  }
+}

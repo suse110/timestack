@@ -330,5 +330,48 @@ const stackBefore25 = c12.stack.length;
 const t25f = c12.tapItem("study", "看技术书");
 check("tapItem 有挂起项时启动别的子项保留围栈", t25f.type === "interrupt" && c12.active.itemName === "看技术书" && c12.stack.length === stackBefore25 + 1 && c12.stack[0].itemName === "同事答疑");
 
+// 26. 计划：日期、排序、清除与待选列表
+const c13 = new m.TimeStackCore(() => clock);
+c13.load(m.emptySnapshot());
+const dev13 = c13.getSlot("dev");
+const [itemA, itemB] = c13.visibleItems(dev13);
+check("计划加入当天", c13.planItem("dev", itemB.id, "2026-12-02", 9 * 60 + 30));
+const day13 = c13.plannedItems("2026-12-02");
+check("计划按时间排序", day13.length === 1 && day13[0].item.id === itemB.id && day13[0].item.plannedMin === 570);
+c13.planItem("dev", itemA.id, "2026-12-02", null);
+const day13b = c13.plannedItems("2026-12-02");
+check("无具体时间的计划排在有时间的后面", day13b.length === 2 && day13b[1].item.id === itemA.id && day13b[1].item.plannedMin === null);
+check("计划不串日期", c13.plannedItems("2026-12-03").length === 0);
+check("已排今天的项不在待选列表", !c13.unplannedItems("2026-12-02").some((x) => x.item.id === itemA.id));
+check("已排其他日期的项仍可拉进今天", c13.unplannedItems("2026-12-03").some((x) => x.item.id === itemA.id));
+c13.planItem("dev", itemA.id, null);
+check("清除计划", c13.plannedItems("2026-12-02").length === 1 && !("plannedDate" in itemA));
+// 已完成的计划沉到底部
+c13.planItem("dev", itemA.id, "2026-12-02", 8 * 60);
+c13.markCurrentDone("dev");
+const day13c = c13.plannedItems("2026-12-02");
+check("已完成的计划排在未完成之后", day13c.length === 2 && day13c[0].item.id === itemB.id && day13c[1].item.done);
+check("已完成项不能再加入计划", !c13.planItem("dev", itemA.id, "2026-12-02", 600));
+
+// 27. markItemDone：按 id 精确完成，不依赖滚轮
+const c14 = new m.TimeStackCore(() => clock);
+c14.load(m.emptySnapshot());
+const dev14 = c14.getSlot("dev");
+const [a14, b14] = c14.visibleItems(dev14);
+c14.planItem("dev", b14.id, "2026-12-02", 600);
+const done14 = c14.markItemDone("dev", b14.id);
+check("按 id 完成指定计划项", done14?.id === b14.id && b14.done === true && !!b14.doneAt);
+check("完成指定项不影响同方块其他项", a14.done === false && c14.visibleItems(dev14).length === 1);
+check("最后一条不能完成", c14.markItemDone("dev", a14.id) === null && a14.done === false);
+
+const c15 = new m.TimeStackCore(() => clock);
+c15.load(m.emptySnapshot());
+const dev15 = c15.getSlot("dev");
+const [x15] = c15.visibleItems(dev15);
+c15.tapItem("dev", x15.text);
+adv(2);
+const done15 = c15.markItemDone("dev", x15.id);
+check("完成正在计时的项会先停止", done15?.id === x15.id && c15.active === null);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

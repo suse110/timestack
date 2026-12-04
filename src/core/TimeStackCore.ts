@@ -163,6 +163,40 @@ export class TimeStackCore {
     return slot.items.filter((it) => !it.done);
   }
 
+  /** 某天计划里的子项（含已完成，供 UI 显示完成度）。
+   *  排序：未完成在前；有具体时间的按时间升序，无时间的按方块顺序、子项顺序。 */
+  plannedItems(date: string): { slot: Slot; item: SubItem }[] {
+    const rows: Array<{ slot: Slot; item: SubItem; si: number; ii: number }> = [];
+    this.slots.forEach((slot, si) => {
+      slot.items.forEach((item, ii) => {
+        if (item.plannedDate === date) rows.push({ slot, item, si, ii });
+      });
+    });
+    rows.sort((a, b) => {
+      if (a.item.done !== b.item.done) return a.item.done ? 1 : -1;
+      const am = a.item.plannedMin;
+      const bm = b.item.plannedMin;
+      const aHas = typeof am === "number";
+      const bHas = typeof bm === "number";
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (aHas && bHas && am !== bm) return am - bm;
+      if (a.si !== b.si) return a.si - b.si;
+      return a.ii - b.ii;
+    });
+    return rows.map(({ slot, item }) => ({ slot, item }));
+  }
+
+  /** 某天还没排进计划的未完成子项（供「添加到今日计划」选择器；含已排到其他日期的项） */
+  unplannedItems(date: string): { slot: Slot; item: SubItem }[] {
+    const out: { slot: Slot; item: SubItem }[] = [];
+    for (const slot of this.slots) {
+      for (const item of this.visibleItems(slot)) {
+        if (item.plannedDate !== date) out.push({ slot, item });
+      }
+    }
+    return out;
+  }
+
   currentItem(slot: Slot): SubItem {
     const list = this.visibleItems(slot);
     const idx = Math.max(0, Math.min(slot.index, list.length - 1));
@@ -617,18 +651,15 @@ export class TimeStackCore {
     if (before !== slot.index) this.emit();
   }
 
-  /** 标记当前子项完成并归档；正在跑它时先停止 */
-  markCurrentDone(slotId: string): SubItem | null {
+  /** 标记指定子项完成并归档；正在跑它时先停止。至少保留一条可见子项。 */
+  markItemDone(slotId: string, itemId: string): SubItem | null {
     const slot = this.getSlot(slotId);
     if (!slot) return null;
     const list = this.visibleItems(slot);
+    const target = list.find((it) => it.id === itemId);
+    if (!target) return null;
     if (list.length <= 1) return null; // 至少留一条可计时的
-    if (this.active && this.active.slotId === slotId && this.isPreviewingOther(slotId)) {
-      this.bounceBack(slotId);
-      return null;
-    }
-    if (this.active && this.active.slotId === slotId) this.tap(slotId);
-    const target = this.currentItem(slot);
+    if (this.active && this.active.slotId === slotId && this.active.itemName === target.text) this.tap(slotId);
     target.done = true;
     target.doneAt = this.now();
     slot.index = Math.max(0, Math.min(slot.index, this.visibleItems(slot).length - 1));
@@ -637,6 +668,17 @@ export class TimeStackCore {
     if (si !== -1) this.stack.splice(si, 1);
     this.emit();
     return target;
+  }
+
+  /** 标记当前子项完成并归档；正在跑它时先停止 */
+  markCurrentDone(slotId: string): SubItem | null {
+    const slot = this.getSlot(slotId);
+    if (!slot) return null;
+    if (this.active && this.active.slotId === slotId && this.isPreviewingOther(slotId)) {
+      this.bounceBack(slotId);
+      return null;
+    }
+    return this.markItemDone(slotId, this.currentItem(slot).id);
   }
 
   renameItem(slotId: string, itemId: string, text: string) {
@@ -651,6 +693,24 @@ export class TimeStackCore {
     if (this.active && this.active.slotId === slotId && this.active.itemName === old) this.active.itemName = clean;
     for (const e of this.stack) if (e.slotId === slotId && e.itemName === old) e.itemName = clean;
     this.emit();
+  }
+
+  /** 把子项排进某天计划（date=null 表示清除）。min 为当天 0 点起的分钟数，null 表示不排具体时间。 */
+  planItem(slotId: string, itemId: string, date: string | null, min: number | null = null): boolean {
+    const slot = this.getSlot(slotId);
+    const item = slot?.items.find((it) => it.id === itemId);
+    if (!slot || !item) return false;
+    if (date && item.done) return false;
+    if (date) {
+      item.plannedDate = date;
+      item.plannedMin =
+        typeof min === "number" && Number.isFinite(min) ? Math.max(0, Math.min(1439, Math.round(min))) : null;
+    } else {
+      delete item.plannedDate;
+      delete item.plannedMin;
+    }
+    this.emit();
+    return true;
   }
 
   /** 在方块里加一条子项。toFront 时放到滚轮最前并选中。

@@ -1,6 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { core } from "../store";
-import { DAY, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
+import { markItemDone, tapItemSlot } from "../store/actions";
+import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
 import type { Segment } from "../core/types";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
@@ -28,9 +29,14 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
   const now = useNow();
   const [detailOpen, setDetailOpen] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
+  const [showPlanDone, setShowPlanDone] = useState(false);
 
   const isToday = dayStart === startOfDay(now);
   const rangeEnd = isToday ? now : dayStart + DAY;
+  const planDate = dateKey(dayStart);
+  const planned = isToday ? c.plannedItems(planDate) : [];
+  const plannedOpen = planned.filter(({ item }) => !item.done);
+  const plannedDone = planned.filter(({ item }) => item.done);
   const list = c.allSegmentsInRange(dayStart, rangeEnd);
   const gaps = findGaps(list, list[0]?.startMs ?? dayStart, rangeEnd);
   const gapMs = gaps.reduce((s, g) => s + (g.endMs - g.startMs), 0);
@@ -81,11 +87,45 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
     return best;
   };
 
+  /** 计划时间：分钟数 ↔ <input type="time"> 的 HH:MM */
+  const planTimeValue = (min?: number | null) => {
+    if (typeof min !== "number" || !Number.isFinite(min) || min < 0 || min > 1439) return "";
+    return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  };
+  const setPlanTime = (slotId: string, itemId: string, value: string) => {
+    if (!value) {
+      c.planItem(slotId, itemId, planDate, null);
+      return;
+    }
+    const [h, m] = value.split(":").map(Number);
+    c.planItem(slotId, itemId, planDate, Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null);
+  };
+
+  /** 「＋ 添加」：从所有未完成子项里挑一条拉进今日计划 */
+  const openPlanPicker = (e: MouseEvent) => {
+    const candidates = c.unplannedItems(planDate);
+    if (!candidates.length) {
+      ui.toast("没有可添加的子项；先在方块里加一条任务");
+      return;
+    }
+    const items: (CtxItem | "sep")[] = candidates.map(({ slot, item }) => {
+      const otherDay = item.plannedDate && item.plannedDate !== planDate ? `（已排 ${item.plannedDate.slice(5)}）` : "";
+      return {
+        label: `${slot.name} · ${item.text}${otherDay}`,
+        fn: () => {
+          c.planItem(slot.id, item.id, planDate, null);
+          ui.toast(`已加入今日计划：${item.text}`);
+        },
+      };
+    });
+    ui.openCtx(e.clientX, e.clientY, "添加到今日计划", items);
+  };
+
   /** 今天页空白处右键：补录空白 / 清空这一天；具体行和片段有自己的菜单 */
   const todayCtx = (e: MouseEvent) => {
     e.preventDefault();
     const el = e.target as HTMLElement;
-    if (el.closest(".sum-row, .seg-row, .ribbon, .gap-tip, .sum-slot, .pane-head, button, input, select, textarea, a")) return;
+    if (el.closest(".sum-row, .seg-row, .ribbon, .gap-tip, .sum-slot, .pane-head, .plan, button, input, select, textarea, a")) return;
     const items: (CtxItem | "sep")[] = [];
     const lastGap = gaps[gaps.length - 1];
     if (lastGap) {
@@ -195,6 +235,107 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
       </div>
 
       <div className="today-scroll">
+        {isToday && (
+          <section className="plan" aria-label="今日计划">
+            <div className="plan-head">
+              <div className="plan-title">
+                今日计划
+                <span className="muted">
+                  {planned.length ? `${plannedDone.length}/${planned.length} 已完成` : "把想做的事拉进来"}
+                </span>
+              </div>
+              <div className="plan-tools">
+                {plannedDone.length > 0 && (
+                  <button className="mini" onClick={() => setShowPlanDone((v) => !v)}>
+                    {showPlanDone ? "收起已完成" : `已完成 ${plannedDone.length}`}
+                  </button>
+                )}
+                <button className="mini accent" onClick={openPlanPicker} title="从现有子项里选一条加入今天">
+                  ＋ 添加
+                </button>
+              </div>
+            </div>
+
+            {planned.length === 0 ? (
+              <div className="plan-empty">今天还没有计划。点「＋ 添加」选一条任务，到点直接开始计时。</div>
+            ) : plannedOpen.length === 0 && !showPlanDone ? (
+              <div className="plan-empty">今天的计划都完成了。</div>
+            ) : (
+              <div className="plan-list">
+                {[...plannedOpen, ...(showPlanDone ? plannedDone : [])].map(({ slot, item }) => {
+                  const live = c.active?.slotId === slot.id && c.active.itemName === item.text;
+                  const canComplete = c.visibleItems(slot).length > 1;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`plan-row${item.done ? " done" : ""}${live ? " live" : ""}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const ctx: (CtxItem | "sep")[] = [];
+                        if (item.plannedMin != null) {
+                          ctx.push({ label: "清除计划时间", fn: () => c.planItem(slot.id, item.id, planDate, null) });
+                        }
+                        if (!item.done) {
+                          if (canComplete) {
+                            ctx.push({ label: "✓ 标记完成", fn: () => markItemDone(c, ui, slot.id, item.id) });
+                          }
+                          ctx.push({ label: "▶ 开始计时", fn: () => tapItemSlot(c, ui, slot.id, item.text) });
+                        }
+                        if (ctx.length) ctx.push("sep");
+                        ctx.push({ label: "从今日计划移除", fn: () => c.planItem(slot.id, item.id, null) });
+                        ui.openCtx(e.clientX, e.clientY, item.text, ctx);
+                      }}
+                    >
+                      <input
+                        type="time"
+                        className="plan-time"
+                        value={planTimeValue(item.plannedMin)}
+                        disabled={item.done}
+                        onChange={(e) => setPlanTime(slot.id, item.id, e.target.value)}
+                        title="计划开始时间，可留空"
+                      />
+                      <i className="plan-dot" style={{ background: slot.accent }} />
+                      <span className="plan-name" title={item.text}>
+                        {item.text}
+                      </span>
+                      <span className="plan-slot">{slot.name}</span>
+                      {!item.done && (
+                        <button
+                          className="plan-check"
+                          disabled={!canComplete}
+                          title={canComplete ? "标记完成" : "方块至少保留一条子项"}
+                          aria-label={`完成 ${item.text}`}
+                          onClick={() => markItemDone(c, ui, slot.id, item.id)}
+                        >
+                          ✓
+                        </button>
+                      )}
+                      {item.done ? (
+                        <span className="plan-done-tag">已完成</span>
+                      ) : live ? (
+                        <span className="plan-live">● 进行中</span>
+                      ) : (
+                        <button className="mini accent" onClick={() => tapItemSlot(c, ui, slot.id, item.text)}>
+                          开始
+                        </button>
+                      )}
+                      <button
+                        className="plan-remove"
+                        title="从今日计划移除"
+                        aria-label={`从今日计划移除 ${item.text}`}
+                        onClick={() => c.planItem(slot.id, item.id, null)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {gapMs >= 5 * 60000 && (
           <div className="gap-tip">
             <span>有 {fmtDur(gapMs)} 未记录（斜纹处）</span>

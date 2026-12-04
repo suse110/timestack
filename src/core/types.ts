@@ -10,6 +10,10 @@ export interface SubItem {
   doneAt?: number;
   /** 快速加任务时用「#xxx」带上的备注；开始计时后随片段落盘 */
   note?: string;
+  /** 计划日期（本地 YYYY-MM-DD）；有值表示计划在这一天做 */
+  plannedDate?: string;
+  /** 计划开始分钟（0-1439，本地墙上时间）；null 表示当天做但不排具体时间 */
+  plannedMin?: number | null;
 }
 
 export interface Slot {
