@@ -2078,6 +2078,52 @@ select.field:focus {
   display: flex;
   gap: 6px;
 }
+.plan-new {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.plan-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.plan-input::placeholder {
+  color: var(--text-dim);
+}
+.plan-input:focus {
+  outline: none;
+  border-color: var(--run);
+}
+.plan-slot-pick {
+  flex-shrink: 0;
+  max-width: 120px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--well);
+  color: var(--text);
+  font-size: 11px;
+  color-scheme: dark;
+}
+:root[data-theme="paper"] .plan-slot-pick,
+:root[data-theme="mist"] .plan-slot-pick {
+  color-scheme: light;
+}
+@media (max-width: 560px) {
+  .plan-new {
+    flex-wrap: wrap;
+  }
+  .plan-input {
+    flex-basis: 100%;
+  }
+}
 .plan-empty {
   color: var(--text-muted);
   font-size: 11.5px;

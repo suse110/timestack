@@ -186,17 +186,6 @@ export class TimeStackCore {
     return rows.map(({ slot, item }) => ({ slot, item }));
   }
 
-  /** 某天还没排进计划的未完成子项（供「添加到今日计划」选择器；含已排到其他日期的项） */
-  unplannedItems(date: string): { slot: Slot; item: SubItem }[] {
-    const out: { slot: Slot; item: SubItem }[] = [];
-    for (const slot of this.slots) {
-      for (const item of this.visibleItems(slot)) {
-        if (item.plannedDate !== date) out.push({ slot, item });
-      }
-    }
-    return out;
-  }
-
   currentItem(slot: Slot): SubItem {
     const list = this.visibleItems(slot);
     const idx = Math.max(0, Math.min(slot.index, list.length - 1));

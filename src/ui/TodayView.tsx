@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { core } from "../store";
 import { markItemDone, tapItemSlot } from "../store/actions";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
@@ -30,6 +30,9 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
   const [detailOpen, setDetailOpen] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [showPlanDone, setShowPlanDone] = useState(false);
+  const [planText, setPlanText] = useState("");
+  const [planSlotId, setPlanSlotId] = useState("");
+  const planInputRef = useRef<HTMLInputElement>(null);
 
   const isToday = dayStart === startOfDay(now);
   const rangeEnd = isToday ? now : dayStart + DAY;
@@ -101,24 +104,35 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
     c.planItem(slotId, itemId, planDate, Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null);
   };
 
-  /** 「＋ 添加」：从所有未完成子项里挑一条拉进今日计划 */
-  const openPlanPicker = (e: MouseEvent) => {
-    const candidates = c.unplannedItems(planDate);
-    if (!candidates.length) {
-      ui.toast("没有可添加的子项；先在方块里加一条任务");
+  /** 新计划的默认归属方块：上次选的 → 正在计时的 → 杂务 → 第一个 */
+  const effectivePlanSlotId =
+    (planSlotId && c.getSlot(planSlotId) ? planSlotId : "") ||
+    (c.active && c.getSlot(c.active.slotId) ? c.active.slotId : "") ||
+    (c.getSlot("chore") ? "chore" : "") ||
+    c.slots[0]?.id ||
+    "";
+
+  /** 直接输入一条计划：同方块下同名未完成子项直接复用，否则新建后立即排进今天 */
+  const addPlan = (e: FormEvent) => {
+    e.preventDefault();
+    const text = planText.trim();
+    if (!text) return;
+    const slot = effectivePlanSlotId ? c.getSlot(effectivePlanSlotId) : undefined;
+    if (!slot) {
+      ui.toast("先在方块面板创建一个方块");
       return;
     }
-    const items: (CtxItem | "sep")[] = candidates.map(({ slot, item }) => {
-      const otherDay = item.plannedDate && item.plannedDate !== planDate ? `（已排 ${item.plannedDate.slice(5)}）` : "";
-      return {
-        label: `${slot.name} · ${item.text}${otherDay}`,
-        fn: () => {
-          c.planItem(slot.id, item.id, planDate, null);
-          ui.toast(`已加入今日计划：${item.text}`);
-        },
-      };
-    });
-    ui.openCtx(e.clientX, e.clientY, "添加到今日计划", items);
+    const existing = c.visibleItems(slot).find((it) => it.text === text);
+    const item = existing ?? c.addItem(slot.id, text);
+    if (!item) {
+      ui.toast("添加失败，请重试");
+      return;
+    }
+    const keepTime = existing?.plannedDate === planDate ? existing.plannedMin ?? null : null;
+    c.planItem(slot.id, item.id, planDate, keepTime);
+    setPlanText("");
+    ui.toast(`已加入今日计划：${item.text}`);
+    planInputRef.current?.focus();
   };
 
   /** 今天页空白处右键：补录空白 / 清空这一天；具体行和片段有自己的菜单 */
@@ -241,7 +255,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
               <div className="plan-title">
                 今日计划
                 <span className="muted">
-                  {planned.length ? `${plannedDone.length}/${planned.length} 已完成` : "把想做的事拉进来"}
+                  {planned.length ? `${plannedDone.length}/${planned.length} 已完成` : "写一条想做的事"}
                 </span>
               </div>
               <div className="plan-tools">
@@ -250,14 +264,39 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
                     {showPlanDone ? "收起已完成" : `已完成 ${plannedDone.length}`}
                   </button>
                 )}
-                <button className="mini accent" onClick={openPlanPicker} title="从现有子项里选一条加入今天">
-                  ＋ 添加
-                </button>
               </div>
             </div>
 
+            <form className="plan-new" onSubmit={addPlan}>
+              <input
+                ref={planInputRef}
+                className="plan-input"
+                value={planText}
+                onChange={(e) => setPlanText(e.target.value)}
+                placeholder="写一条今天想做的事，回车添加"
+                maxLength={80}
+                aria-label="新计划内容"
+              />
+              <select
+                className="plan-slot-pick"
+                value={effectivePlanSlotId}
+                onChange={(e) => setPlanSlotId(e.target.value)}
+                aria-label="归属方块"
+                title="开始计时时记到哪个方块"
+              >
+                {c.slots.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <button className="mini accent" type="submit" disabled={!planText.trim()}>
+                加入计划
+              </button>
+            </form>
+
             {planned.length === 0 ? (
-              <div className="plan-empty">今天还没有计划。点「＋ 添加」选一条任务，到点直接开始计时。</div>
+              <div className="plan-empty">今天还没有计划。在上面写一条，到点直接开始计时。</div>
             ) : plannedOpen.length === 0 && !showPlanDone ? (
               <div className="plan-empty">今天的计划都完成了。</div>
             ) : (
