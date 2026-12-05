@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use rusqlite::Connection;
 #[cfg(windows)]
 use tauri::Manager;
 
@@ -53,46 +54,43 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn flush_update(db: &crate::Db, pend: &Pending, end: i64) {
-    let _ = db.0.lock().unwrap().execute(
+fn flush_update(conn: &Connection, pend: &Pending, end: i64) {
+    let _ = conn.execute(
         "UPDATE app_events SET end_ms = ?1 WHERE id = ?2",
         rusqlite::params![end, pend.row_id],
     );
 }
 
-fn insert(db: &crate::Db, now: i64, app: &str, title: &str, afk: bool) -> i64 {
-    db.0.lock()
-        .unwrap()
-        .execute(
-            "INSERT INTO app_events (start_ms, end_ms, app, title, afk) VALUES (?1, ?1, ?2, ?3, ?4)",
-            rusqlite::params![now, app, title, afk as i64],
-        )
-        .ok();
-    db.0.lock().unwrap().last_insert_rowid()
+fn insert(conn: &Connection, now: i64, app: &str, title: &str, afk: bool) -> i64 {
+    let _ = conn.execute(
+        "INSERT INTO app_events (start_ms, end_ms, app, title, afk) VALUES (?1, ?1, ?2, ?3, ?4)",
+        rusqlite::params![now, app, title, afk as i64],
+    );
+    conn.last_insert_rowid()
 }
 
 /// 心跳合并：同一程序+标题+离座状态、间隔不超过 15s → 延长 end；否则闭合旧段、开新段。
 /// 系统睡眠/锁屏（拿不到前台窗口）会自然产生断段。
-fn tick(db: &crate::Db, shared: &AppFocus, cur: Option<(String, String, bool)>) {
+fn tick(conn: &Connection, shared: &AppFocus, cur: Option<(String, String, bool)>) {
     let now = now_ms();
     let Ok(mut p) = shared.pending.lock() else { return };
     match (p.as_mut(), cur) {
         (Some(pend), Some((app, title, afk))) => {
             if pend.app == app && pend.title == title && pend.afk == afk && now - pend.end <= 15_000 {
                 pend.end = now;
-                flush_update(db, pend, now);
+                flush_update(conn, pend, now);
             } else {
-                flush_update(db, pend, now);
-                let id = insert(db, now, &app, &title, afk);
+                flush_update(conn, pend, now);
+                let id = insert(conn, now, &app, &title, afk);
                 *p = Some(Pending { row_id: id, app, title, afk, end: now });
             }
         }
         (None, Some((app, title, afk))) => {
-            let id = insert(db, now, &app, &title, afk);
+            let id = insert(conn, now, &app, &title, afk);
             *p = Some(Pending { row_id: id, app, title, afk, end: now });
         }
         (Some(pend), None) => {
-            flush_update(db, pend, now);
+            flush_update(conn, pend, now);
             *p = None;
         }
         (None, None) => {}
@@ -161,12 +159,16 @@ pub fn start(app: tauri::AppHandle, shared: Arc<AppFocus>) {
         if !shared.enabled.load(Ordering::Relaxed) {
             break;
         }
-        if let Some(db) = app.try_state::<crate::Db>() {
-            let cur = current_window(
-                shared.record_titles.load(Ordering::Relaxed),
-                shared.idle_ms.load(Ordering::Relaxed) as u64,
-            );
-            tick(&db, &shared, cur);
+        if let Some(reg) = app.try_state::<crate::DbRegistry>() {
+            if let Ok(handle) = reg.get("owner") {
+                let cur = current_window(
+                    shared.record_titles.load(Ordering::Relaxed),
+                    shared.idle_ms.load(Ordering::Relaxed) as u64,
+                );
+                if let Ok(conn) = handle.lock() {
+                    tick(&conn, &shared, cur);
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(
             shared.poll_ms.load(Ordering::Relaxed).max(500) as u64,

@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { App } from "./ui/App";
 import { MiniBar } from "./ui/MiniBar";
+import { AuthGate } from "./ui/AuthGate";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
+import { accountIdForWindow, isTauri, isHostWindow, OWNER_ID } from "./account";
 import "./ui/styles.css";
 
 // 致命错误可视化：任何未捕获的 JS 错误直接画在界面上（否则 WebView2 里只能看到白屏/空网格，无法定位）
@@ -21,20 +23,34 @@ window.addEventListener("unhandledrejection", (e) =>
   showFatal("Promise 拒绝", String((e.reason as Error)?.stack || e.reason)),
 );
 
-// 迷你条是独立的置顶小窗（Rust 侧创建的 label 为 mini），复用同一份前端；
-// 用窗口 label 判定（同步元数据，不发 IPC），?view=mini 只作为浏览器直开时的备选
-let isMini = false;
-if ("__TAURI_INTERNALS__" in window) {
+// 同一份前端服务三类窗口：
+//  - mini：置顶迷你条（label = mini）
+//  - acct-<id>：家人账号的隐藏宿主窗口，直接跑该账号的 App（不经过登录门）
+//  - main / 浏览器：主人桌面窗口，先过登录门（AuthGate），登录后再进 App
+let label = "main";
+if (isTauri()) {
   try {
-    isMini = getCurrentWebviewWindow().label === "mini";
+    label = getCurrentWebviewWindow().label;
   } catch {
-    isMini = false;
+    label = "main";
   }
 }
-if (!isMini) isMini = new URLSearchParams(window.location.search).get("view") === "mini";
+const isMini = label === "mini" || (!isTauri() && new URLSearchParams(window.location.search).get("view") === "mini");
+const host = isHostWindow();
+
+const content = isMini ? (
+  <MiniBar />
+) : host ? (
+  <App accountId={accountIdForWindow()} host />
+) : isTauri() ? (
+  <AuthGate />
+) : (
+  // 浏览器里跑原型：无 Tauri 后端，直接用本地账号存储
+  <App accountId={OWNER_ID} />
+);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <ErrorBoundary label={isMini ? "迷你条" : "主界面"}>{isMini ? <MiniBar /> : <App />}</ErrorBoundary>
+    <ErrorBoundary label={isMini ? "迷你条" : host ? "家庭空间" : "主界面"}>{content}</ErrorBoundary>
   </React.StrictMode>,
 );

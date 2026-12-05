@@ -24,7 +24,7 @@ function download(name: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function Reports() {
+export function Reports({ accountId }: { accountId: string }) {
   const ui = useUi();
   const core = useCore();
   const now = useNow(5000);
@@ -129,6 +129,7 @@ export function Reports() {
           return;
         }
         const r = await invoke<{ apps: AppMs[]; afkMs: number; titles?: AppTitle[] }>("app_usage", {
+          accountId,
           startMs: rangeStart,
           endMs: end,
         });
@@ -138,6 +139,7 @@ export function Reports() {
         setTitles(r.titles ?? []);
         if (showTimeline) {
           const tl = await invoke<{ segments: AppTimelineSegment[] }>("app_timeline", {
+            accountId,
             startMs: rangeStart,
             endMs: end,
           });
@@ -153,6 +155,7 @@ export function Reports() {
             const segs = core.segments.filter((s) => s.sessionId === activeSession);
             for (const sg of segs) {
               const r2 = await invoke<{ apps: AppMs[] }>("app_usage", {
+                accountId,
                 startMs: sg.startMs,
                 endMs: Math.min(sg.endMs, nowMs),
               });
@@ -175,7 +178,7 @@ export function Reports() {
       dead = true;
       clearInterval(t);
     };
-  }, [rangeStart, rangeEnd, showTimeline, activeSession, core]);
+  }, [accountId, rangeStart, rangeEnd, showTimeline, activeSession, core]);
 
   return (
     <div className="reports" onContextMenu={reportsCtx}>

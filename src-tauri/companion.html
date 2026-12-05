@@ -10,6 +10,7 @@
         --bg: #101215; --panel: #171a1f; --line: #262b34; --text: #eceff4;
         --dim: #9ba5b3; --muted: #5c6573; --run: #3fb97c; --amber: #e2b564;
         --red: #e28484; --blue: #8ab4d6; --chip: #23272f;
+        --tileBg: #181b20; --line2: #343c49; --well: #12151a;
       }
       * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
       html, body { height: 100%; }
@@ -284,10 +285,55 @@
       .goal-bar i { display: block; height: 100%; background: var(--run); border-radius: 4px; }
       .intr-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line2); font-size: 12px; }
       .intr-row .ms { color: var(--muted); font-variant-numeric: tabular-nums; }
+      /* 配对门：没有长期 token 时挡住整页，配对成功后才连 WS */
+      #pair-gate {
+        position: fixed; inset: 0; z-index: 100; display: none;
+        align-items: center; justify-content: center; padding: 24px;
+        background: var(--bg);
+      }
+      #pair-gate.show { display: flex; }
+      .pair-card {
+        width: min(340px, 100%); display: flex; flex-direction: column; gap: 10px;
+        padding: 24px 22px; background: var(--panel);
+        border: 1px solid var(--line2); border-radius: 16px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+      }
+      .pair-brand { font-size: 20px; font-weight: 700; letter-spacing: 0.04em; }
+      .pair-title { font-size: 15px; font-weight: 600; }
+      .pair-sub { font-size: 11px; line-height: 1.7; color: var(--dim); }
+      #pair-code {
+        width: 100%; padding: 12px; font-size: 24px; letter-spacing: 0.3em; text-align: center;
+        font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+        background: var(--tileBg); color: var(--text);
+        border: 1px solid var(--line2); border-radius: 10px; outline: none;
+      }
+      #pair-code:focus { border-color: var(--run); }
+      #pair-btn {
+        padding: 12px; font-size: 14px; font-weight: 600; font-family: inherit; cursor: pointer;
+        color: #07130c; background: var(--run); border: none; border-radius: 10px;
+      }
+      #pair-btn:disabled { opacity: 0.6; cursor: default; }
+      .pair-err { font-size: 11px; line-height: 1.6; color: var(--red); min-height: 16px; }
+      #unpairbtn {
+        width: 100%; padding: 10px; font-size: 12px; font-family: inherit; cursor: pointer;
+        color: var(--red); background: var(--tileBg);
+        border: 1px solid var(--line2); border-radius: 10px;
+      }
     </style>
   </head>
   <body>
     <div id="conn" onclick="if (this.className !== 'on') location.reload()"><i></i><span>连接中…</span></div>
+
+    <div id="pair-gate">
+      <div class="pair-card">
+        <div class="pair-brand">TimeStack</div>
+        <div class="pair-title">连接到家庭空间</div>
+        <div class="pair-sub">在电脑端「设置 → 家庭账号」生成 6 位配对码，输入后即可使用。配对一次，之后长期免登录。</div>
+        <input id="pair-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
+        <button id="pair-btn">连接</button>
+        <div id="pair-err" class="pair-err"></div>
+      </div>
+    </div>
 
     <div id="tab-panel" class="tab-page active">
       <main id="main">
@@ -319,12 +365,17 @@
       <div id="interrupts" style="font-size: 12px; color: var(--muted)"></div>
       <div class="sec-title" style="margin-top: 18px">每方块用时</div>
       <div id="statlist"></div>
-      <div class="sec-title" style="margin-top: 18px">程序使用 · 今日</div>
+      <div class="sec-title" id="apptitle" style="margin-top: 18px">程序使用 · 今日</div>
       <div id="applist" style="font-size: 12px; color: var(--muted)">加载中…</div>
     </section>
 
     <section id="tab-settings" class="tab-page">
       <div class="sec-title">设置（改动即同步到桌面）</div>
+      <div class="set-group">
+        <div class="set-label">本机配对</div>
+        <div class="set-info" id="pairinfo">已配对</div>
+        <button id="unpairbtn" style="margin-top:8px">退出配对（换一个账号）</button>
+      </div>
       <div class="set-group">
         <div class="set-label">主题</div>
         <div class="theme-row" id="themes"></div>
@@ -435,6 +486,12 @@
       let st = null;          // 最新状态（桌面广播）
       let appInfo = null;     // 程序使用快照（30s 单独推送）
       let ws = null;
+      // 手机长期凭证：配对码换来的 token；每次 HTTP/WS 都带上，桌面端据此认定账号
+      const TOKEN_KEY = "timestack.companion.token";
+      let token = "";
+      let me = null;          // /api/me 返回的账号信息
+      let gateOpen = false;
+      let reconnectFails = 0;
       // 手势进行中禁止重绘方块板：每秒 tick 会重建 DOM，否则按住滑动时会被重置回弹
       let gestureActive = false;
       // 连击识别窗口内也禁止重绘，否则第二次点按会落到新 DOM 上，双击/三击失效
@@ -464,6 +521,17 @@
       }
       function send(obj) {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+      }
+      // 手机端补时：直接问分钟数，不依赖桌面弹窗（家人账号没有可见的桌面窗口）
+      function askMinutes(title, def) {
+        const raw = window.prompt(title, String(def ?? 5));
+        if (raw == null) return null;
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) {
+          phint("请输入大于 0 的分钟数");
+          return null;
+        }
+        return n;
       }
       // 点按后的乐观推演（与桌面 tapSlot 同一套 LIFO 语义的显示层预演）
       function optimisticForTap(slot) {
@@ -936,13 +1004,19 @@
         } else {
           if (isRunning) {
             mk(`⏹ 停止「${cur ? cur.text : slot.name}」`, start);
-            mk("⏪ 调整开始时间（早开始了…）", () => send({ type: "backfillActive" }));
+            mk("⏪ 调整开始时间（早开始了…）", () => {
+              const m = askMinutes("把开始时间往前补多少分钟？", 5);
+              if (m) send({ type: "backfillActive", minutes: m });
+            });
             mk("📝 给当前计时补备注…", () => openNotePad(slot, x, y));
             mk("⏹ 收工并清空挂起栈", () => send({ type: "clearStack", slotId: slot.id }));
             mk("🗑 丢弃本次误触记录", () => send({ type: "discardActive" }), true);
           } else {
             mk(`▶ 开始「${cur ? cur.text : slot.name}」`, start);
-            mk("⏪ 开始并提前补记时间…", () => send({ type: "startBackfill", slotId: slot.id }));
+            mk("⏪ 开始并提前补记时间…", () => {
+              const m = askMinutes("开始并提前补记多少分钟？", 5);
+              if (m) send({ type: "startBackfill", slotId: slot.id, minutes: m });
+            });
             if ((st.stack || []).some((e) => e.slotId === slot.id)) {
               mk("× 从挂起栈移出", () => send({ type: "removeStack", slotId: slot.id }));
             }
@@ -1237,6 +1311,11 @@
           }
         }
         const apps = $("applist");
+        // 程序使用只属于主人账号；家人账号直接隐藏这一块
+        const isOwner = !me || me.owner !== false;
+        $("apptitle").style.display = isOwner ? "" : "none";
+        apps.style.display = isOwner ? "" : "none";
+        if (!isOwner) return;
         if (!appInfo || !(appInfo.apps || []).length) {
           apps.textContent = "暂无数据（桌面开着才会记录）";
         } else {
@@ -1254,6 +1333,8 @@
       }
       // —— 设置（改动即同步桌面） ——
       function renderSettings() {
+        const pairInfo = $("pairinfo");
+        if (pairInfo) pairInfo.textContent = me ? `已配对：${me.name || "家庭账号"}` : "未配对";
         if (!st) return;
         const themes = $("themes");
         themes.innerHTML = "";
@@ -1399,11 +1480,130 @@
           if (b.dataset.tab === "tab-settings") renderSettings();
         });
       });
+      // —— 配对 / 长期凭证 ——
+      function showGate(msg) {
+        gateOpen = true;
+        $("pair-gate").classList.add("show");
+        $("pair-err").textContent = msg || "";
+        $("pair-btn").disabled = false;
+        setConn(false, "未配对");
+        setTimeout(() => $("pair-code").focus(), 50);
+      }
+      function hideGate() {
+        gateOpen = false;
+        $("pair-gate").classList.remove("show");
+        $("pair-err").textContent = "";
+      }
+      async function fetchMe() {
+        if (!token) return null;
+        const r = await fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } });
+        if (r.status === 401) return null;
+        if (!r.ok) throw new Error("桌面端校验失败");
+        return await r.json();
+      }
+      async function pairWithCode(code) {
+        const r = await fetch("/api/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) throw new Error(data.error || "配对失败");
+        token = data.token;
+        localStorage.setItem(TOKEN_KEY, token);
+        me = { name: data.name, accountId: data.accountId };
+        return data;
+      }
+      async function enterApp() {
+        try {
+          me = await fetchMe();
+        } catch (e) {
+          // 网络/服务暂时不可用：保留 token，别让用户重新配对
+          showGate("暂时连不上桌面端，正在重试…");
+          setTimeout(enterApp, 3000);
+          return;
+        }
+        if (!me) {
+          token = "";
+          localStorage.removeItem(TOKEN_KEY);
+          showGate("配对已失效，请重新输入配对码");
+          return;
+        }
+        hideGate();
+        reconnectFails = 0;
+        connect();
+      }
+      async function boot() {
+        token = localStorage.getItem(TOKEN_KEY) || "";
+        const params = new URLSearchParams(location.search);
+        const pairCode = params.get("pair");
+        if (pairCode) {
+          // 配对码只应出现一次，立刻从地址栏抹掉，避免留在截图/浏览历史里
+          history.replaceState(null, "", location.pathname);
+          try {
+            await pairWithCode(pairCode.replace(/\D/g, "").slice(0, 6));
+          } catch (e) {
+            showGate(e.message || "配对失败");
+            return;
+          }
+        }
+        if (!token) { showGate(); return; }
+        await enterApp();
+      }
+      $("pair-btn").onclick = async () => {
+        const code = $("pair-code").value.replace(/\D/g, "").slice(0, 6);
+        if (code.length !== 6) { $("pair-err").textContent = "请输入 6 位数字配对码"; return; }
+        $("pair-btn").disabled = true;
+        $("pair-err").textContent = "";
+        try {
+          await pairWithCode(code);
+          await enterApp();
+        } catch (e) {
+          $("pair-err").textContent = e.message || "配对失败";
+          $("pair-btn").disabled = false;
+        }
+      };
+      $("pair-code").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") $("pair-btn").click();
+      });
+      $("unpairbtn").onclick = async () => {
+        if (!window.confirm("退出配对后，这台手机需要重新输入配对码才能使用。确定退出？")) return;
+        try {
+          await fetch("/api/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+        } catch {}
+        localStorage.removeItem(TOKEN_KEY);
+        token = "";
+        me = null;
+        st = null;
+        if (ws) { try { ws.close(); } catch {} ws = null; }
+        showGate("已退出配对");
+      };
       function connect() {
+        if (gateOpen) return;
         const proto = location.protocol === "https:" ? "wss" : "ws";
-        ws = new WebSocket(`${proto}://${location.host}/ws`);
-        ws.onopen = () => setConn(true, "已连接");
-        ws.onclose = () => { setConn(false, "已断开，点此重连"); setTimeout(connect, 3000); };
+        ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+        ws.onopen = () => { reconnectFails = 0; setConn(true, "已连接"); };
+        ws.onclose = async () => {
+          setConn(false, "已断开，点此重连");
+          if (gateOpen) return;
+          reconnectFails++;
+          // 连续失败可能是 token 失效：先问一次 /api/me，别陷入无限重连
+          if (reconnectFails >= 3) {
+            try {
+              const ok = await fetchMe();
+              if (!ok) {
+                token = "";
+                localStorage.removeItem(TOKEN_KEY);
+                showGate("配对已失效，请重新输入配对码");
+                return;
+              }
+            } catch {
+              // 桌面端暂时连不上：保留 token，稍后继续重试
+            }
+            reconnectFails = 0;
+          }
+          setTimeout(connect, 3000);
+        };
         ws.onerror = () => ws.close();
         ws.onmessage = (ev) => {
           try {
@@ -1420,7 +1620,7 @@
         };
       }
       setInterval(render, 1000);
-      connect();
+      void boot();
     </script>
   </body>
 </html>

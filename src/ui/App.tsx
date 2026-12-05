@@ -8,11 +8,13 @@ import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
-import { SETTINGS_KEY } from "./settingsStore";
+import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
+import { getAuthToken, isTauri, OWNER_ID } from "../account";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
+import { FamilyAccounts } from "./FamilyAccounts";
 import { longPressSlot, markDone, tapItemSlot, tapSlot } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -119,10 +121,10 @@ const DEFAULT_SETTINGS: Settings = {
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
 };
-const loadSettings = (): Settings => {
+const loadSettings = (accountId: string): Settings => {
   try {
     // 深合并：旧存档里嵌套对象可能缺新字段，浅合并会让 settings.xxx.yyy 变 undefined 直接崩渲染
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Record<string, unknown>;
+    const saved = JSON.parse(readSettingsRaw(accountId) ?? "{}") as Record<string, unknown>;
     const merged = (base: unknown, patch: unknown): unknown => {
       if (base && typeof base === "object" && !Array.isArray(base) && patch && typeof patch === "object" && !Array.isArray(patch)) {
         const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
@@ -139,7 +141,7 @@ const loadSettings = (): Settings => {
   }
 };
 
-export function App() {
+export function App({ accountId = OWNER_ID, host = false }: { accountId?: string; host?: boolean }) {
   useCore();
   const now = useNow();
   const [ready, setReady] = useState(false);
@@ -149,14 +151,17 @@ export function App() {
   const [banner, setBanner] = useState<string | null>(null);
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settings, setSettings] = useState<Settings>(() => loadSettings(accountId));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [companionUrl, setCompanionUrl] = useState<string | null>(null);
+  /** 家人隐藏窗口的外屏端口（由 Rust 按账号分配） */
+  const [hostPort, setHostPort] = useState(0);
   // 订阅回调里要读最新设置（否则闭包里的 theme/enabled 是挂载时的旧值）
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const pushRef = useRef<() => void>(() => {});
+  const companionEnabled = host || settings.companion.enabled;
 
   // 主题应用：换 CSS 变量层（data-theme）+ 同步原生窗口主题（标题栏跟随暗/亮）
   useEffect(() => {
@@ -177,14 +182,33 @@ export function App() {
   const addTaskRef = useRef<(text: string) => boolean>(() => false);
 
   useEffect(() => {
-    void initStore().then((r) => {
+    void initStore(accountId).then((r) => {
       setReady(true);
       // 启动自愈修复了数据时提示一句，避免「我的记录怎么变了」的困惑
       if (r.sanitizeNotes.length) window.setTimeout(() => toast(`数据自愈：${r.sanitizeNotes.join("；")}`), 400);
     });
-  }, []);
-  useEffect(() => setSoundEnabled(settings.sound), [settings.sound]);
-  useEffect(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)), [settings]);
+  }, [accountId]);
+  useEffect(() => setSoundEnabled(!host && settings.sound), [host, settings.sound]);
+  useEffect(() => writeSettingsRaw(accountId, JSON.stringify(settings)), [accountId, settings]);
+
+  // 家人隐藏窗口：从 Rust 拿分配到的外屏端口
+  useEffect(() => {
+    if (!host || !isTauri()) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<{ accountId: string; port: number }>("window_account"))
+      .then((r) => setHostPort(r.port || 0))
+      .catch(() => {});
+  }, [host]);
+
+  // 主人登录后：打开所有家人账号的隐藏宿主窗口（每个窗口跑自己的状态机与手机服务）
+  useEffect(() => {
+    if (!ready || host || !isTauri()) return;
+    const token = getAuthToken();
+    if (!token) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("accounts_bootstrap", { token }))
+      .catch(() => {});
+  }, [ready, host]);
 
   const allTemplates = useMemo(() => [...settings.userTemplates, ...BUILTIN_TEMPLATES], [settings.userTemplates]);
   const enabledTemplates = useMemo(
@@ -223,7 +247,7 @@ export function App() {
 
   // 按星期自动切换模板：每天首次打开时应用对应模板
   useEffect(() => {
-    if (!ready || !settings.autoTemplate.enabled) return;
+    if (host || !ready || !settings.autoTemplate.enabled) return;
     const today = dateKey(Date.now());
     if (settings.lastAutoDate === today) return;
     const target = isWeekend() ? settings.autoTemplate.weekend : settings.autoTemplate.weekday;
@@ -235,7 +259,7 @@ export function App() {
   // 离座检测：桌面版每 10 秒问一次系统键鼠空闲时长；离开超阈值后开始盯，
   // 归来（空闲回落）且离开时长达到阈值时弹「这段时间怎么算」。提示而非猜测。
   useEffect(() => {
-    if (!ready || !settings.idle.enabled) return;
+    if (host || !ready || !settings.idle.enabled) return;
     if (!("__TAURI_INTERNALS__" in window)) return;
     let stop = false;
     let awayBeganAt: number | null = null;
@@ -329,7 +353,7 @@ export function App() {
 
   // 全局快捷键 Ctrl+Alt+S：后端转发 quick-stop 事件，主窗隐藏时也能停止当前计时
   useEffect(() => {
-    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    if (host || !ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
@@ -346,7 +370,7 @@ export function App() {
   // 迷你条右键遥控：按方块选择子项 / 完成当前事项。
   // 迷你条本身不持数据，只把意图发回来，由主窗走同一套状态机与音效。
   useEffect(() => {
-    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    if (host || !ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void)[] = [];
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
@@ -381,6 +405,10 @@ export function App() {
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
         Promise.all([
+          // 手机上的停止按钮：Rust 只发给该账号自己的窗口，所以家人窗口也要处理
+          listen("companion-stop", () => {
+            if (core.active) tapSlot(core, ui, core.active.slotId);
+          }),
           listen<string>("companion-resume", (e) => {
             if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
           }),
@@ -487,10 +515,30 @@ export function App() {
           listen<{ slotId: string }>("companion-remove-stack", (e) => {
             if (e.payload?.slotId) void core.longPress(e.payload.slotId);
           }),
-          listen<{ slotId: string }>("companion-start-backfill", (e) => {
-            if (e.payload?.slotId) ui.startWithBackfill(e.payload.slotId);
+          listen<{ slotId: string; minutes?: number }>("companion-start-backfill", (e) => {
+            const { slotId, minutes } = e.payload ?? {};
+            if (!slotId) return;
+            const min = Math.round(Number(minutes) || 0);
+            if (min > 0) {
+              // 家人账号没有可见桌面窗口：手机直接给分钟数，桌面前端状态机就地补时
+              if (core.active?.slotId !== slotId) tapSlot(core, ui, slotId);
+              // tapSlot 的自动补时闸门可能顺手弹了浮条；分钟数已由手机给定，关掉它
+              setPill(null);
+              const plan = core.applyBackfill(min);
+              toast(plan ? `已开始并补记 ${plan.effectiveMin} 分钟` : "补记失败：没有正在计时的任务");
+            } else {
+              ui.startWithBackfill(slotId);
+            }
           }),
-          listen("companion-backfill-active", () => ui.openBackfill()),
+          listen<{ minutes?: number }>("companion-backfill-active", (e) => {
+            const min = Math.round(Number(e.payload?.minutes) || 0);
+            if (min > 0) {
+              const plan = core.applyBackfill(min);
+              toast(plan ? `已把开始时间往前补 ${plan.effectiveMin} 分钟` : "没有正在计时的任务");
+            } else {
+              ui.openBackfill();
+            }
+          }),
           listen("companion-discard-active", () => {
             const n = core.discardActive();
             if (n) {
@@ -647,7 +695,7 @@ export function App() {
   const runMs = activeItem && now >= activeItem.startMs ? now - activeItem.startMs + activeItem.accumulatedMs : 0;
   const periodMs = settings.longRun.thresholdMin * 60_000;
   useEffect(() => {
-    if (!settings.longRun.enabled || !activeItem || isRestSlot || runMs === 0) return;
+    if (host || !settings.longRun.enabled || !activeItem || isRestSlot || runMs === 0) return;
     const hits = Math.floor(runMs / periodMs);
     if (hits >= 1 && hits > lastLongRun.current) {
       lastLongRun.current = hits;
@@ -685,9 +733,10 @@ export function App() {
           if (seg.slotId !== slotId) return sum;
           return sum + Math.max(0, Math.min(nowMs, seg.endMs) - Math.max(fromMs, seg.startMs));
         }, 0);
-      void import("@tauri-apps/api/event")
-        .then(({ emit }) =>
-          emit("ts-state", {
+      if (!host) {
+        void import("@tauri-apps/api/event")
+          .then(({ emit }) =>
+            emit("ts-state", {
             theme: s.theme,
             active: core.active
               ? {
@@ -748,7 +797,8 @@ export function App() {
           }),
         )
         .catch(() => {});
-      if (s.companion.enabled) {
+      }
+      if (host || s.companion.enabled) {
         // 方块板快照：手机外屏镜像桌面主界面（桌面是唯一数据源，手机点方块 = 发指令回桌面执行）
         const board = core.slots.map((slot, i) => {
           const items = core.visibleItems(slot);
@@ -852,7 +902,7 @@ export function App() {
           now: Date.now(),
         });
         void import("@tauri-apps/api/core")
-          .then(({ invoke }) => invoke("companion_state", { payload }))
+          .then(({ invoke }) => invoke("companion_state", { accountId, payload }))
           .catch(() => {});
       }
     };
@@ -869,12 +919,13 @@ export function App() {
 
   // 手机端「统计」页签的程序使用数据：30s 推一次（独立于状态广播）
   useEffect(() => {
-    if (!ready || !settings.companion.enabled || !("__TAURI_INTERNALS__" in window)) return;
+    if (host || !ready || !settings.companion.enabled || !isTauri()) return;
     let dead = false;
     const tick = async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const r = await invoke<{ apps: { app: string; ms: number }[]; afkMs: number }>("app_usage", {
+          accountId,
           startMs: startOfDay(Date.now()),
           endMs: Date.now(),
         });
@@ -885,7 +936,7 @@ export function App() {
           afkMs: r.afkMs,
           now: Date.now(),
         });
-        await invoke("companion_appusage", { payload });
+        await invoke("companion_appusage", { accountId, payload });
       } catch {}
     };
     void tick();
@@ -894,30 +945,32 @@ export function App() {
       dead = true;
       clearInterval(id);
     };
-  }, [ready, settings.companion.enabled]);
+  }, [accountId, host, ready, settings.companion.enabled]);
 
   // 手机外屏服务开关：开启时启动 Rust 侧 HTTP+WS 服务并立即推一次状态
   useEffect(() => {
-    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
-    if (!settings.companion.enabled) {
+    if (!ready || !isTauri()) return;
+    if (!companionEnabled) {
       setCompanionUrl(null);
       void import("@tauri-apps/api/core")
-        .then(({ invoke }) => invoke("companion_stop"))
+        .then(({ invoke }) => invoke("companion_stop", { accountId }))
         .catch(() => {});
       return;
     }
+    if (host && !hostPort) return;
+    const port = host ? hostPort : settings.companion.port;
     void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke<string>("companion_start", { port: settings.companion.port }))
+      .then(({ invoke }) => invoke<string>("companion_start", { accountId, port }))
       .then((url) => {
         setCompanionUrl(url);
         pushRef.current();
       })
       .catch(() => setCompanionUrl(null));
-  }, [ready, settings.companion.enabled]);
+  }, [accountId, companionEnabled, host, hostPort, ready, settings.companion.port]);
 
   // 程序使用记录：开关/参数变化时同步给 Rust 采集线程（离座阈值复用空闲检测的设置）
   useEffect(() => {
-    if (!ready || !("__TAURI_INTERNALS__" in window)) return;
+    if (host || !ready || !isTauri()) return;
     void import("@tauri-apps/api/core")
       .then(({ invoke }) =>
         invoke("appfocus_set", {
@@ -928,10 +981,11 @@ export function App() {
         }),
       )
       .catch(() => {});
-  }, [ready, settings.appUsage.enabled, settings.appUsage.recordTitles, settings.idle.thresholdMin]);
+  }, [host, ready, settings.appUsage.enabled, settings.appUsage.recordTitles, settings.idle.thresholdMin]);
 
   // 页面任意位置 Ctrl+V → 导入任务
   useEffect(() => {
+    if (host) return;
     const onPaste = (e: ClipboardEvent) => {
       const tag = (document.activeElement as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || modal || pill) return;
@@ -1225,7 +1279,7 @@ export function App() {
               onToday={() => setDayStart(startOfDay(Date.now()))}
             />
           )}
-          {view === "reports" && <Reports />}
+          {view === "reports" && <Reports accountId={accountId} />}
         </main>
 
         <nav className="tabs" aria-label="主导航">
@@ -1244,7 +1298,7 @@ export function App() {
         {toastMsg && <div className="toast">{toastMsg}</div>}
 
         {modal && <Modals state={modal} />}
-        {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
+        {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
 
         {ctx && (
@@ -1277,7 +1331,7 @@ export function App() {
   );
 }
 
-function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: number }) {
+function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: number }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
@@ -1577,6 +1631,9 @@ function SettingsDialog({ settings, onChange, onClose, allTemplates, enabledTemp
                 ))}
               </div>
             </>
+          )}
+          {!host && accountId === OWNER_ID && isTauri() && (
+            <FamilyAccounts toast={toast} ownerCompanionUrl={companionUrl} />
           )}
           <label className="field check">
             <input

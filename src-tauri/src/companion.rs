@@ -1,9 +1,12 @@
 //! 手机外屏服务：局域网内的 HTTP（供手机浏览器打开页面）+ WebSocket（实时状态推送与轻量指令）。
-//! 桌面是唯一数据源：手机页面的所有变更（停止/恢复）都只发指令，由桌面状态机执行。
-//! Tauri 命令壳在 lib.rs（宏作用域限制），本模块只提供普通函数。
+//! 每个账号一套独立实例：独立端口、独立客户端集合、独立最新状态。
+//! 桌面是唯一数据源：手机页面的所有变更都只发指令，由对应账号的桌面窗口执行。
+//! 手机必须先用一次性配对码换长期 token；HTTP `/api/me` 与 WS 都校验 token。
 
+use crate::auth::Auth;
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -21,8 +24,11 @@ fn chrono_like_now() -> u128 {
         .unwrap_or(0)
 }
 
-/// 全局共享：已连接的手机客户端与最新状态
+/// 一个账号的外屏实例
 pub struct Companion {
+    pub account_id: String,
+    /// 该账号的桌面窗口 label：主人是 main，家人是 acct-<id>
+    pub window_label: String,
     pub shutdown: Arc<AtomicBool>,
     pub port: AtomicU16,
     pub clients: ClientMap,
@@ -33,14 +39,40 @@ pub struct Companion {
 }
 
 impl Companion {
-    pub fn new() -> Self {
+    fn new(account_id: &str, window_label: &str) -> Self {
         Self {
+            account_id: account_id.to_string(),
+            window_label: window_label.to_string(),
             shutdown: Arc::new(AtomicBool::new(false)),
             port: AtomicU16::new(0),
             clients: Arc::new(Mutex::new(HashMap::new())),
             latest: Arc::new(Mutex::new(String::new())),
             latest_aux: Arc::new(Mutex::new(String::new())),
         }
+    }
+}
+
+/// 按账号管理外屏实例
+pub struct CompanionRegistry {
+    instances: Mutex<HashMap<String, Arc<Companion>>>,
+}
+
+impl CompanionRegistry {
+    pub fn new() -> Self {
+        Self {
+            instances: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn get(&self, account_id: &str, window_label: &str) -> Arc<Companion> {
+        let mut map = self.instances.lock().unwrap();
+        map.entry(account_id.to_string())
+            .or_insert_with(|| Arc::new(Companion::new(account_id, window_label)))
+            .clone()
+    }
+
+    fn find(&self, account_id: &str) -> Option<Arc<Companion>> {
+        self.instances.lock().ok()?.get(account_id).cloned()
     }
 }
 
@@ -51,7 +83,7 @@ fn lan_ip() -> Option<String> {
     s.local_addr().ok().map(|a| a.ip().to_string())
 }
 
-fn url_for(port: u16) -> String {
+pub fn url_for(port: u16) -> String {
     match lan_ip() {
         Some(ip) => format!("http://{ip}:{port}"),
         None => format!("http://127.0.0.1:{port}"),
@@ -69,10 +101,84 @@ fn serve_html(mut stream: impl std::io::Write) {
     let _ = stream.flush();
 }
 
-/// 客户端集合变化后把当前连接数广播给桌面主窗（设置页显示手机连接状态）
-fn notify_clients_changed(app: &tauri::AppHandle, clients: &ClientMap) {
-    let n = clients.lock().map(|c| c.len()).unwrap_or(0);
-    let _ = app.emit("companion-clients", n);
+fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.flush();
+}
+
+fn respond_json(stream: &mut TcpStream, status: &str, body: Value) {
+    respond(stream, status, "application/json", &body.to_string());
+}
+
+/// 读完整请求头 + body（用克隆句柄，原流留给响应）。/ws 不能走这里。
+fn read_http_request(stream: &TcpStream) -> (String, Vec<u8>) {
+    let Ok(clone) = stream.try_clone() else {
+        return (String::new(), Vec::new());
+    };
+    let mut reader = BufReader::new(clone);
+    let mut head = String::new();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            content_length = v.trim().parse().unwrap_or(0);
+        }
+        head.push_str(&line);
+    }
+    let mut body = vec![0u8; content_length.min(1_000_000)];
+    if content_length > 0 {
+        let _ = reader.read_exact(&mut body);
+    }
+    (head, body)
+}
+
+fn header_value(headers: &str, name: &str) -> String {
+    let prefix = format!("{}:", name.to_ascii_lowercase());
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix(&prefix) {
+            let start = line.len() - v.len();
+            return line[start..].trim().to_string();
+        }
+    }
+    String::new()
+}
+
+fn bearer_token(headers: &str) -> String {
+    let v = header_value(headers, "authorization");
+    v.strip_prefix("Bearer ").unwrap_or("").trim().to_string()
+}
+
+fn query_param(query: &str, key: &str) -> String {
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return v.to_string();
+        }
+    }
+    String::new()
+}
+
+/// 客户端集合变化后把当前连接数广播给该账号的桌面窗口（设置页显示手机连接状态）
+fn notify_clients_changed(app: &tauri::AppHandle, inst: &Companion) {
+    let n = inst.clients.lock().map(|c| c.len()).unwrap_or(0);
+    let _ = app.emit_to(inst.window_label.as_str(), "companion-clients", n);
+}
+
+fn emit_to_window(app: &tauri::AppHandle, inst: &Companion, event: &str, payload: impl serde::Serialize + Clone) {
+    let _ = app.emit_to(inst.window_label.as_str(), event, payload);
 }
 
 /// 单个手机连接：用 peek 非消费式窥探请求行路由；
@@ -80,16 +186,13 @@ fn notify_clients_changed(app: &tauri::AppHandle, clients: &ClientMap) {
 /// 把请求头读走再 accept，accept 会等一段已被缓存消费的请求而超时（手机表现为无限重连）
 fn handle_stream(
     stream: TcpStream,
-    shutdown: Arc<AtomicBool>,
-    clients: ClientMap,
-    latest: Arc<Mutex<String>>,
-    latest_aux: Arc<Mutex<String>>,
-    next_id: &AtomicU64,
-    app: &tauri::AppHandle,
+    inst: Arc<Companion>,
+    auth: Arc<Auth>,
+    app: tauri::AppHandle,
 ) {
     let stream = stream;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut peek = [0u8; 512];
+    let mut peek = [0u8; 2048];
     let mut n = 0usize;
     // 等请求行（含 \n）到达为止；peek 不消费字节
     for _ in 0..50 {
@@ -106,64 +209,120 @@ fn handle_stream(
         std::thread::sleep(Duration::from_millis(20));
     }
     let first = String::from_utf8_lossy(&peek[..n]);
-    let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
-    if path.starts_with("/ws") {
+    let request_line = first.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET");
+    let target = parts.next().unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+    if path == "/ws" {
+        let token = query_param(query, "token");
+        let ok = auth
+            .token_for_account(&token, &inst.account_id)
+            .unwrap_or(false);
+        if !ok {
+            let (head, _) = read_http_request(&stream);
+            let _ = head;
+            let mut stream = stream;
+            respond_json(
+                &mut stream,
+                "401 Unauthorized",
+                json!({ "ok": false, "error": "登录已失效，请重新配对" }),
+            );
+            return;
+        }
         let ws = match tungstenite::accept(stream) {
             Ok(w) => w,
             Err(_) => return,
         };
-        ws_session(ws, shutdown, clients, latest, latest_aux, next_id, app);
-    } else {
-        // 排干请求头再回响应——带着未读的请求数据关连接，Windows 会发 RST，
-        // 把客户端已收到的响应也吞掉（表现为页面空白）；用克隆句柄读，原流留写
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-        if let Ok(clone) = stream.try_clone() {
-            let mut reader = BufReader::new(clone);
-            let mut line = String::new();
-            while let Ok(k) = reader.read_line(&mut line) {
-                if k == 0 || line.trim().is_empty() {
-                    break;
-                }
-                line.clear();
-            }
-        }
-        let _ = stream.set_read_timeout(None);
-        serve_html(stream);
+        ws_session(ws, inst, app);
+        return;
     }
+
+    // 非 WS：读完整请求（含 body），按路径处理
+    let (headers, body) = read_http_request(&stream);
+    let mut stream = stream;
+
+    if path == "/api/pair" && method == "POST" {
+        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let code = parsed["code"].as_str().unwrap_or("");
+        match auth.redeem_pair_code_for(code, &inst.account_id) {
+            Ok(r) => respond_json(
+                &mut stream,
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "token": r.token,
+                    "accountId": r.account.id,
+                    "name": r.account.display_name,
+                }),
+            ),
+            Err(e) => respond_json(&mut stream, "400 Bad Request", json!({ "ok": false, "error": e })),
+        }
+        return;
+    }
+
+    if path == "/api/me" {
+        let token = bearer_token(&headers);
+        match auth.session_account(&token) {
+            Ok(Some(account)) if account.id == inst.account_id => respond_json(
+                &mut stream,
+                "200 OK",
+                json!({
+                    "ok": true,
+                    "accountId": account.id,
+                    "name": account.display_name,
+                    "owner": account.is_owner,
+                }),
+            ),
+            _ => respond_json(
+                &mut stream,
+                "401 Unauthorized",
+                json!({ "ok": false, "error": "登录已失效，请重新配对" }),
+            ),
+        }
+        return;
+    }
+
+    if path == "/api/logout" && method == "POST" {
+        let token = bearer_token(&headers);
+        let _ = auth.logout(&token);
+        respond_json(&mut stream, "200 OK", json!({ "ok": true }));
+        return;
+    }
+
+    // 其余路径：排干请求头后回页面（带着未读的请求数据关连接，Windows 会发 RST，
+    // 把客户端已收到的响应也吞掉——表现为页面空白）
+    serve_html(stream);
 }
 
 /// 一个已建立的 WebSocket 会话：注册到广播列表，转发最新状态，接收轻量指令
-fn ws_session(
-    mut ws: WebSocket<TcpStream>,
-    shutdown: Arc<AtomicBool>,
-    clients: ClientMap,
-    latest: Arc<Mutex<String>>,
-    aux: Arc<Mutex<String>>,
-    next_id: &AtomicU64,
-    app: &tauri::AppHandle,
-) {
+fn ws_session(mut ws: WebSocket<TcpStream>, inst: Arc<Companion>, app: tauri::AppHandle) {
     // 50ms 轮询：广播与指令的回显延迟从「最多 1s」降到 <100ms（轮询 20 次/秒，开销可忽）
     let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(50)));
-    let id = next_id.fetch_add(1, Ordering::Relaxed);
+    let id = {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    };
     let (tx, rx) = mpsc::channel::<String>();
-    clients.lock().unwrap().insert(id, tx);
-    notify_clients_changed(app, &clients);
+    inst.clients.lock().unwrap().insert(id, tx);
+    notify_clients_changed(&app, &inst);
     let mut last_ping = std::time::Instant::now();
 
     // 连接建立即推最新状态（主状态在前，辅助快照在后）
-    if let Ok(latest) = latest.lock() {
+    if let Ok(latest) = inst.latest.lock() {
         if !latest.is_empty() {
             let _ = ws.send(Message::text(latest.clone()));
         }
     }
-    if let Ok(aux) = aux.lock() {
+    if let Ok(aux) = inst.latest_aux.lock() {
         if !aux.is_empty() {
             let _ = ws.send(Message::text(aux.clone()));
         }
     }
 
     loop {
-        if shutdown.load(Ordering::Relaxed) {
+        if inst.shutdown.load(Ordering::Relaxed) {
             break;
         }
         // 空闲心跳：移动网络/NAT 会掐掉长时间无流量的连接，每 25s 发 ping 保活
@@ -189,27 +348,29 @@ fn ws_session(
             Ok(Message::Text(t)) => {
                 let t = t.to_string();
                 if t.contains("\"stop\"") {
-                    // 手机上的停止按钮：转成事件，由桌面主窗状态机执行
-                    let _ = app.emit("quick-stop", ());
+                    // 手机上的停止按钮：转成事件，由该账号的桌面窗口状态机执行
+                    emit_to_window(&app, &inst, "companion-stop", ());
                 } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
                     if v["type"] == "resume" {
                         if let Some(slot) = v["slotId"].as_str() {
                             eprintln!("[companion] resume recv at {}", chrono_like_now());
-                            let _ = app.emit("companion-resume", slot.to_string());
+                            emit_to_window(&app, &inst, "companion-resume", slot.to_string());
                         }
                     } else if v["type"] == "tap" {
                         // 手机点方块 = 桌面同一条 tapSlot 路径
                         if let Some(slot) = v["slotId"].as_str() {
                             eprintln!("[companion] tap recv at {}", chrono_like_now());
-                            let _ = app.emit("companion-tap", slot.to_string());
+                            emit_to_window(&app, &inst, "companion-tap", slot.to_string());
                         }
                     } else if v["type"] == "tapItem" {
                         // 手机点拆分小方块：先定位滚轮子项再 tap
                         let (slot, item) = (v["slotId"].as_str(), v["itemId"].as_str());
                         if let (Some(slot), Some(item)) = (slot, item) {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-tap-item",
-                                serde_json::json!({ "slotId": slot, "itemId": item }),
+                                json!({ "slotId": slot, "itemId": item }),
                             );
                         }
                     } else if v["type"] == "browse" {
@@ -217,24 +378,28 @@ fn ws_session(
                         if let Some(slot) = v["slotId"].as_str() {
                             let delta = v["delta"].as_i64().unwrap_or(0);
                             if delta == 1 || delta == -1 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-browse",
-                                    serde_json::json!({ "slotId": slot, "delta": delta }),
+                                    json!({ "slotId": slot, "delta": delta }),
                                 );
                             }
                         }
                     } else if v["type"] == "done" {
                         // 手机长按菜单「标记完成」
                         if let Some(slot) = v["slotId"].as_str() {
-                            let _ = app.emit("companion-done", slot.to_string());
+                            emit_to_window(&app, &inst, "companion-done", slot.to_string());
                         }
                     } else if v["type"] == "doneItem" {
                         // 手机长按拆分小方块：标记指定子项完成
                         let (slot, item) = (v["slotId"].as_str(), v["itemId"].as_str());
                         if let (Some(slot), Some(item)) = (slot, item) {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-done-item",
-                                serde_json::json!({ "slotId": slot, "itemId": item }),
+                                json!({ "slotId": slot, "itemId": item }),
                             );
                         }
                     } else if v["type"] == "moveSlot" {
@@ -242,18 +407,22 @@ fn ws_session(
                         if let Some(slot) = v["slotId"].as_str() {
                             let delta = v["delta"].as_i64().unwrap_or(0);
                             if delta == 1 || delta == -1 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-move-slot",
-                                    serde_json::json!({ "slotId": slot, "delta": delta }),
+                                    json!({ "slotId": slot, "delta": delta }),
                                 );
                             }
                         }
                     } else if v["type"] == "deleteSlot" {
                         // 手机长按菜单：删除方块（App 层仍有「至少保留 2 个」保护）
                         if let Some(slot) = v["slotId"].as_str() {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-delete-slot",
-                                serde_json::json!({ "slotId": slot }),
+                                json!({ "slotId": slot }),
                             );
                         }
                     } else if v["type"] == "updateSlot" {
@@ -261,7 +430,7 @@ fn ws_session(
                         if let (Some(slot), Some(name)) = (v["slotId"].as_str(), v["name"].as_str()) {
                             let name = name.trim();
                             if !slot.is_empty() && !name.is_empty() && name.len() <= 40 {
-                                let _ = app.emit("companion-update-slot", v.clone());
+                                emit_to_window(&app, &inst, "companion-update-slot", v.clone());
                             }
                         }
                     } else if v["type"] == "addItemToSlot" {
@@ -270,49 +439,64 @@ fn ws_session(
                         if let (Some(slot), Some(text)) = (slot, text) {
                             let text = text.trim();
                             if !text.is_empty() && text.len() <= 2000 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-add-item-to-slot",
-                                    serde_json::json!({ "slotId": slot, "text": text }),
+                                    json!({ "slotId": slot, "text": text }),
                                 );
                             }
                         }
                     } else if v["type"] == "clearStack" {
                         // 手机长按菜单：收工并清空挂起栈
                         if let Some(slot) = v["slotId"].as_str() {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-clear-stack",
-                                serde_json::json!({ "slotId": slot }),
+                                json!({ "slotId": slot }),
                             );
                         }
                     } else if v["type"] == "removeStack" {
                         // 手机长按菜单：从挂起栈移出
                         if let Some(slot) = v["slotId"].as_str() {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-remove-stack",
-                                serde_json::json!({ "slotId": slot }),
+                                json!({ "slotId": slot }),
                             );
                         }
                     } else if v["type"] == "startBackfill" {
                         // 手机长按菜单：开始并提前补记时间
                         if let Some(slot) = v["slotId"].as_str() {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-start-backfill",
-                                serde_json::json!({ "slotId": slot }),
+                                json!({ "slotId": slot, "minutes": v["minutes"].as_i64().unwrap_or(0) }),
                             );
                         }
                     } else if v["type"] == "backfillActive" {
                         // 手机长按菜单：调整当前计时开始时间
-                        let _ = app.emit("companion-backfill-active", ());
+                        emit_to_window(
+                            &app,
+                            &inst,
+                            "companion-backfill-active",
+                            json!({ "minutes": v["minutes"].as_i64().unwrap_or(0) }),
+                        );
                     } else if v["type"] == "discardActive" {
                         // 手机长按菜单：丢弃本次误触记录
-                        let _ = app.emit("companion-discard-active", ());
+                        emit_to_window(&app, &inst, "companion-discard-active", ());
                     } else if v["type"] == "setSetting" {
                         // 手机设置页：只放行白名单键，避免任意键写入
                         let key = v["key"].as_str().unwrap_or("");
                         if key == "theme" || key == "sound" || key == "enabledTemplates" || key.starts_with("companion.") {
-                            let _ = app.emit(
+                            emit_to_window(
+                                &app,
+                                &inst,
                                 "companion-setting",
-                                serde_json::json!({ "key": key, "value": v["value"] }),
+                                json!({ "key": key, "value": v["value"] }),
                             );
                         }
                     } else if v["type"] == "note" {
@@ -323,9 +507,11 @@ fn ws_session(
                             let text = text.trim();
                             if !text.is_empty() && text.len() <= 2000 {
                                 let seg = v["segId"].as_str().unwrap_or("");
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-note",
-                                    serde_json::json!({ "slotId": slot, "segId": seg, "text": text }),
+                                    json!({ "slotId": slot, "segId": seg, "text": text }),
                                 );
                             }
                         }
@@ -334,7 +520,12 @@ fn ws_session(
                         if let Some(text) = v["text"].as_str() {
                             let text = text.trim();
                             if !text.is_empty() && text.len() <= 2000 {
-                                let _ = app.emit("companion-add-item", serde_json::json!({ "text": text }));
+                                emit_to_window(
+                                    &app,
+                                    &inst,
+                                    "companion-add-item",
+                                    json!({ "text": text }),
+                                );
                             }
                         }
                     } else if v["type"] == "saveTemplate" {
@@ -342,9 +533,11 @@ fn ws_session(
                         if let (Some(name), Some(slots)) = (v["name"].as_str(), v["slots"].as_array()) {
                             let name = name.trim();
                             if !name.is_empty() && name.len() <= 60 && slots.len() <= 60 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-save-template",
-                                    serde_json::json!({ "name": name, "slots": slots }),
+                                    json!({ "name": name, "slots": slots }),
                                 );
                             }
                         }
@@ -353,9 +546,11 @@ fn ws_session(
                         if let Some(name) = v["name"].as_str() {
                             let name = name.trim();
                             if !name.is_empty() && name.len() <= 60 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-save-current-template",
-                                    serde_json::json!({ "name": name }),
+                                    json!({ "name": name }),
                                 );
                             }
                         }
@@ -364,9 +559,11 @@ fn ws_session(
                         if let Some(name) = v["name"].as_str() {
                             let name = name.trim();
                             if !name.is_empty() && name.len() <= 60 {
-                                let _ = app.emit(
+                                emit_to_window(
+                                    &app,
+                                    &inst,
                                     "companion-delete-template",
-                                    serde_json::json!({ "name": name }),
+                                    json!({ "name": name }),
                                 );
                             }
                         }
@@ -375,13 +572,13 @@ fn ws_session(
                         if let Some(name) = v["name"].as_str() {
                             let name = name.trim();
                             if !name.is_empty() && name.len() <= 40 {
-                                let _ = app.emit("companion-add-slot", v.clone());
+                                emit_to_window(&app, &inst, "companion-add-slot", v.clone());
                             }
                         }
                     } else if v["type"] == "template" {
                         // 手机设置页：模板切换（App 层校验名字在启用列表内）
                         if let Some(name) = v["name"].as_str() {
-                            let _ = app.emit("companion-template", name.to_string());
+                            emit_to_window(&app, &inst, "companion-template", name.to_string());
                         }
                     }
                 }
@@ -393,24 +590,28 @@ fn ws_session(
             Err(_) => break,
         }
     }
-    clients.lock().unwrap().remove(&id);
-    notify_clients_changed(app, &clients);
+    inst.clients.lock().unwrap().remove(&id);
+    notify_clients_changed(&app, &inst);
     let _ = ws.close(None);
 }
 
-/// 启动 HTTP+WS 监听（端口被占时从 port 起顺延尝试 10 个），返回外屏地址
-pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<String, String> {
-    let p = shared.port.load(Ordering::Relaxed);
-    if p != 0 && !shared.shutdown.load(Ordering::Relaxed) {
+/// 启动某个账号的 HTTP+WS 监听（端口被占时从 port 起顺延尝试 10 个），返回外屏地址
+pub fn start(
+    app: tauri::AppHandle,
+    auth: Arc<Auth>,
+    registry: &CompanionRegistry,
+    account_id: &str,
+    window_label: &str,
+    port: u16,
+) -> Result<String, String> {
+    let inst = registry.get(account_id, window_label);
+    let p = inst.port.load(Ordering::Relaxed);
+    if p != 0 && !inst.shutdown.load(Ordering::Relaxed) {
         return Ok(url_for(p)); // 已在运行
     }
-    shared.shutdown.store(false, Ordering::Relaxed);
+    inst.shutdown.store(false, Ordering::Relaxed);
 
-    let shutdown = shared.shutdown.clone();
-    let clients = shared.clients.clone();
-    let latest = shared.latest.clone();
-    let latest_aux = shared.latest_aux.clone();
-    let app2 = app.clone();
+    let inst2 = inst.clone();
     let running_flag = Arc::new(AtomicBool::new(false));
     let running_in_thread = running_flag.clone();
     let port_out = Arc::new(AtomicU16::new(0));
@@ -439,9 +640,8 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
         let _ = listener.set_nonblocking(true);
         port_in_thread.store(used, Ordering::Relaxed);
         running_in_thread.store(true, Ordering::Relaxed);
-        let next_id = Arc::new(AtomicU64::new(1));
         loop {
-            if shutdown.load(Ordering::Relaxed) {
+            if inst2.shutdown.load(Ordering::Relaxed) {
                 break;
             }
             match listener.accept() {
@@ -449,23 +649,18 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
                     let _ = stream.set_nonblocking(false);
                     // 小帧立即发：WS 广播/指令都是小包，Nagle 攒包会多出几百毫秒延迟
                     let _ = stream.set_nodelay(true);
-                    let (shutdown, clients, latest, latest_aux) = (
-                        shutdown.clone(),
-                        clients.clone(),
-                        latest.clone(),
-                        latest_aux.clone(),
-                    );
-                    let app = app2.clone();
-                    let next_id = next_id.clone();
+                    let inst = inst2.clone();
+                    let auth = auth.clone();
+                    let app = app.clone();
                     std::thread::spawn(move || {
-                        handle_stream(stream, shutdown, clients, latest, latest_aux, &next_id, &app);
+                        handle_stream(stream, inst, auth, app);
                     });
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
             }
         }
         running_in_thread.store(false, Ordering::Relaxed);
-        clients.lock().unwrap().clear();
+        inst2.clients.lock().unwrap().clear();
     });
 
     // 等监听线程挑好端口再返回地址
@@ -479,34 +674,50 @@ pub fn start(app: tauri::AppHandle, shared: &Companion, port: u16) -> Result<Str
     if p == 0 {
         return Err("外屏服务启动失败：端口都被占用".into());
     }
-    shared.port.store(p, Ordering::Relaxed);
+    inst.port.store(p, Ordering::Relaxed);
     Ok(url_for(p))
 }
 
-pub fn stop(shared: &Companion) {
-    shared.shutdown.store(true, Ordering::Relaxed);
-    shared.port.store(0, Ordering::Relaxed);
-    shared.clients.lock().unwrap().clear();
-    shared.latest.lock().unwrap().clear();
-    shared.latest_aux.lock().unwrap().clear();
+pub fn stop(registry: &CompanionRegistry, account_id: &str) {
+    if let Some(inst) = registry.find(account_id) {
+        inst.shutdown.store(true, Ordering::Relaxed);
+        inst.port.store(0, Ordering::Relaxed);
+        inst.clients.lock().unwrap().clear();
+        inst.latest.lock().unwrap().clear();
+        inst.latest_aux.lock().unwrap().clear();
+    }
 }
 
-/// 保存最新状态并推给所有已连接的手机
-pub fn broadcast(shared: &Companion, payload: String) -> Result<(), String> {
-    *shared.latest.lock().map_err(|e| e.to_string())? = payload.clone();
-    fanout(shared, payload);
+/// 保存最新状态并推给该账号所有已连接的手机
+pub fn broadcast(registry: &CompanionRegistry, account_id: &str, payload: String) -> Result<(), String> {
+    let Some(inst) = registry.find(account_id) else {
+        return Ok(());
+    };
+    *inst.latest.lock().map_err(|e| e.to_string())? = payload.clone();
+    fanout(&inst, payload);
     Ok(())
 }
 
 /// 辅助快照（程序使用等低频数据）：只进 aux 槽，绝不覆盖主状态
-pub fn broadcast_aux(shared: &Companion, payload: String) -> Result<(), String> {
-    *shared.latest_aux.lock().map_err(|e| e.to_string())? = payload.clone();
-    fanout(shared, payload);
+pub fn broadcast_aux(registry: &CompanionRegistry, account_id: &str, payload: String) -> Result<(), String> {
+    let Some(inst) = registry.find(account_id) else {
+        return Ok(());
+    };
+    *inst.latest_aux.lock().map_err(|e| e.to_string())? = payload.clone();
+    fanout(&inst, payload);
     Ok(())
 }
 
-fn fanout(shared: &Companion, payload: String) {
-    let clients = match shared.clients.lock() {
+/// 某个账号当前在线的手机数量
+pub fn clients_count(registry: &CompanionRegistry, account_id: &str) -> u32 {
+    registry
+        .find(account_id)
+        .and_then(|inst| inst.clients.lock().ok().map(|c| c.len() as u32))
+        .unwrap_or(0)
+}
+
+fn fanout(inst: &Companion, payload: String) {
+    let clients = match inst.clients.lock() {
         Ok(c) => c,
         Err(_) => return,
     };

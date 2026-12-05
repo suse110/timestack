@@ -3114,3 +3114,185 @@ select.field:focus {
   text-align: center;
   color: var(--text);
 }
+
+/* ---------- 桌面登录门 ---------- */
+.auth-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb, var(--run) 12%, transparent), transparent 70%),
+    var(--bg);
+}
+.auth-card {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px 26px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+}
+.auth-brand {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.auth-sub {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.auth-field input {
+  padding: 10px 12px;
+  font-size: 14px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  outline: none;
+}
+.auth-field input:focus {
+  border-color: var(--run);
+}
+.auth-submit {
+  margin-top: 4px;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  color: #07130c;
+  background: var(--run);
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.auth-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.auth-error {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.auth-hint {
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+/* ---------- 设置：家庭账号 ---------- */
+.acct-panel {
+  gap: 8px;
+}
+.acct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acct-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--well);
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+}
+.acct-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acct-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.acct-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.acct-id b {
+  font-size: 13px;
+}
+.acct-id .muted {
+  font-size: 11px;
+}
+.acct-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.acct-state i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--led-idle);
+}
+.acct-state i.on {
+  background: var(--led-run);
+}
+.acct-actions {
+  display: flex;
+  gap: 6px;
+}
+.acct-pair {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.acct-code {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--run);
+  white-space: nowrap;
+}
+.acct-pair-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+}
+.acct-url {
+  word-break: break-all;
+}
+.acct-logout {
+  align-self: flex-start;
+}

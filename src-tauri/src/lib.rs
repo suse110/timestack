@@ -3,12 +3,16 @@
 //! 不含任何业务规则 —— 规则全部在前端 `src/core` 的状态机里，手机端和硬件端以后共用。
 
 mod appfocus;
+mod auth;
 mod companion;
 
 use appfocus::AppFocus;
-use companion::Companion;
+use auth::{Account, Auth};
+use companion::CompanionRegistry;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -17,7 +21,73 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-struct Db(Mutex<Connection>);
+pub type DbHandle = Arc<Mutex<Connection>>;
+
+/// 按账号懒加载 SQLite：主人沿用 time-stack.db，家人用 accounts/<id>.db。
+/// 每个账号一个独立文件，避免任何一条 SQL 漏掉 account 条件就把数据串给别人。
+pub struct DbRegistry {
+    dir: PathBuf,
+    conns: Mutex<HashMap<String, DbHandle>>,
+}
+
+impl DbRegistry {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            conns: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn path_for(&self, account_id: &str) -> PathBuf {
+        if account_id == "owner" {
+            self.dir.join("time-stack.db")
+        } else {
+            self.dir.join("accounts").join(format!("{account_id}.db"))
+        }
+    }
+
+    fn get(&self, account_id: &str) -> Result<DbHandle, String> {
+        if !valid_account_id(account_id) {
+            return Err("账号不存在".into());
+        }
+        let mut conns = self.conns.lock().map_err(|e| e.to_string())?;
+        if let Some(handle) = conns.get(account_id) {
+            return Ok(handle.clone());
+        }
+        let path = self.path_for(account_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let conn = Connection::open(&path).map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(|e| e.to_string())?;
+        init_db(&conn).map_err(|e| e.to_string())?;
+        let handle: DbHandle = Arc::new(Mutex::new(conn));
+        conns.insert(account_id.to_string(), handle.clone());
+        Ok(handle)
+    }
+}
+
+/// 账号 id 只允许主人固定值或 u-<12 位十六进制>，避免前端传任意路径
+fn valid_account_id(account_id: &str) -> bool {
+    account_id == "owner"
+        || (account_id.starts_with("u-")
+            && account_id.len() == 14
+            && account_id[2..].chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// 账号 id 的窗口 label：主人用 main，家人用 acct-<id>
+fn window_label_for(account_id: &str) -> String {
+    if account_id == "owner" {
+        "main".to_string()
+    } else {
+        format!("acct-{account_id}")
+    }
+}
+
+fn account_id_for_label(label: &str) -> String {
+    label.strip_prefix("acct-").unwrap_or("owner").to_string()
+}
 
 struct SegRow {
     id: String,
@@ -78,8 +148,9 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
 
 /// 前端启动时调用：把三张表拼回一份快照
 #[tauri::command]
-fn db_load(db: State<'_, Db>) -> Result<Value, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
+fn db_load(db: State<'_, DbRegistry>, account_id: String) -> Result<Value, String> {
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
     init_db(&conn).map_err(|e| e.to_string())?;
 
     let mut slots: Vec<Value> = Vec::new();
@@ -154,9 +225,15 @@ fn db_load(db: State<'_, Db>) -> Result<Value, String> {
 /// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行。
 /// Tauri 自动把前端传的 camelCase `deletedSegmentIds` 映射到 `deleted_segment_ids`。
 #[tauri::command]
-fn db_save(db: State<'_, Db>, snapshot: Value, deleted_segment_ids: Vec<String>) -> Result<(), String> {
+fn db_save(
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    snapshot: Value,
+    deleted_segment_ids: Vec<String>,
+) -> Result<(), String> {
     let s = snapshot;
-    let mut conn = db.0.lock().map_err(|e| e.to_string())?;
+    let handle = db.get(&account_id)?;
+    let mut conn = handle.lock().map_err(|e| e.to_string())?;
     init_db(&conn).map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
@@ -218,9 +295,11 @@ fn db_save(db: State<'_, Db>, snapshot: Value, deleted_segment_ids: Vec<String>)
 
 /// 数据库文件位置，设置页展示用
 #[tauri::command]
-fn db_path(app: tauri::AppHandle) -> Result<String, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    Ok(dir.join("time-stack.db").to_string_lossy().to_string())
+fn db_path(db: State<'_, DbRegistry>, account_id: String) -> Result<String, String> {
+    if !valid_account_id(&account_id) {
+        return Err("账号不存在".into());
+    }
+    Ok(db.path_for(&account_id).to_string_lossy().to_string())
 }
 
 /// 自上次键鼠输入以来的毫秒数；非 Windows 返回 None，前端自动禁用离座检测。
@@ -314,32 +393,208 @@ fn show_main(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 手机外屏：启动局域网 HTTP+WS 服务，返回外屏地址
+/// 手机外屏：启动某个账号的局域网 HTTP+WS 服务，返回外屏地址
 #[tauri::command]
 fn companion_start(
     app: tauri::AppHandle,
-    state: tauri::State<'_, Companion>,
+    auth: State<'_, Arc<Auth>>,
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
     port: u16,
 ) -> Result<String, String> {
-    companion::start(app, &state, port)
+    let label = window_label_for(&account_id);
+    let url = companion::start(app, auth.inner().clone(), &registry, &account_id, &label, port)?;
+    // 端口被占时会顺延：把家人账号的实际端口写回 auth.db，配对链接才不会指向旧端口
+    if account_id != "owner" {
+        if let Some(actual) = url.rsplit(':').next().and_then(|s| s.parse::<u16>().ok()) {
+            let _ = auth.set_companion_port(&account_id, actual);
+        }
+    }
+    Ok(url)
 }
 
 #[tauri::command]
-fn companion_stop(state: tauri::State<'_, Companion>) -> Result<(), String> {
-    companion::stop(&state);
+fn companion_stop(registry: State<'_, CompanionRegistry>, account_id: String) -> Result<(), String> {
+    companion::stop(&registry, &account_id);
     Ok(())
 }
 
-/// 手机外屏：保存最新状态并推给所有已连接的手机
+/// 手机外屏：保存最新状态并推给该账号已连接的手机
 #[tauri::command]
-fn companion_state(state: tauri::State<'_, Companion>, payload: String) -> Result<(), String> {
-    companion::broadcast(&state, payload)
+fn companion_state(
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
+    payload: String,
+) -> Result<(), String> {
+    companion::broadcast(&registry, &account_id, payload)
 }
 
 /// 手机端「统计」页签的程序使用快照：低频辅助通道，不占主状态槽
 #[tauri::command]
-fn companion_appusage(state: tauri::State<'_, Companion>, payload: String) -> Result<(), String> {
-    companion::broadcast_aux(&state, payload)
+fn companion_appusage(
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
+    payload: String,
+) -> Result<(), String> {
+    companion::broadcast_aux(&registry, &account_id, payload)
+}
+
+/// 某个账号当前连着的手机数量（设置页「家庭账号」显示在线状态）
+#[tauri::command]
+fn companion_clients(registry: State<'_, CompanionRegistry>, account_id: String) -> Result<u32, String> {
+    Ok(companion::clients_count(&registry, &account_id))
+}
+
+/* ------------------------------------------------------------------ */
+/* 账号与配对                                                          */
+/* ------------------------------------------------------------------ */
+
+fn require_owner(auth: &Auth, token: &str) -> Result<Account, String> {
+    let account = auth
+        .session_account(token)?
+        .ok_or_else(|| "登录已失效，请重新登录".to_string())?;
+    if !account.is_owner {
+        return Err("只有主人账号可以管理家庭账号".into());
+    }
+    Ok(account)
+}
+
+/// 当前窗口属于哪个账号：main/mini 是主人，acct-<id> 是家人。
+/// 同时返回该账号的外屏端口（家人窗口启动手机服务用）。
+#[tauri::command]
+fn window_account(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+) -> Result<Value, String> {
+    let account_id = account_id_for_label(window.label());
+    let account = auth.account(&account_id)?;
+    let port = account.as_ref().map(|a| a.companion_port).unwrap_or(0);
+    Ok(json!({ "accountId": account_id, "port": port }))
+}
+
+#[tauri::command]
+fn auth_needs_setup(auth: State<'_, Arc<Auth>>) -> Result<bool, String> {
+    Ok(!auth.owner_exists()?)
+}
+
+#[tauri::command]
+fn auth_setup_owner(
+    auth: State<'_, Arc<Auth>>,
+    username: String,
+    password: String,
+    display_name: String,
+) -> Result<auth::AuthResult, String> {
+    auth.setup_owner(&username, &password, &display_name)
+}
+
+#[tauri::command]
+fn auth_login(
+    auth: State<'_, Arc<Auth>>,
+    username: String,
+    password: String,
+) -> Result<auth::AuthResult, String> {
+    auth.login(&username, &password)
+}
+
+#[tauri::command]
+fn auth_me(auth: State<'_, Arc<Auth>>, token: String) -> Result<Option<Account>, String> {
+    auth.session_account(&token)
+}
+
+#[tauri::command]
+fn auth_logout(auth: State<'_, Arc<Auth>>, token: String) -> Result<(), String> {
+    auth.logout(&token)
+}
+
+#[tauri::command]
+fn auth_list_accounts(auth: State<'_, Arc<Auth>>, token: String) -> Result<Vec<Account>, String> {
+    require_owner(&auth, &token)?;
+    auth.list_accounts()
+}
+
+/// 主人创建家人账号，并立即打开它的隐藏宿主窗口（手机服务随后自动启动）
+#[tauri::command]
+fn account_create(
+    app: tauri::AppHandle,
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+    username: String,
+    password: String,
+    display_name: String,
+) -> Result<Account, String> {
+    require_owner(&auth, &token)?;
+    let account = auth.create_account(&username, &password, &display_name)?;
+    ensure_account_window(&app, &account.id)?;
+    Ok(account)
+}
+
+/// 生成配对码 + 手机地址；家人账号用分配端口，主人用当前外屏端口
+#[tauri::command]
+fn account_pair_code(
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+    account_id: String,
+    port: Option<u16>,
+) -> Result<Value, String> {
+    require_owner(&auth, &token)?;
+    let account = auth
+        .account(&account_id)?
+        .ok_or_else(|| "账号不存在".to_string())?;
+    let (code, expires_at) = auth.create_pair_code(&account_id)?;
+    let port = port
+        .filter(|p| *p > 0)
+        .unwrap_or(account.companion_port)
+        .max(1);
+    let url = companion::url_for(port);
+    Ok(json!({
+        "code": code,
+        "expiresAt": expires_at,
+        "url": url,
+        "pairUrl": format!("{url}/?pair={code}"),
+    }))
+}
+
+#[tauri::command]
+fn account_reset_password(
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+    account_id: String,
+    password: String,
+) -> Result<(), String> {
+    require_owner(&auth, &token)?;
+    auth.reset_password(&account_id, &password)
+}
+
+/// 启动时为所有家人账号打开隐藏宿主窗口（由主窗登录后调用）
+#[tauri::command]
+fn accounts_bootstrap(
+    app: tauri::AppHandle,
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+) -> Result<Vec<Account>, String> {
+    require_owner(&auth, &token)?;
+    let accounts = auth.list_accounts()?;
+    for account in accounts.iter().filter(|a| !a.is_owner) {
+        let _ = ensure_account_window(&app, &account.id);
+    }
+    Ok(accounts)
+}
+
+/// 家人账号的隐藏宿主窗口：不可见、不占任务栏，只负责跑该账号的状态机与手机服务
+fn ensure_account_window(app: &tauri::AppHandle, account_id: &str) -> Result<(), String> {
+    let label = window_label_for(account_id);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.reload();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title("TimeStack 家庭空间")
+        .visible(false)
+        .skip_taskbar(true)
+        .inner_size(480.0, 320.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// 前台程序采集：开关与参数（前端设置变化时调用）
@@ -365,8 +620,14 @@ fn appfocus_set(
 
 /// 区间内程序使用统计（排除离座段，区间边缘自动截断）
 #[tauri::command]
-fn app_usage(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
+fn app_usage(
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Value, String> {
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut apps = Vec::new();
     let mut stmt = conn
         .prepare(
@@ -419,8 +680,14 @@ fn app_usage(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, Str
 /// 区间内的前台程序时间线：按事件返回，前端按本地日期画成条形图。
 /// 只取最近 8000 段（单日/周视图远小于这个量级），避免年视图把大 JSON 推给前端。
 #[tauri::command]
-fn app_timeline(db: State<'_, Db>, start_ms: i64, end_ms: i64) -> Result<Value, String> {
-    let conn = db.0.lock().map_err(|e| e.to_string())?;
+fn app_timeline(
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Value, String> {
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
             "SELECT MAX(start_ms, ?1) AS s, MIN(end_ms, ?2) AS e, app, title, afk
@@ -453,12 +720,11 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn = Connection::open(dir.join("time-stack.db"))?;
-            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-            init_db(&conn)?;
-            app.manage(Db(Mutex::new(conn)));
+            let auth = Arc::new(Auth::open(&dir)?);
+            app.manage(DbRegistry::new(dir.clone()));
+            app.manage(auth);
+            app.manage(CompanionRegistry::new());
             app.manage(Arc::new(AppFocus::new()));
-            app.manage(Companion::new());
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
             let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
@@ -518,7 +784,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state, companion_appusage,
+            companion_start, companion_stop, companion_state, companion_appusage, companion_clients,
+            window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
+            auth_logout, auth_list_accounts, account_create, account_pair_code,
+            account_reset_password, accounts_bootstrap,
             appfocus_set, app_usage, app_timeline
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；

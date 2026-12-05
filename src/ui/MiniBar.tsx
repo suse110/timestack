@@ -128,7 +128,7 @@ export function MiniBar() {
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
-        const snap = await invoke<MiniSnapshot | null>("db_load");
+        const snap = await invoke<MiniSnapshot | null>("db_load", { accountId: "owner" });
         if (snap) {
           const active = snap.active;
           const activeSlot = active ? snap.slots?.find((s) => s.id === active.slotId) : undefined;
