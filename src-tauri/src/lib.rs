@@ -513,8 +513,9 @@ fn auth_list_accounts(auth: State<'_, Arc<Auth>>, token: String) -> Result<Vec<A
 }
 
 /// 主人创建家人账号，并立即打开它的隐藏宿主窗口（手机服务随后自动启动）
+/// 注：必须是 async —— 同步命令在 Windows 主线程内建窗口会死锁（build 等主线程泵消息）。
 #[tauri::command]
-fn account_create(
+async fn account_create(
     app: tauri::AppHandle,
     auth: State<'_, Arc<Auth>>,
     token: String,
@@ -524,7 +525,10 @@ fn account_create(
 ) -> Result<Account, String> {
     require_owner(&auth, &token)?;
     let account = auth.create_account(&username, &password, &display_name)?;
-    ensure_account_window(&app, &account.id)?;
+    if let Err(e) = ensure_account_window(&app, &account.id) {
+        eprintln!("家人空间窗口创建失败（{}）：{e}", account.id);
+        return Err(format!("账号已创建，但家人空间启动失败：{e}"));
+    }
     Ok(account)
 }
 
@@ -566,8 +570,9 @@ fn account_reset_password(
 }
 
 /// 启动时为所有家人账号打开隐藏宿主窗口（由主窗登录后调用）
+/// 注：同上，必须 async 才能安全建窗。
 #[tauri::command]
-fn accounts_bootstrap(
+async fn accounts_bootstrap(
     app: tauri::AppHandle,
     auth: State<'_, Arc<Auth>>,
     token: String,
@@ -575,7 +580,9 @@ fn accounts_bootstrap(
     require_owner(&auth, &token)?;
     let accounts = auth.list_accounts()?;
     for account in accounts.iter().filter(|a| !a.is_owner) {
-        let _ = ensure_account_window(&app, &account.id);
+        if let Err(e) = ensure_account_window(&app, &account.id) {
+            eprintln!("家人空间窗口创建失败（{}）：{e}", account.id);
+        }
     }
     Ok(accounts)
 }
@@ -583,18 +590,22 @@ fn accounts_bootstrap(
 /// 家人账号的隐藏宿主窗口：不可见、不占任务栏，只负责跑该账号的状态机与手机服务
 fn ensure_account_window(app: &tauri::AppHandle, account_id: &str) -> Result<(), String> {
     let label = window_label_for(account_id);
-    if let Some(w) = app.get_webview_window(&label) {
-        let _ = w.reload();
+    if app.get_webview_window(&label).is_some() {
+        // 已存在就保持原样，避免重载正在计时的家人窗口
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let built = WebviewWindowBuilder::new(app, label.clone(), WebviewUrl::App("index.html".into()))
         .title("TimeStack 家庭空间")
         .visible(false)
         .skip_taskbar(true)
         .inner_size(480.0, 320.0)
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .build();
+    match built {
+        Ok(_) => Ok(()),
+        // 并发调用（如 StrictMode 双跑 bootstrap）时可能已被另一个线程建好
+        Err(_) if app.get_webview_window(&label).is_some() => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// 前台程序采集：开关与参数（前端设置变化时调用）
