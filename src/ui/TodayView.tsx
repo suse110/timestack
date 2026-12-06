@@ -4,7 +4,7 @@ import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core
 import type { Segment } from "../core/types";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
-import { PlanPanel } from "./PlanPanel";
+import { TaskPanel } from "./TaskPanel";
 
 interface Gap {
   startMs: number;
@@ -196,7 +196,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
       </div>
 
       <div className="today-scroll">
-        {isToday && <PlanPanel date={dateKey(dayStart)} variant="today" />}
+        {isToday && <TaskPanel date={dateKey(dayStart)} variant="today" />}
 
         {gapMs >= 5 * 60000 && (
           <div className="gap-tip">

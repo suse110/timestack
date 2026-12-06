@@ -50,6 +50,8 @@ export interface UiApi {
   go(view: "grid" | "today" | "reports", dayStart?: number): void;
   closeModal(): void;
   openSettings(): void;
+  /** 聚焦顶部唯一加任务输入框 */
+  focusQuickAdd(): void;
 }
 
 export const UiContext = createContext<UiApi | null>(null);

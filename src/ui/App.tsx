@@ -6,7 +6,7 @@ import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
-import { PlanPanel } from "./PlanPanel";
+import { TaskPanel } from "./TaskPanel";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
 import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
@@ -149,7 +149,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const now = useNow();
   const [ready, setReady] = useState(false);
   const [view, setView] = useState<View>("grid");
-  const [planFocus, setPlanFocus] = useState(0);
   const [dayStart, setDayStart] = useState(() => startOfDay(Date.now()));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -360,6 +359,10 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       },
       closeModal: () => setModal(null),
       openSettings: () => setSettingsOpen(true),
+      focusQuickAdd: () => {
+        quickRef.current?.focus();
+        quickRef.current?.select();
+      },
     }),
     [toast, showResumeBanner],
   );
@@ -1161,17 +1164,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 <b className="mono">{fmtDur(todayMs)}</b>
               </span>
               <span className="clock mono">{fmtClock(now)}</span>
-              <button
-                className="ghost-btn"
-                onClick={() => {
-                  setView("grid");
-                  setPlanFocus((n) => n + 1);
-                }}
-                title="添加今日计划"
-              >
-                <span className="btn-icon">＋</span>
-                <span className="btn-label">计划</span>
-              </button>
               <button className="ghost-btn" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
                 <span className="btn-icon">📥</span>
                 <span className="btn-label">导入任务</span>
@@ -1305,7 +1297,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         <main className="body">
           {view === "grid" && (
             <div className="grid-view">
-              <PlanPanel date={dateKey(now)} variant="grid" focusToken={planFocus} />
+              <TaskPanel date={dateKey(now)} variant="grid" />
               <TileGrid asym={settings.layout === "asym"} />
             </div>
           )}
