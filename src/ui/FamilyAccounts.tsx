@@ -11,6 +11,7 @@ interface PairInfo {
 
 interface Row extends AccountInfo {
   clients: number;
+  peers: string[];
 }
 
 async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -38,8 +39,9 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
       const list = await invokeCmd<AccountInfo[]>("auth_list_accounts", { token });
       const withClients = await Promise.all(
         list.map(async (a) => {
-          const clients = await invokeCmd<number>("companion_clients", { accountId: a.id }).catch(() => 0);
-          return { ...a, clients };
+          const info = await invokeCmd<{ count: number; peers: string[] }>("companion_clients", { accountId: a.id })
+            .catch(() => ({ count: 0, peers: [] }));
+          return { ...a, clients: info.count, peers: info.peers };
         }),
       );
       setRows(withClients);
@@ -224,7 +226,7 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
               </div>
               <div className="acct-state">
                 <i className={a.clients > 0 ? "on" : ""} />
-                {a.clients > 0 ? `${a.clients} 台手机在线` : "手机未连接"}
+                {a.clients > 0 ? `${a.clients} 台手机在线${a.peers.length ? `（${a.peers.join("、")}）` : ""}` : "手机未连接"}
               </div>
               <div className="acct-actions">
                 <button className="mini" onClick={() => void makePair(a)} disabled={busy}>

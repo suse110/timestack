@@ -405,8 +405,19 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   }, [ready, ui]);
 
   // 手机外屏：点挂起项 = 桌面上点那块（栈顶项恢复，其余项切回）；
-  // 顺带监听连接数（Rust 在手机 WS 建立断开时广播 companion-clients）
-  const [companionClients, setCompanionClients] = useState(0);
+  // 顺带监听连接数/IP（Rust 在手机 WS 建立断开时广播 companion-clients）
+  const [companionClients, setCompanionClients] = useState<{ count: number; peers: string[] }>({ count: 0, peers: [] });
+  // 设置页打开时拉一次当前账号的连接快照（手机先连上、设置后打开也能看到 IP）
+  useEffect(() => {
+    if (!settingsOpen || !("__TAURI_INTERNALS__" in window)) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke<{ count: number; peers: string[] }>("companion_peers").then((p) =>
+          setCompanionClients({ count: Number(p?.count) || 0, peers: Array.isArray(p?.peers) ? p.peers : [] }),
+        ),
+      )
+      .catch(() => {});
+  }, [settingsOpen]);
   // applyTemplate 随设置变化重建，listener 只注册一次 → 用 ref 避免旧闭包
   const applyTemplateRef = useRef(applyTemplate);
   applyTemplateRef.current = applyTemplate;
@@ -423,7 +434,11 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           listen<string>("companion-resume", (e) => {
             if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
           }),
-          listen<number>("companion-clients", (e) => setCompanionClients(Number(e.payload) || 0)),
+          listen<number | { count: number; peers: string[] }>("companion-clients", (e) => {
+            const p = e.payload;
+            if (typeof p === "number") setCompanionClients({ count: p, peers: [] });
+            else setCompanionClients({ count: Number(p?.count) || 0, peers: Array.isArray(p?.peers) ? p.peers : [] });
+          }),
           // 手机点方块 = 与桌面点按完全同一条 tapSlot 路径（含补时闸门、音效、toast）
           listen<string>("companion-tap", (e) => {
             if (typeof e.payload === "string" && e.payload) tapSlot(core, ui, e.payload);
@@ -1352,7 +1367,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   );
 }
 
-function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: number }) {
+function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] } }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
@@ -1572,7 +1587,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                   alignItems: "center",
                   gap: 6,
                   marginTop: 4,
-                  color: companionClients > 0 ? "var(--accent-green-text)" : "var(--muted)",
+                  color: companionClients.count > 0 ? "var(--accent-green-text)" : "var(--muted)",
                 }}
               >
                 <i
@@ -1581,10 +1596,12 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                     height: 8,
                     borderRadius: "50%",
                     display: "inline-block",
-                    background: companionClients > 0 ? "var(--led-run)" : "var(--led-idle)",
+                    background: companionClients.count > 0 ? "var(--led-run)" : "var(--led-idle)",
                   }}
                 />
-                {companionClients > 0 ? `已连接 ${companionClients} 台手机` : "暂无手机连接"}
+                {companionClients.count > 0
+                  ? `已连接 ${companionClients.count} 台手机${companionClients.peers.length ? ` · ${companionClients.peers.join("、")}` : ""}`
+                  : "暂无手机连接"}
               </span>
             </div>
           )}
