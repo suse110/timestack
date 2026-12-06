@@ -1004,6 +1004,7 @@ select {
   .tile-tasks .task-row:nth-child(n + 2) { display: none; }
   .tile-tasks.open .task-row { display: flex; }
   .tile-tasks.open { max-height: 96px; }
+  .tile-task-row .task-time { display: none; }
 }
 /* 列表布局（纵链/横铺）：整个方块交给原生滚动 */
 .wheel-track {
