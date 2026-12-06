@@ -634,12 +634,11 @@ async fn account_create(
     auth: State<'_, Arc<Auth>>,
     token: String,
     username: String,
-    password: String,
     display_name: String,
 ) -> Result<Account, String> {
     require_owner_window(&window)?;
     require_owner(&auth, &token)?;
-    let account = auth.create_account(&username, &password, &display_name)?;
+    let account = auth.create_account(&username, &display_name)?;
     if let Err(e) = ensure_account_window(&app, &account.id) {
         eprintln!("家人空间窗口创建失败（{}）：{e}", account.id);
         return Err(format!("账号已创建，但家人空间启动失败：{e}"));
@@ -673,19 +672,6 @@ fn account_pair_code(
         "url": url,
         "pairUrl": format!("{url}/?pair={code}"),
     }))
-}
-
-#[tauri::command]
-fn account_reset_password(
-    window: tauri::WebviewWindow,
-    auth: State<'_, Arc<Auth>>,
-    token: String,
-    account_id: String,
-    password: String,
-) -> Result<(), String> {
-    require_owner_window(&window)?;
-    require_owner(&auth, &token)?;
-    auth.reset_password(&account_id, &password)
 }
 
 /// 删除家人账号：先删 auth 记录，再拉黑 DbRegistry、停手机服务、关隐藏窗口，
@@ -998,7 +984,7 @@ pub fn run() {
             companion_start, companion_stop, companion_state, companion_appusage, companion_clients,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
-            account_reset_password, account_delete, accounts_bootstrap,
+            account_delete, accounts_bootstrap,
             settings_load, settings_save,
             appfocus_set, app_usage, app_timeline
         ])

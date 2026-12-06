@@ -104,11 +104,16 @@ fn verify_password(password: &str, stored: &str) -> bool {
     ct_eq(&got, &expected)
 }
 
-fn validate_credentials(username: &str, password: &str) -> Result<(), String> {
+fn validate_username(username: &str) -> Result<(), String> {
     let u = username.trim();
-    if u.len() < 1 || u.len() > 32 {
+    if u.is_empty() || u.len() > 32 {
         return Err("用户名需要 1–32 个字符".into());
     }
+    Ok(())
+}
+
+fn validate_credentials(username: &str, password: &str) -> Result<(), String> {
+    validate_username(username)?;
     if password.len() < 6 {
         return Err("密码至少 6 位".into());
     }
@@ -350,13 +355,10 @@ impl Auth {
         Ok(out)
     }
 
-    pub fn create_account(
-        &self,
-        username: &str,
-        password: &str,
-        display_name: &str,
-    ) -> Result<Account, String> {
-        validate_credentials(username, password)?;
+    /// 家人账号没有密码入口（手机用配对码换 token）；这里仍写入随机哈希满足 NOT NULL，
+    /// 即使有人调用 auth_login 也永远无法通过密码校验。
+    pub fn create_account(&self, username: &str, display_name: &str) -> Result<Account, String> {
+        validate_username(username)?;
         let display = display_name.trim();
         let display = if display.is_empty() { username.trim() } else { display };
         let id = format!("u-{}", random_hex(6));
@@ -376,7 +378,7 @@ impl Auth {
                 id,
                 username.trim(),
                 display,
-                hash_password(password, &random_bytes(16)),
+                hash_password(&random_hex(16), &random_bytes(16)),
                 port,
                 now_ms()
             ],
@@ -391,28 +393,6 @@ impl Auth {
         drop(conn);
         self.account(&id)?
             .ok_or_else(|| "创建账号失败".to_string())
-    }
-
-    pub fn reset_password(&self, account_id: &str, password: &str) -> Result<(), String> {        if password.len() < 6 {
-            return Err("密码至少 6 位".into());
-        }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let n = conn
-            .execute(
-                "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
-                params![hash_password(password, &random_bytes(16)), account_id],
-            )
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("账号不存在".into());
-        }
-        // 重置密码后旧设备全部下线
-        conn.execute(
-            "DELETE FROM sessions WHERE account_id = ?1",
-            params![account_id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
     }
 
     /// 删除家人账号：账号行、会话、配对码一起清掉；数据文件由 DbRegistry 负责。
@@ -563,7 +543,7 @@ mod tests {
         assert!(owner.account.is_owner);
         let login = auth.login("me", "secret123").unwrap();
         assert_eq!(login.account.id, "owner");
-        let family = auth.create_account("wife", "secret123", "老婆").unwrap();
+        let family = auth.create_account("wife", "老婆").unwrap();
         assert!(!family.is_owner);
         assert!(family.companion_port >= 8790);
         let (code, _) = auth.create_pair_code(&family.id).unwrap();
@@ -585,7 +565,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let auth = Auth::open(&dir).unwrap();
         let owner = auth.setup_owner("me", "secret123", "我").unwrap();
-        let family = auth.create_account("wife", "secret123", "老婆").unwrap();
+        let family = auth.create_account("wife", "老婆").unwrap();
         let (code, _) = auth.create_pair_code(&family.id).unwrap();
         let paired = auth.redeem_pair_code_for(&code, &family.id).unwrap();
 

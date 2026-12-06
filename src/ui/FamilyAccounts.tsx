@@ -30,7 +30,6 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
   const [creating, setCreating] = useState(false);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [password, setPassword] = useState("");
   const token = getAuthToken();
 
   const refresh = useCallback(async () => {
@@ -93,22 +92,16 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
       setError("请输入家人账号的用户名");
       return;
     }
-    if (password.length < 6) {
-      setError("密码至少 6 位（用于主人帮助重置，不用于手机登录）");
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
       await invokeCmd<AccountInfo>("account_create", {
         token,
         username: username.trim(),
-        password,
         displayName: displayName.trim() || username.trim(),
       });
       setUsername("");
       setDisplayName("");
-      setPassword("");
       setCreating(false);
       await refresh();
       toast("家人账号已创建，生成配对码后即可在手机上使用");
@@ -208,14 +201,6 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="显示名称（可选，例如：老婆）"
             maxLength={32}
-          />
-          <input
-            className="input"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="密码（至少 6 位，仅主人可见/重置）"
-            maxLength={128}
           />
           <button className="mini primary" onClick={create} disabled={busy}>
             创建账号
