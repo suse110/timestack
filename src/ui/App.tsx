@@ -147,6 +147,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const now = useNow();
   const [ready, setReady] = useState(false);
   const [view, setView] = useState<View>("grid");
+  const [planFocus, setPlanFocus] = useState(0);
   const [dayStart, setDayStart] = useState(() => startOfDay(Date.now()));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -1151,6 +1152,51 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 <b className="mono">{fmtDur(todayMs)}</b>
               </span>
               <span className="clock mono">{fmtClock(now)}</span>
+              <button
+                className="ghost-btn"
+                onClick={() => {
+                  setView("grid");
+                  setPlanFocus((n) => n + 1);
+                }}
+                title="添加今日计划"
+              >
+                <span className="btn-icon">＋</span>
+                <span className="btn-label">计划</span>
+              </button>
+              <button className="ghost-btn" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
+                <span className="btn-icon">📥</span>
+                <span className="btn-label">导入任务</span>
+              </button>
+              {enabledTemplates.length > 0 && (
+                <select
+                  className="tpl-select"
+                  value=""
+                  title="快速切换到已启用的模板"
+                  onChange={(e) => {
+                    if (e.target.value) applyTemplate(e.target.value);
+                    e.currentTarget.value = "";
+                  }}
+                >
+                  <option value="">模板…</option>
+                  {enabledTemplates.map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              )}
+              {"__TAURI_INTERNALS__" in window && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => {
+                    void import("@tauri-apps/api/core")
+                      .then(({ invoke }) => invoke("toggle_mini"))
+                      .catch(() => {});
+                  }}
+                  title="置顶迷你条（托盘里也能开关）"
+                >
+                  <span className="btn-icon">▤</span>
+                  <span className="btn-label">迷你条</span>
+                </button>
+              )}
               <button className="icon-btn" onClick={() => setHelpOpen(true)} aria-label="快捷键帮助" title="快捷键帮助">
                 ?
               </button>
@@ -1174,46 +1220,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 title="回车加入方块（快捷键 F2）"
               />
               <span className="kbd quick-kbd">F2</span>
-            </div>
-            <div className="command-actions">
-              <button className="ghost-btn" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
-                <span className="btn-icon">📥</span>
-                <span className="btn-label">导入任务</span>
-              </button>
-              {enabledTemplates.length > 0 && (
-                <select
-                  className="tpl-select"
-                  value=""
-                  title="快速切换到已启用的模板"
-                  onChange={(e) => {
-                    if (e.target.value) applyTemplate(e.target.value);
-                    e.currentTarget.value = "";
-                  }}
-                >
-                  <option value="">模板…</option>
-                  {enabledTemplates.map((n) => (
-                    <option key={n}>{n}</option>
-                  ))}
-                </select>
-              )}
-              <button className="ghost-btn" onClick={() => setModal({ kind: "slot", slotId: null })} title="新建方块">
-                <span className="btn-icon">＋</span>
-                <span className="btn-label">方块</span>
-              </button>
-              {"__TAURI_INTERNALS__" in window && (
-                <button
-                  className="ghost-btn"
-                  onClick={() => {
-                    void import("@tauri-apps/api/core")
-                      .then(({ invoke }) => invoke("toggle_mini"))
-                      .catch(() => {});
-                  }}
-                  title="置顶迷你条（托盘里也能开关）"
-                >
-                  <span className="btn-icon">▤</span>
-                  <span className="btn-label">迷你条</span>
-                </button>
-              )}
             </div>
           </div>
           <div className="day-ribbon-wrap">
@@ -1282,7 +1288,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         <main className="body">
           {view === "grid" && (
             <div className="grid-view">
-              <PlanPanel date={dateKey(now)} variant="grid" />
+              <PlanPanel date={dateKey(now)} variant="grid" focusToken={planFocus} />
               <TileGrid asym={settings.layout === "asym"} />
             </div>
           )}
