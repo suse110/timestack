@@ -93,7 +93,7 @@ pub fn url_for(port: u16) -> String {
 fn serve_html(mut stream: impl std::io::Write) {
     let html = include_str!("../companion.html");
     let body = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
         html.len(),
         html
     );
