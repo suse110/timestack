@@ -422,5 +422,23 @@ check("不存在的编号报错", m.parseCaptureInput("99 任务", capSlots, "20
 check("只有时间视为空任务", m.parseCaptureInput("14:00", capSlots, "2026-12-07").error === "empty");
 console.log("capture parse ok");
 
+// 31. 任务 CRUD / 收件箱 / 今日计划 / 归类
+const ct = new m.TimeStackCore(() => clock);
+ct.load(m.emptySnapshot());
+const tkInbox = ct.addTask({ text: "预约体检" });
+check("任务进入收件箱", !!tkInbox && ct.inboxTasks().some((t) => t.id === tkInbox.id));
+const tkDev = ct.addTask({ text: "写周报", categoryId: "dev" });
+check("归类任务离开收件箱", !!tkDev && ct.inboxTasks().every((t) => t.id !== tkDev.id) && ct.tasksForCategory("dev").some((t) => t.id === tkDev.id));
+check("任务可排今天", ct.planTask(tkDev.id, "2026-12-02", 840) && ct.plannedTasks("2026-12-02")[0].id === tkDev.id);
+check("计划按时间排序", !!ct.addTask({ text: "先做", categoryId: "dev", plannedDate: "2026-12-02", plannedMin: 600 }) && ct.plannedTasks("2026-12-02")[0].text === "先做");
+check("任务可改分类", ct.setTaskCategory(tkInbox.id, "chore") && ct.getTask(tkInbox.id).categoryId === "chore");
+check("任务可标记完成", ct.markTaskDone(tkInbox.id)?.done === true && ct.openTasks().every((t) => t.id !== tkInbox.id));
+check("任务可删除", ct.deleteTask(tkDev.id)?.id === tkDev.id && !ct.getTask(tkDev.id));
+const snapTasks = ct.toSnapshot();
+const ct2 = new m.TimeStackCore(() => clock);
+ct2.load(snapTasks);
+check("任务随快照持久化", ct2.tasks.length === snapTasks.tasks.length && ct2.tasks.every((t) => snapTasks.tasks.some((x) => x.id === t.id)));
+console.log("task crud ok");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

@@ -190,6 +190,115 @@ export class TimeStackCore {
     return rows.map(({ slot, item }) => ({ slot, item }));
   }
 
+  getTask(id: string): Task | undefined {
+    return this.tasks.find((t) => t.id === id);
+  }
+
+  openTasks(): Task[] {
+    return this.tasks.filter((t) => !t.done);
+  }
+
+  inboxTasks(): Task[] {
+    return this.openTasks().filter((t) => !t.categoryId && !t.plannedDate);
+  }
+
+  plannedTasks(date: string): Task[] {
+    return this.sortTasks(this.openTasks().filter((t) => t.plannedDate === date));
+  }
+
+  tasksForCategory(categoryId: string | null): Task[] {
+    return this.sortTasks(this.openTasks().filter((t) => (t.categoryId ?? null) === categoryId));
+  }
+
+  private sortTasks(list: Task[]): Task[] {
+    return list.slice().sort((a, b) => {
+      const am = a.plannedMin;
+      const bm = b.plannedMin;
+      const aHas = typeof am === "number";
+      const bHas = typeof bm === "number";
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (aHas && bHas && am !== bm) return am - bm;
+      return a.createdAt - b.createdAt;
+    });
+  }
+
+  addTask(input: {
+    text: string;
+    note?: string;
+    categoryId?: string | null;
+    plannedDate?: string;
+    plannedMin?: number | null;
+  }): Task | null {
+    const text = input.text.trim();
+    if (!text) return null;
+    const categoryId = input.categoryId && this.getSlot(input.categoryId) ? input.categoryId : null;
+    const existing = this.tasks.find((t) => !t.done && t.text === text);
+    if (existing) {
+      if (categoryId) existing.categoryId = categoryId;
+      if (input.plannedDate !== undefined) {
+        existing.plannedDate = input.plannedDate;
+        existing.plannedMin = input.plannedMin ?? null;
+      }
+      if (input.note) existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
+      this.emit();
+      return existing;
+    }
+    const task: Task = {
+      id: uid("tk_"),
+      text,
+      note: input.note || undefined,
+      categoryId,
+      plannedDate: input.plannedDate,
+      plannedMin: input.plannedDate ? input.plannedMin ?? null : undefined,
+      done: false,
+      createdAt: this.now(),
+    };
+    this.tasks.push(task);
+    this.emit();
+    return task;
+  }
+
+  setTaskCategory(id: string, categoryId: string | null): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (categoryId && !this.getSlot(categoryId)) return false;
+    task.categoryId = categoryId;
+    this.emit();
+    return true;
+  }
+
+  planTask(id: string, date: string | null, min: number | null = null): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (date) {
+      task.plannedDate = date;
+      task.plannedMin = typeof min === "number" ? Math.max(0, Math.min(1439, Math.round(min))) : null;
+    } else {
+      delete task.plannedDate;
+      delete task.plannedMin;
+    }
+    this.emit();
+    return true;
+  }
+
+  markTaskDone(id: string): Task | null {
+    const task = this.getTask(id);
+    if (!task || task.done) return null;
+    task.done = true;
+    task.doneAt = this.now();
+    this.emit();
+    return task;
+  }
+
+  deleteTask(id: string): Task | null {
+    const task = this.getTask(id);
+    if (!task) return null;
+    this.snapshotUndoable(`删除任务「${task.text}」`);
+    this.tasks = this.tasks.filter((t) => t.id !== id);
+    this.emit();
+    return task;
+  }
+
   currentItem(slot: Slot): SubItem {
     const list = this.visibleItems(slot);
     const idx = Math.max(0, Math.min(slot.index, list.length - 1));
