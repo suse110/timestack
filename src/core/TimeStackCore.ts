@@ -64,16 +64,68 @@ export class TimeStackCore {
     this.listeners.forEach((fn) => fn());
   }
 
+  private migrateLegacyPlans(): number {
+    let n = 0;
+    for (const slot of this.slots) {
+      for (const item of slot.items) {
+        if (!item.plannedDate) continue;
+        const dup = this.tasks.some(
+          (t) => t.text === item.text && t.categoryId === slot.id && t.plannedDate === item.plannedDate,
+        );
+        if (!dup) {
+          this.tasks.push({
+            id: uid("tk_"),
+            text: item.text,
+            note: item.note,
+            categoryId: slot.id,
+            plannedDate: item.plannedDate,
+            plannedMin: item.plannedMin ?? null,
+            done: !!item.done,
+            doneAt: item.doneAt,
+            createdAt: item.createdAt || this.now(),
+          });
+          n++;
+        }
+        delete item.plannedDate;
+        delete item.plannedMin;
+      }
+    }
+    return n;
+  }
+
+  private sanitizeTasks(raw: Task[], slotIds: Set<string>): Task[] {
+    const out: Task[] = [];
+    const seen = new Set<string>();
+    for (const t of raw) {
+      if (!t || !t.id || !t.text?.trim() || seen.has(t.id)) continue;
+      seen.add(t.id);
+      const categoryId = t.categoryId && slotIds.has(t.categoryId) ? t.categoryId : null;
+      let plannedDate = t.plannedDate;
+      let plannedMin = t.plannedMin;
+      if (!plannedDate) {
+        plannedDate = undefined;
+        plannedMin = undefined;
+      } else if (typeof plannedMin === "number" && (!Number.isFinite(plannedMin) || plannedMin < 0 || plannedMin > 1439)) {
+        plannedMin = null;
+      }
+      out.push({ ...t, text: t.text.trim(), categoryId, plannedDate, plannedMin, done: !!t.done });
+    }
+    return out;
+  }
+
   load(snapshot: Snapshot) {
     const notes: string[] = [];
     this.slots = snapshot.slots ?? [];
+    const slotIds = new Set(this.slots.map((s) => s.id));
     this.tasks = snapshot.tasks ?? [];
+    const migrated = this.migrateLegacyPlans();
+    if (migrated) notes.push(`已把 ${migrated} 条旧计划转为任务`);
+    this.tasks = this.sanitizeTasks(this.tasks, slotIds);
     this.stack = snapshot.stack ?? [];
     this.segments = snapshot.segments ?? [];
     this.sessionSeq = snapshot.sessionSeq ?? 0;
 
     // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分
-    const slotIds = new Set(this.slots.map((s) => s.id));
     const seen = new Set<string>();
     const segs: Segment[] = [];
     for (const r of this.segments.slice().sort((a, b) => a.startMs - b.startMs)) {
@@ -982,7 +1034,16 @@ export class TimeStackCore {
     const slot = this.getSlot(slotId);
     if (!slot) return { ok: false, err: "未找到方块" };
     this.snapshotUndoable(`删除方块「${slot.name}」`);
-    if (this.active && this.active.slotId === slotId) this.commitActive(this.now(), true);
+    for (const t of this.tasks) if (t.categoryId === slotId) t.categoryId = null;
+    if (this.active?.slotId === slotId && this.active.taskId) {
+      this.active.slotId = UNCATEGORIZED_ID;
+      this.active.slotName = UNCATEGORIZED_NAME;
+    } else if (this.active && this.active.slotId === slotId) {
+      this.commitActive(this.now(), true);
+    }
+    this.stack = this.stack.map((e) =>
+      e.slotId === slotId && e.taskId ? { ...e, slotId: UNCATEGORIZED_ID, slotName: UNCATEGORIZED_NAME } : e,
+    );
     this.stack = this.stack.filter((e) => e.slotId !== slotId);
     this.slots = this.slots.filter((s) => s.id !== slotId);
     this.emit();
@@ -1134,20 +1195,40 @@ export class TimeStackCore {
   /** 用一套模板整体替换方块。正在计时/挂起的任务若属于被替换掉的方块则先落盘再清掉 */
   replaceSlots(newSlots: Slot[]) {
     this.snapshotUndoable("应用模板");
+    const oldName = new Map(this.slots.map((s) => [s.id, s.name]));
+    const newByName = new Map(newSlots.map((s) => [s.name, s.id]));
+    for (const t of this.tasks) {
+      const name = t.categoryId ? oldName.get(t.categoryId) : undefined;
+      t.categoryId = name && newByName.has(name) ? newByName.get(name)! : null;
+    }
     // 尽量保住正在进行的计时：新方块里若有同名子项则接力，否则才落盘
     if (this.active) {
-      const heir = newSlots.find((s) => s.name === this.active!.slotName && s.items.some((it) => !it.done && it.text === this.active!.itemName));
-      if (heir) {
-        this.active.slotId = heir.id;
-        this.syncSlotToItem(heir.id, this.active.itemName);
+      if (this.active.taskId) {
+        const nextId = newByName.get(this.active.slotName);
+        if (nextId) {
+          this.active.slotId = nextId;
+        } else {
+          this.active.slotId = UNCATEGORIZED_ID;
+          this.active.slotName = UNCATEGORIZED_NAME;
+        }
       } else {
-        this.commitActive(this.now(), false);
+        const heir = newSlots.find((s) => s.name === this.active!.slotName && s.items.some((it) => !it.done && it.text === this.active!.itemName));
+        if (heir) {
+          this.active.slotId = heir.id;
+          this.syncSlotToItem(heir.id, this.active.itemName);
+        } else {
+          this.commitActive(this.now(), false);
+        }
       }
     }
     // 挂起栈同理：找得到接力的就留着，找不到的直接丢弃（不落盘，因为它们本来就没结束）
     const byName = new Map(newSlots.map((s) => [s.name, s]));
     this.stack = this.stack
       .map((e) => {
+        if (e.taskId) {
+          const nextId = newByName.get(e.slotName);
+          return nextId ? { ...e, slotId: nextId } : { ...e, slotId: UNCATEGORIZED_ID, slotName: UNCATEGORIZED_NAME };
+        }
         const heir = byName.get(e.slotName);
         return heir && heir.items.some((it) => !it.done && it.text === e.itemName) ? { ...e, slotId: heir.id } : null;
       })

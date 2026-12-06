@@ -475,5 +475,36 @@ adv(2);
 check("完成任务先停止并移除栈项", ctask.markTaskDone(tD.id)?.done === true && ctask.active?.taskId !== tD.id && ctask.stack.every((e) => e.taskId !== tD.id));
 console.log("task timing ok");
 
+// 33. 旧计划迁移 / 分类删除 / 模板重映射 / 任务自愈
+const legacySnap = m.emptySnapshot();
+legacySnap.slots[0].items[0].plannedDate = "2026-12-02";
+legacySnap.slots[0].items[0].plannedMin = 600;
+const cl = new m.TimeStackCore(() => clock);
+cl.load(legacySnap);
+const legacyTask = cl.tasks.find((t) => t.text === legacySnap.slots[0].items[0].text);
+check("旧计划迁移成任务", !!legacyTask && legacyTask.categoryId === legacySnap.slots[0].id && legacyTask.plannedMin === 600);
+check("迁移后子项计划字段清空", !legacySnap.slots[0].items[0].plannedDate && legacySnap.slots[0].items[0].plannedMin === undefined);
+
+const cd = new m.TimeStackCore(() => clock);
+cd.load(m.emptySnapshot());
+const delTask = cd.addTask({ text: "删分类测试", categoryId: "dev" });
+cd.deleteSlot("dev");
+check("删分类任务转未分类", cd.getTask(delTask.id).categoryId === null);
+
+const cr = new m.TimeStackCore(() => clock);
+cr.load(m.emptySnapshot());
+const remapTask = cr.addTask({ text: "模板重映射", categoryId: "dev" });
+const freshSlots = m.defaultSlots().map((s) => ({ ...s, id: "tpl_" + s.id }));
+cr.replaceSlots(freshSlots);
+check("应用模板按分类名重映射", cr.getTask(remapTask.id).categoryId === "tpl_dev");
+
+const cbad = new m.TimeStackCore(() => clock);
+const badSnap = m.emptySnapshot();
+badSnap.tasks.push({ id: "tk_bad", text: "坏任务", categoryId: "ghost", plannedDate: "2026-12-02", plannedMin: 2000, done: false, createdAt: clock });
+cbad.load(badSnap);
+check("无效分类转未分类", cbad.getTask("tk_bad").categoryId === null);
+check("非法计划分钟归零", cbad.getTask("tk_bad").plannedMin === null);
+console.log("task migration ok");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
