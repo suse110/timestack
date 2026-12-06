@@ -17,6 +17,7 @@ writeFileSync(
    import { App } from "${root}/src/ui/App";
    import { TileGrid } from "${root}/src/ui/Tile";
    import { TodayView } from "${root}/src/ui/TodayView";
+   import { TaskRow } from "${root}/src/ui/TaskRow";
    import { PlanPanel } from "${root}/src/ui/PlanPanel";
    import { Reports } from "${root}/src/ui/Reports";
    import { MiniBar } from "${root}/src/ui/MiniBar";
@@ -32,6 +33,7 @@ writeFileSync(
      GridAsym: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: true }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(PlanPanel, { date: "2026-12-06", variant: "grid", focusToken: 0 }))),
+     TaskRow: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_demo", text: "写周报", categoryId: "dev", plannedDate: "2026-12-07", plannedMin: 840, done: false, createdAt: Date.now() } }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
@@ -85,6 +87,6 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "TaskRow", "Reports", "MiniBar"]);
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

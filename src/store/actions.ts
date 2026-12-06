@@ -136,3 +136,26 @@ export function markItemDone(core: TimeStackCore, ui: UiApi, slotId: string, ite
     ui.toast("方块至少保留一条子项");
   }
 }
+
+/** 任务开始/停止/打断/恢复，复用与方块一致的音效与 toast */
+export function tapTaskAction(core: TimeStackCore, ui: UiApi, taskId: string): TapResult {
+  return applyTap(core, ui, core.tapTask(taskId));
+}
+
+export function markTaskDoneAction(core: TimeStackCore, ui: UiApi, taskId: string) {
+  const task = core.markTaskDone(taskId);
+  if (task) {
+    sfx.done();
+    ui.toast(`已完成「${task.text}」`);
+  }
+  return task;
+}
+
+export function deleteTaskAction(core: TimeStackCore, ui: UiApi, taskId: string) {
+  const task = core.deleteTask(taskId);
+  if (task) {
+    sfx.ui();
+    ui.toast(`已删除任务「${task.text}」，8 秒内可撤销`);
+  }
+  return task;
+}

@@ -3376,3 +3376,95 @@ select.field:focus {
 .acct-logout {
   align-self: flex-start;
 }
+
+/* ---------- 任务行 ---------- */
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+.task-row:hover { background: var(--veil-2); }
+.task-row.live { background: var(--accent-green-bg); }
+.task-cat {
+  flex-shrink: 0;
+  max-width: 92px;
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--text-dim);
+  font-size: 10.5px;
+}
+.task-check {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10px;
+  cursor: pointer;
+}
+.task-check:hover { border-color: var(--run); color: var(--run); }
+.task-time,
+.task-time-input {
+  flex-shrink: 0;
+  width: 48px;
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-align: center;
+}
+.task-time { cursor: pointer; }
+.task-name {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-today,
+.task-play,
+.task-remove {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10px;
+  cursor: pointer;
+}
+.task-today { width: auto; padding: 0 5px; }
+.task-play { color: var(--run); }
+.task-remove { border: none; font-size: 14px; }
+.task-remove:hover { color: var(--danger); }
+.task-live { flex-shrink: 0; color: var(--run); font-size: 10px; }
+.tile-task-row {
+  min-height: 24px;
+  padding: 1px 0;
+  gap: 5px;
+}
+.tile-task-row .task-time { width: 42px; }
+.tile-task-row .task-name { font-size: 11px; }
+.tile-task-row .task-check { width: 18px; height: 18px; }
