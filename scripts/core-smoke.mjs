@@ -1,6 +1,7 @@
 // 核心状态机冒烟测试：node scripts/core-smoke.mjs
 // 用 esbuild 把 src/core 打包后直接在 Node 里跑，不依赖浏览器和 Tauri。
 import { build } from "vite";
+import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,8 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/report";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/insight";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";
-   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";`,
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
 const built = readdirSync(dir).find((f) => /\.(m?js)$/.test(f));
@@ -389,6 +391,18 @@ check(
     cats28[1].cat.name === "浏览" &&
     Math.round(cats28[1].pct * 100) === 40,
 );
+
+// 29. 计划输入解析：末尾时间、@、非法时间、纯文本
+assert.deepEqual(m.parsePlanInput("写报告 14:00"), { text: "写报告", min: 840 });
+assert.deepEqual(m.parsePlanInput("写报告 @14:00"), { text: "写报告", min: 840 });
+assert.deepEqual(m.parsePlanInput("写报告 9:05"), { text: "写报告", min: 545 });
+assert.deepEqual(m.parsePlanInput("写报告"), { text: "写报告", min: null });
+assert.deepEqual(m.parsePlanInput("14:00 写报告"), { text: "14:00 写报告", min: null });
+assert.deepEqual(m.parsePlanInput("写报告 25:00"), { text: "写报告 25:00", min: null });
+assert.deepEqual(m.parsePlanInput("  "), { text: "", min: null });
+assert.equal(m.fmtPlanMin(840), "14:00");
+assert.equal(m.fmtPlanMin(null), "");
+console.log("plan parse ok");
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
