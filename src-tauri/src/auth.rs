@@ -461,6 +461,35 @@ impl Auth {
         Ok((code, expires))
     }
 
+    /// 预览配对码对应的账号（不消费配对码），手机端确认页用。
+    pub fn pair_code_account(&self, code: &str, account_id: &str) -> Result<Account, String> {
+        let code = code.trim();
+        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+            return Err("配对码应为 6 位数字".into());
+        }
+        let row: Option<(i64, i64)> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT expires_at, used FROM pair_codes WHERE code = ?1 AND account_id = ?2",
+                params![code, account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        };
+        let Some((expires_at, used)) = row else {
+            return Err("配对码无效，请在桌面端重新生成".into());
+        };
+        if used != 0 {
+            return Err("配对码已使用，请在桌面端重新生成".into());
+        }
+        if expires_at < now_ms() {
+            return Err("配对码已过期，请在桌面端重新生成".into());
+        }
+        self.account(account_id)?
+            .ok_or_else(|| "账号不存在".to_string())
+    }
+
     /// 手机用配对码换长期 token；码只能用一次，且只能在对应账号的端口上兑换。
     pub fn redeem_pair_code_for(&self, code: &str, account_id: &str) -> Result<AuthResult, String> {
         let code = code.trim();
@@ -556,6 +585,29 @@ mod tests {
             .session_account(&paired.token)
             .unwrap()
             .is_some_and(|a| a.id == family.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pair_code_preview_does_not_consume() {
+        let dir = std::env::temp_dir().join(format!("timestack-auth-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth = Auth::open(&dir).unwrap();
+        auth.setup_owner("me", "secret123", "我").unwrap();
+        let family = auth.create_account("wife", "老婆").unwrap();
+        let (code, _) = auth.create_pair_code(&family.id).unwrap();
+
+        // 预览能看到账号，但不会把码用掉
+        assert_eq!(auth.pair_code_account(&code, &family.id).unwrap().id, family.id);
+        // 不能跨账号预览
+        assert!(auth.pair_code_account(&code, "owner").is_err());
+        // 预览后仍然可以正常兑换
+        assert_eq!(
+            auth.redeem_pair_code_for(&code, &family.id).unwrap().account.id,
+            family.id
+        );
+        // 用过之后预览也会失败
+        assert!(auth.pair_code_account(&code, &family.id).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

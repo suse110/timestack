@@ -243,6 +243,21 @@ fn handle_stream(
     let (headers, body) = read_http_request(&stream);
     let mut stream = stream;
 
+    // 只预览配对码属于哪个账号，供手机确认页显示；不消费配对码
+    if path == "/api/pair-info" && method == "POST" {
+        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let code = parsed["code"].as_str().unwrap_or("");
+        match auth.pair_code_account(code, &inst.account_id) {
+            Ok(account) => respond_json(
+                &mut stream,
+                "200 OK",
+                json!({ "ok": true, "name": account.display_name }),
+            ),
+            Err(e) => respond_json(&mut stream, "400 Bad Request", json!({ "ok": false, "error": e })),
+        }
+        return;
+    }
+
     if path == "/api/pair" && method == "POST" {
         let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let code = parsed["code"].as_str().unwrap_or("");

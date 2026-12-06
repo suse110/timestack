@@ -308,12 +308,22 @@
         border: 1px solid var(--line2); border-radius: 10px; outline: none;
       }
       #pair-code:focus { border-color: var(--run); }
-      #pair-btn {
+      #pair-btn, #pair-confirm-btn {
         padding: 12px; font-size: 14px; font-weight: 600; font-family: inherit; cursor: pointer;
         color: #07130c; background: var(--run); border: none; border-radius: 10px;
       }
-      #pair-btn:disabled { opacity: 0.6; cursor: default; }
+      #pair-btn:disabled, #pair-confirm-btn:disabled { opacity: 0.6; cursor: default; }
       .pair-err { font-size: 11px; line-height: 1.6; color: var(--red); min-height: 16px; }
+      #pair-manual, #pair-confirm { display: flex; flex-direction: column; gap: 10px; }
+      #pair-manual.hide { display: none; }
+      #pair-confirm { display: none; }
+      #pair-confirm.show { display: flex; }
+      .pair-ghost {
+        padding: 10px; font-size: 12px; font-family: inherit; cursor: pointer;
+        color: var(--dim); background: var(--tileBg);
+        border: 1px solid var(--line2); border-radius: 10px;
+      }
+      #pair-confirm-name { color: var(--run); }
       #unpairbtn {
         width: 100%; padding: 10px; font-size: 12px; font-family: inherit; cursor: pointer;
         color: var(--red); background: var(--tileBg);
@@ -327,10 +337,18 @@
     <div id="pair-gate">
       <div class="pair-card">
         <div class="pair-brand">TimeStack</div>
-        <div class="pair-title">连接到家庭空间</div>
-        <div class="pair-sub">在电脑端「设置 → 家庭账号」生成 6 位配对码，输入后即可使用。配对一次，之后长期免登录。</div>
-        <input id="pair-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
-        <button id="pair-btn">连接</button>
+        <div id="pair-manual">
+          <div class="pair-title">连接到家庭空间</div>
+          <div class="pair-sub">在电脑端「设置 → 家庭账号」生成 6 位配对码，输入后即可使用。配对一次，之后长期免登录。</div>
+          <input id="pair-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" />
+          <button id="pair-btn">连接</button>
+        </div>
+        <div id="pair-confirm">
+          <div class="pair-title">连接到「<span id="pair-confirm-name"></span>」？</div>
+          <div class="pair-sub">确认后，这台手机会获得该账号的长期访问权限，之后打开这个地址无需再配对。</div>
+          <button id="pair-confirm-btn">确认连接</button>
+          <button id="pair-confirm-cancel" class="pair-ghost">取消</button>
+        </div>
         <div id="pair-err" class="pair-err"></div>
       </div>
     </div>
@@ -491,6 +509,7 @@
       let token = "";
       let me = null;          // /api/me 返回的账号信息
       let gateOpen = false;
+      let pendingPairCode = ""; // 配对链接里的码，等用户确认后再兑换
       let reconnectFails = 0;
       // 手势进行中禁止重绘方块板：每秒 tick 会重建 DOM，否则按住滑动时会被重置回弹
       let gestureActive = false;
@@ -1483,15 +1502,32 @@
       // —— 配对 / 长期凭证 ——
       function showGate(msg) {
         gateOpen = true;
+        pendingPairCode = "";
         $("pair-gate").classList.add("show");
+        $("pair-confirm").classList.remove("show");
+        $("pair-manual").classList.remove("hide");
         $("pair-err").textContent = msg || "";
         $("pair-btn").disabled = false;
         setConn(false, "未配对");
         setTimeout(() => $("pair-code").focus(), 50);
       }
+      /** 打开配对链接时先确认要连接的账号，避免「没配对就进去了」的错觉 */
+      function showPairConfirm(name) {
+        gateOpen = true;
+        $("pair-gate").classList.add("show");
+        $("pair-manual").classList.add("hide");
+        $("pair-confirm").classList.add("show");
+        $("pair-confirm-name").textContent = name || "家庭空间";
+        $("pair-err").textContent = "";
+        $("pair-confirm-btn").disabled = false;
+        setConn(false, "待确认");
+      }
       function hideGate() {
         gateOpen = false;
+        pendingPairCode = "";
         $("pair-gate").classList.remove("show");
+        $("pair-confirm").classList.remove("show");
+        $("pair-manual").classList.remove("hide");
         $("pair-err").textContent = "";
       }
       async function fetchMe() {
@@ -1500,6 +1536,17 @@
         if (r.status === 401) return null;
         if (!r.ok) throw new Error("桌面端校验失败");
         return await r.json();
+      }
+      /** 只预览配对码对应的账号名，不消费配对码 */
+      async function fetchPairInfo(code) {
+        const r = await fetch("/api/pair-info", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) throw new Error(data.error || "配对链接已失效");
+        return data.name || "家庭空间";
       }
       async function pairWithCode(code) {
         const r = await fetch("/api/pair", {
@@ -1540,15 +1587,32 @@
         if (pairCode) {
           // 配对码只应出现一次，立刻从地址栏抹掉，避免留在截图/浏览历史里
           history.replaceState(null, "", location.pathname);
-          try {
-            await pairWithCode(pairCode.replace(/\D/g, "").slice(0, 6));
-          } catch (e) {
-            // 旧二维码/旧链接被重复打开：配对码已用过，但本机已有长期 token 就照常进入
-            if (!token) {
-              showGate(e.message || "配对失败");
+          if (token) {
+            // 已经配对过：先验证旧 token；有效就直接进入，不打扰
+            try {
+              const existing = await fetchMe();
+              if (existing) { hideGate(); connect(); return; }
+              token = "";
+              localStorage.removeItem(TOKEN_KEY);
+            } catch {
+              // 桌面端暂时连不上：保留 token 静默重试
+              await enterApp();
               return;
             }
           }
+          const code = pairCode.replace(/\D/g, "").slice(0, 6);
+          if (code.length === 6) {
+            try {
+              const name = await fetchPairInfo(code);
+              pendingPairCode = code;
+              showPairConfirm(name);
+            } catch (e) {
+              showGate(e.message || "配对链接已失效，请输入新的配对码");
+            }
+            return;
+          }
+          showGate("配对链接无效，请输入 6 位配对码");
+          return;
         }
         if (!token) { showGate(); return; }
         await enterApp();
@@ -1569,6 +1633,22 @@
       $("pair-code").addEventListener("keydown", (e) => {
         if (e.key === "Enter") $("pair-btn").click();
       });
+      $("pair-confirm-btn").onclick = async () => {
+        if (!pendingPairCode) return;
+        $("pair-confirm-btn").disabled = true;
+        $("pair-err").textContent = "";
+        try {
+          await pairWithCode(pendingPairCode);
+          hideGate();
+          await enterApp();
+        } catch (e) {
+          $("pair-err").textContent = e.message || "配对失败";
+          $("pair-confirm-btn").disabled = false;
+        }
+      };
+      $("pair-confirm-cancel").onclick = () => {
+        showGate();
+      };
       $("unpairbtn").onclick = async () => {
         if (!window.confirm("退出配对后，这台手机需要重新输入配对码才能使用。确定退出？")) return;
         try {
