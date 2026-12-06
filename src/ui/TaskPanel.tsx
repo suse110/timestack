@@ -36,7 +36,7 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
     </div>
   );
 
-  const todayContent = planned.length || (showDone && doneToday.length) ? (
+  const todayContent = planned.length || doneToday.length ? (
     <>
       {planned.length ? list(planned) : <div className="task-empty"><span>今天的计划都完成了。</span></div>}
       {doneToday.length > 0 && (
