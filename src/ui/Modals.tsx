@@ -379,9 +379,9 @@ function ImportModal({ prefill }: { prefill?: string }) {
   return (
     <Modal
       wide
-      title="导入任务到方块"
-      desc="直接从 Excel / WPS / 飞书粘贴。支持两列「分类 + 任务」，或每行一条纯任务。导入的子项会排在对应方块最前。"
-      saveText={`同步 ${rows.length} 条到方块`}
+      title="导入任务"
+      desc="直接从 Excel / WPS / 飞书粘贴。支持两列「分类 + 任务」，或每行一条纯任务。导入的任务会进入对应分类待办。"
+      saveText={`导入 ${rows.length} 条任务`}
       onSave={() => {
         if (!rows.length) {
           ui.toast("没有可导入的任务");
@@ -398,17 +398,22 @@ function ImportModal({ prefill }: { prefill?: string }) {
             const name = id.slice(8);
             if (!created.has(name)) {
               const p = PALETTE[core.slots.length % PALETTE.length];
-              created.set(name, core.addSlot({ name, accent: p.accent, accentBg: p.bg, items: [] }).id);
+              // 新分类至少留一个常用动作，避免 tile 没有任何可计时项
+              created.set(name, core.addSlot({ name, accent: p.accent, accentBg: p.bg, items: ["其他"] }).id);
             }
             id = created.get(name)!;
           }
-          if (!core.addItem(id, r.task, { source: "import", toFront: true })) skipped++;
+          if (core.tasks.some((t) => !t.done && t.text === r.task)) {
+            skipped++;
+            continue;
+          }
+          if (!core.addTask({ text: r.task, categoryId: id })) skipped++;
         }
         sfx.done();
         ui.toast(
           skipped
-            ? `导入 ${rows.length - skipped} 条，${skipped} 条与方块里已有子项重名被跳过`
-            : `已导入 ${rows.length} 条任务${created.size ? `，新建 ${created.size} 个方块` : ""}`,
+            ? `导入 ${rows.length - skipped} 条任务，${skipped} 条与已有任务重名被跳过`
+            : `已导入 ${rows.length} 条任务${created.size ? `，新建 ${created.size} 个分类` : ""}`,
         );
       }}
       footer={
