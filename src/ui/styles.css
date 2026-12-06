@@ -77,7 +77,7 @@
   --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", "Consolas", ui-monospace, monospace;
   --tile-w: 196px;
-  --tile-h: 130px;
+  --tile-h: 220px;
 }
 
 /* ============ 主题层 ============ */
@@ -972,6 +972,38 @@ select {
   align-items: center;
   padding: 0 18px 0 12px;
   overflow: hidden;
+}
+.tile-tasks {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 10px 2px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  max-height: 64px;
+  overflow-y: auto;
+}
+.tile-tasks.open { max-height: 96px; }
+.tile-tasks-empty {
+  padding: 3px 0;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.tile-more {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.tile-more:hover { color: var(--text); }
+@media (max-width: 900px) {
+  .tile-tasks { max-height: 48px; }
+  .tile-tasks .task-row:nth-child(n + 2) { display: none; }
+  .tile-tasks.open .task-row { display: flex; }
+  .tile-tasks.open { max-height: 96px; }
 }
 /* 列表布局（纵链/横铺）：整个方块交给原生滚动 */
 .wheel-track {

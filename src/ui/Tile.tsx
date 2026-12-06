@@ -5,6 +5,7 @@ import { fmtClock, fmtDur, fmtDurShort } from "../core/format";
 import { sfx } from "../core/sound";
 import type { Slot } from "../core/types";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
+import { TaskRow } from "./TaskRow";
 import {
   FlipAnimator,
   applyAutoScroll,
@@ -363,6 +364,9 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   const dragRef = useRef(drag);
   dragRef.current = drag;
   const g = useGestures(slotId, dragRef);
+  const [tasksExpanded, setTasksExpanded] = useState(false);
+  const tasks = core.tasksForCategory(slot.id);
+  const shownTasks = tasksExpanded ? tasks : tasks.slice(0, 2);
 
   const active = core.active;
   const running = active?.slotId === slotId;
@@ -489,7 +493,8 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
               <>⏸ 挂起 {fmtDurShort(core.stack[stackIdx].accumulatedMs)}</>
             ) : (
               <>
-                {idx + 1}/{items.length}
+                常用 {items.length}
+                {tasks.length > 0 ? ` · 待办 ${tasks.length}` : ""}
               </>
             )}
           </span>
@@ -509,6 +514,23 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
               <i key={it.id} className={i === idx ? "on" : ""} />
             ))}
           </div>
+        </div>
+        <div className={`tile-tasks${tasksExpanded ? " open" : ""}`}>
+          {shownTasks.map((t) => (
+            <TaskRow key={t.id} task={t} variant="tile" />
+          ))}
+          {tasks.length > 2 && (
+            <button
+              className="tile-more"
+              onClick={(e) => {
+                e.stopPropagation();
+                setTasksExpanded((v) => !v);
+              }}
+            >
+              {tasksExpanded ? "收起待办" : `还有 ${tasks.length - 2} 条 · 查看全部`}
+            </button>
+          )}
+          {tasks.length === 0 && <div className="tile-tasks-empty">暂无待办</div>}
         </div>
         <div className={`tile-foot ${previewing ? "preview" : ""}`}>
           {foot}

@@ -44,6 +44,8 @@ writeFileSync(
      await initStore();
      let clock = Date.now() - 3 * 3600000;
      core.load(emptySnapshot());
+      core.addTask({ text: "写第3章习题", categoryId: "dev" });
+      core.addTask({ text: "给老师发邮件" });
      const c = core;
      // 直接操作内部时钟不方便，这里用真实时间快速造几段历史数据
      const now = Date.now();
