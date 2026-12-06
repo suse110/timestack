@@ -6,6 +6,7 @@ import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
+import { PlanPanel } from "./PlanPanel";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
 import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
@@ -1279,7 +1280,12 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         )}
 
         <main className="body">
-          {view === "grid" && <TileGrid asym={settings.layout === "asym"} />}
+          {view === "grid" && (
+            <div className="grid-view">
+              <PlanPanel date={dateKey(now)} variant="grid" />
+              <TileGrid asym={settings.layout === "asym"} />
+            </div>
+          )}
           {view === "today" && (
             <TodayView
               dayStart={dayStart}

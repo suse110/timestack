@@ -1,10 +1,10 @@
-import { useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { core } from "../store";
-import { markItemDone, tapItemSlot } from "../store/actions";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
 import type { Segment } from "../core/types";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
+import { PlanPanel } from "./PlanPanel";
 
 interface Gap {
   startMs: number;
@@ -29,17 +29,9 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
   const now = useNow();
   const [detailOpen, setDetailOpen] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
-  const [showPlanDone, setShowPlanDone] = useState(false);
-  const [planText, setPlanText] = useState("");
-  const [planSlotId, setPlanSlotId] = useState("");
-  const planInputRef = useRef<HTMLInputElement>(null);
 
   const isToday = dayStart === startOfDay(now);
   const rangeEnd = isToday ? now : dayStart + DAY;
-  const planDate = dateKey(dayStart);
-  const planned = isToday ? c.plannedItems(planDate) : [];
-  const plannedOpen = planned.filter(({ item }) => !item.done);
-  const plannedDone = planned.filter(({ item }) => item.done);
   const list = c.allSegmentsInRange(dayStart, rangeEnd);
   const gaps = findGaps(list, list[0]?.startMs ?? dayStart, rangeEnd);
   const gapMs = gaps.reduce((s, g) => s + (g.endMs - g.startMs), 0);
@@ -88,51 +80,6 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
       if (r.slotId === g.seg.slotId && r.itemName === g.seg.itemName && (!best || r.endMs >= best.endMs)) best = r;
     }
     return best;
-  };
-
-  /** 计划时间：分钟数 ↔ <input type="time"> 的 HH:MM */
-  const planTimeValue = (min?: number | null) => {
-    if (typeof min !== "number" || !Number.isFinite(min) || min < 0 || min > 1439) return "";
-    return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
-  };
-  const setPlanTime = (slotId: string, itemId: string, value: string) => {
-    if (!value) {
-      c.planItem(slotId, itemId, planDate, null);
-      return;
-    }
-    const [h, m] = value.split(":").map(Number);
-    c.planItem(slotId, itemId, planDate, Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null);
-  };
-
-  /** 新计划的默认归属方块：上次选的 → 正在计时的 → 杂务 → 第一个 */
-  const effectivePlanSlotId =
-    (planSlotId && c.getSlot(planSlotId) ? planSlotId : "") ||
-    (c.active && c.getSlot(c.active.slotId) ? c.active.slotId : "") ||
-    (c.getSlot("chore") ? "chore" : "") ||
-    c.slots[0]?.id ||
-    "";
-
-  /** 直接输入一条计划：同方块下同名未完成子项直接复用，否则新建后立即排进今天 */
-  const addPlan = (e: FormEvent) => {
-    e.preventDefault();
-    const text = planText.trim();
-    if (!text) return;
-    const slot = effectivePlanSlotId ? c.getSlot(effectivePlanSlotId) : undefined;
-    if (!slot) {
-      ui.toast("先在方块面板创建一个方块");
-      return;
-    }
-    const existing = c.visibleItems(slot).find((it) => it.text === text);
-    const item = existing ?? c.addItem(slot.id, text);
-    if (!item) {
-      ui.toast("添加失败，请重试");
-      return;
-    }
-    const keepTime = existing?.plannedDate === planDate ? existing.plannedMin ?? null : null;
-    c.planItem(slot.id, item.id, planDate, keepTime);
-    setPlanText("");
-    ui.toast(`已加入今日计划：${item.text}`);
-    planInputRef.current?.focus();
   };
 
   /** 今天页空白处右键：补录空白 / 清空这一天；具体行和片段有自己的菜单 */
@@ -249,131 +196,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
       </div>
 
       <div className="today-scroll">
-        {isToday && (
-          <section className="plan" aria-label="今日计划">
-            <div className="plan-head">
-              <div className="plan-title">
-                今日计划
-                <span className="muted">
-                  {planned.length ? `${plannedDone.length}/${planned.length} 已完成` : "写一条想做的事"}
-                </span>
-              </div>
-              <div className="plan-tools">
-                {plannedDone.length > 0 && (
-                  <button className="mini" onClick={() => setShowPlanDone((v) => !v)}>
-                    {showPlanDone ? "收起已完成" : `已完成 ${plannedDone.length}`}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <form className="plan-new" onSubmit={addPlan}>
-              <input
-                ref={planInputRef}
-                className="plan-input"
-                value={planText}
-                onChange={(e) => setPlanText(e.target.value)}
-                placeholder="写一条今天想做的事，回车添加"
-                maxLength={80}
-                aria-label="新计划内容"
-              />
-              <select
-                className="plan-slot-pick"
-                value={effectivePlanSlotId}
-                onChange={(e) => setPlanSlotId(e.target.value)}
-                aria-label="归属方块"
-                title="开始计时时记到哪个方块"
-              >
-                {c.slots.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <button className="mini accent" type="submit" disabled={!planText.trim()}>
-                加入计划
-              </button>
-            </form>
-
-            {planned.length === 0 ? (
-              <div className="plan-empty">今天还没有计划。在上面写一条，到点直接开始计时。</div>
-            ) : plannedOpen.length === 0 && !showPlanDone ? (
-              <div className="plan-empty">今天的计划都完成了。</div>
-            ) : (
-              <div className="plan-list">
-                {[...plannedOpen, ...(showPlanDone ? plannedDone : [])].map(({ slot, item }) => {
-                  const live = c.active?.slotId === slot.id && c.active.itemName === item.text;
-                  const canComplete = c.visibleItems(slot).length > 1;
-                  return (
-                    <div
-                      key={item.id}
-                      className={`plan-row${item.done ? " done" : ""}${live ? " live" : ""}`}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const ctx: (CtxItem | "sep")[] = [];
-                        if (item.plannedMin != null) {
-                          ctx.push({ label: "清除计划时间", fn: () => c.planItem(slot.id, item.id, planDate, null) });
-                        }
-                        if (!item.done) {
-                          if (canComplete) {
-                            ctx.push({ label: "✓ 标记完成", fn: () => markItemDone(c, ui, slot.id, item.id) });
-                          }
-                          ctx.push({ label: "▶ 开始计时", fn: () => tapItemSlot(c, ui, slot.id, item.text) });
-                        }
-                        if (ctx.length) ctx.push("sep");
-                        ctx.push({ label: "从今日计划移除", fn: () => c.planItem(slot.id, item.id, null) });
-                        ui.openCtx(e.clientX, e.clientY, item.text, ctx);
-                      }}
-                    >
-                      <input
-                        type="time"
-                        className="plan-time"
-                        value={planTimeValue(item.plannedMin)}
-                        disabled={item.done}
-                        onChange={(e) => setPlanTime(slot.id, item.id, e.target.value)}
-                        title="计划开始时间，可留空"
-                      />
-                      <i className="plan-dot" style={{ background: slot.accent }} />
-                      <span className="plan-name" title={item.text}>
-                        {item.text}
-                      </span>
-                      <span className="plan-slot">{slot.name}</span>
-                      {!item.done && (
-                        <button
-                          className="plan-check"
-                          disabled={!canComplete}
-                          title={canComplete ? "标记完成" : "方块至少保留一条子项"}
-                          aria-label={`完成 ${item.text}`}
-                          onClick={() => markItemDone(c, ui, slot.id, item.id)}
-                        >
-                          ✓
-                        </button>
-                      )}
-                      {item.done ? (
-                        <span className="plan-done-tag">已完成</span>
-                      ) : live ? (
-                        <span className="plan-live">● 进行中</span>
-                      ) : (
-                        <button className="mini accent" onClick={() => tapItemSlot(c, ui, slot.id, item.text)}>
-                          开始
-                        </button>
-                      )}
-                      <button
-                        className="plan-remove"
-                        title="从今日计划移除"
-                        aria-label={`从今日计划移除 ${item.text}`}
-                        onClick={() => c.planItem(slot.id, item.id, null)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
+        {isToday && <PlanPanel date={dateKey(dayStart)} variant="today" />}
 
         {gapMs >= 5 * 60000 && (
           <div className="gap-tip">
