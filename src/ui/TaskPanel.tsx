@@ -36,24 +36,24 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
     </div>
   );
 
-  const content = variant === "today" ? (
-    planned.length ? list(planned) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00。")
-  ) : tab === "inbox" ? (
+  const todayContent = planned.length || (showDone && doneToday.length) ? (
+    <>
+      {planned.length ? list(planned) : <div className="task-empty"><span>今天的计划都完成了。</span></div>}
+      {doneToday.length > 0 && (
+        <button className="mini task-done-toggle" onClick={() => setShowDone((v) => !v)}>
+          {showDone ? "收起已完成" : `已完成 ${doneToday.length}`}
+        </button>
+      )}
+      {showDone && doneToday.map((t) => (
+        <div key={t.id} className="task-row done"><span>✓</span><span className="task-name">{t.text}</span></div>
+      ))}
+    </>
+  ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00。");
+
+  const content = variant === "today" ? todayContent : tab === "inbox" ? (
     inbox.length ? list(inbox) : empty("收件箱是空的。在上方输入框写一件事，回车就先放这里。")
   ) : tab === "today" ? (
-    planned.length || (showDone && doneToday.length) ? (
-      <>
-        {planned.length ? list(planned) : <div className="task-empty"><span>今天的计划都完成了。</span></div>}
-        {doneToday.length > 0 && (
-          <button className="mini task-done-toggle" onClick={() => setShowDone((v) => !v)}>
-            {showDone ? "收起已完成" : `已完成 ${doneToday.length}`}
-          </button>
-        )}
-        {showDone && doneToday.map((t) => (
-          <div key={t.id} className="task-row done"><span>✓</span><span className="task-name">{t.text}</span></div>
-        ))}
-      </>
-    ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00。")
+    todayContent
   ) : groups.length ? (
     <div className="task-groups">
       {groups.map((g) => (
