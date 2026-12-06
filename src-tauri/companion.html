@@ -115,6 +115,16 @@
         padding: 7px 12px; border-radius: 8px; font-variant-numeric: tabular-nums;
       }
       .chip b { font-weight: 600; }
+      .stack-chip { display: inline-flex; align-items: stretch; padding: 0; overflow: hidden; }
+      .stack-chip .stack-main {
+        border: none; background: transparent; color: inherit; font: inherit;
+        padding: 7px 10px; cursor: pointer;
+      }
+      .stack-chip .stack-x {
+        border: none; border-left: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+        background: transparent; color: var(--amber); font-size: 16px; line-height: 1;
+        min-width: 32px; padding: 0 8px; cursor: pointer;
+      }
       /* 长按菜单 */
       #tmenu {
         position: fixed; z-index: 50; display: none; min-width: 190px;
@@ -617,17 +627,33 @@
         const sw = $("stack");
         sw.innerHTML = "";
         (st.stack || []).forEach((e) => {
-          const b = document.createElement("button");
-          b.className = "chip";
+          const wrap = document.createElement("div");
+          wrap.className = "chip stack-chip";
+
+          const main = document.createElement("button");
+          main.className = "stack-main";
           const susp = e.suspendedAt ? Math.max(0, now - e.suspendedAt) : 0;
-          b.innerHTML = `<b>${e.itemName}</b> ⏸${Math.floor(susp / 60000)}′`;
-          b.onclick = () => {
+          main.innerHTML = `<b>${e.itemName}</b> ⏸${Math.floor(susp / 60000)}′`;
+          main.onclick = () => {
             const slot = (st.board || []).find((s) => s.id === e.slotId);
             optimistic = { slotId: e.slotId, slotName: slot ? slot.name : "", itemName: e.itemName, startMs: Date.now(), accumulatedMs: e.accumulatedMs || 0, until: Date.now() + 4000 };
             send({ type: "resume", slotId: e.slotId });
             render();
           };
-          sw.appendChild(b);
+
+          const x = document.createElement("button");
+          x.className = "stack-x";
+          x.textContent = "×";
+          x.setAttribute("aria-label", "结束挂起任务");
+          x.onclick = (ev) => {
+            ev.stopPropagation();
+            send({ type: "removeStack", slotId: e.slotId, sessionId: e.sessionId });
+            phint("已结束挂起任务，已记录时长保留");
+          };
+
+          wrap.appendChild(main);
+          wrap.appendChild(x);
+          sw.appendChild(wrap);
         });
         sw.style.display = (st.stack || []).length ? "flex" : "none";
         renderBoard(now, a);
@@ -1037,7 +1063,9 @@
               if (m) send({ type: "startBackfill", slotId: slot.id, minutes: m });
             });
             if ((st.stack || []).some((e) => e.slotId === slot.id)) {
-              mk("× 从挂起栈移出", () => send({ type: "removeStack", slotId: slot.id }));
+              const entry = (st.stack || []).find((e) => e.slotId === slot.id);
+              mk("⏹ 结束挂起任务（保留已记录时长）", () =>
+                send({ type: "removeStack", slotId: slot.id, sessionId: entry?.sessionId }));
             }
             if (lastSegForSlot(slot.id)) mk("📝 给最近一段补备注…", () => openNotePad(slot, x, y));
           }

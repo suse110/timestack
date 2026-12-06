@@ -538,8 +538,19 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           listen<{ slotId: string }>("companion-clear-stack", (e) => {
             if (e.payload?.slotId) longPressSlot(core, ui, e.payload.slotId);
           }),
-          listen<{ slotId: string }>("companion-remove-stack", (e) => {
-            if (e.payload?.slotId) void core.longPress(e.payload.slotId);
+          listen<{ slotId: string; sessionId?: string }>("companion-remove-stack", (e) => {
+            const { slotId, sessionId } = e.payload ?? {};
+            if (!slotId) return;
+            if (sessionId) {
+              const idx = core.stack.findIndex((x) => x.sessionId === sessionId);
+              if (idx >= 0) {
+                const name = core.stack[idx].itemName;
+                core.removeStackAt(idx);
+                toast(`已结束挂起任务「${name}」，已记录时长保留`);
+                return;
+              }
+            }
+            void core.longPress(slotId);
           }),
           listen<{ slotId: string; minutes?: number }>("companion-start-backfill", (e) => {
             const { slotId, minutes } = e.payload ?? {};
@@ -1258,7 +1269,15 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                   <button onClick={() => core.resumeStackAt(i)} title="点击恢复">
                     ⏸ {e.itemName} {fmtDurShort(e.accumulatedMs)}
                   </button>
-                  <button className="x" onClick={() => core.removeStackAt(i)} title="移出挂起栈">
+                  <button
+                    className="x"
+                    onClick={() => {
+                      const name = e.itemName;
+                      core.removeStackAt(i);
+                      toast(`已结束挂起任务「${name}」，已记录时长保留`);
+                    }}
+                    title="结束这个挂起任务（已记录时长会保留）"
+                  >
                     ×
                   </button>
                 </span>

@@ -496,13 +496,13 @@ fn ws_session(mut ws: WebSocket<TcpStream>, inst: Arc<Companion>, app: tauri::Ap
                             );
                         }
                     } else if v["type"] == "removeStack" {
-                        // 手机长按菜单：从挂起栈移出
+                        // 手机结束挂起任务：优先按 sessionId 精确移除，没有时回退到方块
                         if let Some(slot) = v["slotId"].as_str() {
                             emit_to_window(
                                 &app,
                                 &inst,
                                 "companion-remove-stack",
-                                json!({ "slotId": slot }),
+                                json!({ "slotId": slot, "sessionId": v["sessionId"].as_str().unwrap_or("") }),
                             );
                         }
                     } else if v["type"] == "startBackfill" {
