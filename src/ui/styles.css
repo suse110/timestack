@@ -77,7 +77,7 @@
   --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", "Consolas", ui-monospace, monospace;
   --tile-w: 196px;
-  --tile-h: 220px;
+  --tile-h: 230px;
 }
 
 /* ============ 主题层 ============ */
@@ -980,10 +980,10 @@ select {
   gap: 1px;
   padding: 3px 10px 2px;
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  max-height: 64px;
+  max-height: 80px;
   overflow-y: auto;
 }
-.tile-tasks.open { max-height: 96px; }
+.tile-tasks.open { max-height: 108px; }
 .tile-tasks-empty {
   padding: 3px 0;
   font-size: 10.5px;

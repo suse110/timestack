@@ -493,8 +493,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
               <>⏸ 挂起 {fmtDurShort(core.stack[stackIdx].accumulatedMs)}</>
             ) : (
               <>
-                常用 {items.length}
-                {tasks.length > 0 ? ` · 待办 ${tasks.length}` : ""}
+                {tasks.length > 0 ? `待办 ${tasks.length}` : `${idx + 1}/${items.length}`}
               </>
             )}
           </span>
@@ -515,23 +514,24 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
             ))}
           </div>
         </div>
-        <div className={`tile-tasks${tasksExpanded ? " open" : ""}`}>
-          {shownTasks.map((t) => (
-            <TaskRow key={t.id} task={t} variant="tile" />
-          ))}
-          {tasks.length > 2 && (
-            <button
-              className="tile-more"
-              onClick={(e) => {
-                e.stopPropagation();
-                setTasksExpanded((v) => !v);
-              }}
-            >
-              {tasksExpanded ? "收起待办" : `还有 ${tasks.length - 2} 条 · 查看全部`}
-            </button>
-          )}
-          {tasks.length === 0 && <div className="tile-tasks-empty">暂无待办</div>}
-        </div>
+        {tasks.length > 0 && (
+          <div className={`tile-tasks${tasksExpanded ? " open" : ""}`}>
+            {shownTasks.map((t) => (
+              <TaskRow key={t.id} task={t} variant="tile" />
+            ))}
+            {tasks.length > 2 && (
+              <button
+                className="tile-more"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTasksExpanded((v) => !v);
+                }}
+              >
+                {tasksExpanded ? "收起待办" : `还有 ${tasks.length - 2} 条 · 查看全部`}
+              </button>
+            )}
+          </div>
+        )}
         <div className={`tile-foot ${previewing ? "preview" : ""}`}>
           {foot}
           {!previewing && slotTotal > 0 && <span className="foot-right">{fmtDur(slotTotal)}</span>}

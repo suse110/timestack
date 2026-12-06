@@ -60,7 +60,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         </select>
       )}
 
-      <button className="task-check" title="完成任务" onClick={() => markTaskDoneAction(c, ui, task.id)}>✓</button>
+      <button className="task-check" title="完成任务" onClick={() => markTaskDoneAction(c, ui, task.id)}>○</button>
 
       {editingTime ? (
         <input
