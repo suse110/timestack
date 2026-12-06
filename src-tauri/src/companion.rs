@@ -14,7 +14,11 @@ use std::time::Duration;
 use tauri::Emitter;
 use tungstenite::{Message, WebSocket};
 
-type ClientMap = Arc<Mutex<HashMap<u64, mpsc::Sender<String>>>>;
+pub(crate) struct ClientHandle {
+    tx: mpsc::Sender<String>,
+    ip: String,
+}
+type ClientMap = Arc<Mutex<HashMap<u64, ClientHandle>>>;
 
 /// 毫秒级 unix 时间戳（排查链路延迟用）
 fn chrono_like_now() -> u128 {
@@ -171,10 +175,23 @@ fn query_param(query: &str, key: &str) -> String {
     String::new()
 }
 
-/// 客户端集合变化后把当前连接数广播给该账号的桌面窗口（设置页显示手机连接状态）
+/// 客户端集合变化后把当前连接数/IP 广播给该账号的桌面窗口（设置页显示手机连接状态）
 fn notify_clients_changed(app: &tauri::AppHandle, inst: &Companion) {
-    let n = inst.clients.lock().map(|c| c.len()).unwrap_or(0);
-    let _ = app.emit_to(inst.window_label.as_str(), "companion-clients", n);
+    let peers = peer_list(inst);
+    let payload = json!({ "count": peers.len(), "peers": peers });
+    let _ = app.emit_to(inst.window_label.as_str(), "companion-clients", payload);
+}
+
+/// 当前连接的手机 IP：去重、排序（同一手机多个标签页只算一台）
+fn peer_list(inst: &Companion) -> Vec<String> {
+    let mut peers: Vec<String> = inst
+        .clients
+        .lock()
+        .map(|c| c.values().map(|h| h.ip.clone()).filter(|ip| !ip.is_empty()).collect())
+        .unwrap_or_default();
+    peers.sort();
+    peers.dedup();
+    peers
 }
 
 fn emit_to_window(app: &tauri::AppHandle, inst: &Companion, event: &str, payload: impl serde::Serialize + Clone) {
@@ -320,7 +337,13 @@ fn ws_session(mut ws: WebSocket<TcpStream>, inst: Arc<Companion>, app: tauri::Ap
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     };
     let (tx, rx) = mpsc::channel::<String>();
-    inst.clients.lock().unwrap().insert(id, tx);
+    let ip = ws
+        .get_ref()
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
+    let ip = ip.strip_prefix("::ffff:").unwrap_or(&ip).to_string();
+    inst.clients.lock().unwrap().insert(id, ClientHandle { tx, ip });
     notify_clients_changed(&app, &inst);
     let mut last_ping = std::time::Instant::now();
 
@@ -723,12 +746,12 @@ pub fn broadcast_aux(registry: &CompanionRegistry, account_id: &str, payload: St
     Ok(())
 }
 
-/// 某个账号当前在线的手机数量
-pub fn clients_count(registry: &CompanionRegistry, account_id: &str) -> u32 {
+/// 某个账号当前在线的手机 IP（去重、排序）
+pub fn clients_peers(registry: &CompanionRegistry, account_id: &str) -> Vec<String> {
     registry
         .find(account_id)
-        .and_then(|inst| inst.clients.lock().ok().map(|c| c.len() as u32))
-        .unwrap_or(0)
+        .map(|inst| peer_list(&inst))
+        .unwrap_or_default()
 }
 
 fn fanout(inst: &Companion, payload: String) {
@@ -736,7 +759,7 @@ fn fanout(inst: &Companion, payload: String) {
         Ok(c) => c,
         Err(_) => return,
     };
-    for tx in clients.values() {
-        let _ = tx.send(payload.clone()); // 没人收就丢，不阻塞命令
+    for h in clients.values() {
+        let _ = h.tx.send(payload.clone()); // 没人收就丢，不阻塞命令
     }
 }

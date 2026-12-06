@@ -527,15 +527,27 @@ fn companion_appusage(
     companion::broadcast_aux(&registry, &account_id, payload)
 }
 
-/// 某个账号当前连着的手机数量（设置页「家庭账号」显示在线状态）
+/// 某个账号当前连着的手机数量与 IP（设置页「家庭账号」显示在线状态）
 #[tauri::command]
 fn companion_clients(
     window: tauri::WebviewWindow,
     registry: State<'_, CompanionRegistry>,
     account_id: String,
-) -> Result<u32, String> {
+) -> Result<serde_json::Value, String> {
     require_owner_window(&window)?;
-    Ok(companion::clients_count(&registry, &account_id))
+    let peers = companion::clients_peers(&registry, &account_id);
+    Ok(serde_json::json!({ "count": peers.len(), "peers": peers }))
+}
+
+/// 当前窗口所属账号的手机连接快照（设置页打开时拉一次）
+#[tauri::command]
+fn companion_peers(
+    window: tauri::WebviewWindow,
+    registry: State<'_, CompanionRegistry>,
+) -> Result<serde_json::Value, String> {
+    let account_id = caller_account(&window);
+    let peers = companion::clients_peers(&registry, &account_id);
+    Ok(serde_json::json!({ "count": peers.len(), "peers": peers }))
 }
 
 /* ------------------------------------------------------------------ */
@@ -981,7 +993,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state, companion_appusage, companion_clients,
+            companion_start, companion_stop, companion_state, companion_appusage, companion_clients, companion_peers,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
             account_delete, accounts_bootstrap,
