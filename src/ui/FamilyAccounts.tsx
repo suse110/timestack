@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getAuthToken, setAuthToken, type AccountInfo } from "../account";
+import { settingsKey } from "./settingsStore";
 
 interface PairInfo {
   code: string;
@@ -118,6 +119,38 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
     }
   };
 
+  const remove = async (account: Row) => {
+    if (!token || account.isOwner) return;
+    if (
+      !window.confirm(
+        `删除「${account.displayName}」？\n\n该账号的计时、计划、备注和手机配对会被一起清除，无法恢复。`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await invokeCmd("account_delete", { token, accountId: account.id });
+      try {
+        localStorage.removeItem(settingsKey(account.id));
+      } catch {
+        /* localStorage 不可用时忽略 */
+      }
+      setPair((prev) => {
+        const next = { ...prev };
+        delete next[account.id];
+        return next;
+      });
+      await refresh();
+      toast("账号已删除");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyText = async (text: string, ok: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -212,6 +245,11 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
                 <button className="mini" onClick={() => void makePair(a)} disabled={busy}>
                   生成配对码
                 </button>
+                {!a.isOwner && (
+                  <button className="mini danger" onClick={() => void remove(a)} disabled={busy}>
+                    删除账号
+                  </button>
+                )}
               </div>
               {info && (
                 <div className="acct-pair">

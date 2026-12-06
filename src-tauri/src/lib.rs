@@ -11,7 +11,7 @@ use auth::{Account, Auth};
 use companion::CompanionRegistry;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{
@@ -28,6 +28,8 @@ pub type DbHandle = Arc<Mutex<Connection>>;
 pub struct DbRegistry {
     dir: PathBuf,
     conns: Mutex<HashMap<String, DbHandle>>,
+    /// 已删除的账号：先拉黑再删文件，防止删除过程中被挂起的保存重新建库
+    removed: Mutex<HashSet<String>>,
 }
 
 impl DbRegistry {
@@ -35,6 +37,7 @@ impl DbRegistry {
         Self {
             dir,
             conns: Mutex::new(HashMap::new()),
+            removed: Mutex::new(HashSet::new()),
         }
     }
 
@@ -49,6 +52,14 @@ impl DbRegistry {
     fn get(&self, account_id: &str) -> Result<DbHandle, String> {
         if !valid_account_id(account_id) {
             return Err("账号不存在".into());
+        }
+        if self
+            .removed
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains(account_id)
+        {
+            return Err("账号已删除".into());
         }
         let mut conns = self.conns.lock().map_err(|e| e.to_string())?;
         if let Some(handle) = conns.get(account_id) {
@@ -65,6 +76,34 @@ impl DbRegistry {
         let handle: DbHandle = Arc::new(Mutex::new(conn));
         conns.insert(account_id.to_string(), handle.clone());
         Ok(handle)
+    }
+
+    /// 拉黑账号：之后任何 `get` 都会失败，挂起的保存无法把库重新建出来。
+    fn mark_removed(&self, account_id: &str) -> Result<(), String> {
+        self.removed
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(account_id.to_string());
+        Ok(())
+    }
+
+    /// 关闭连接并删除该账号的数据库文件（含 WAL/SHM）。
+    fn remove_files(&self, account_id: &str) -> Result<(), String> {
+        if !valid_account_id(account_id) || account_id == "owner" {
+            return Err("账号不存在".into());
+        }
+        {
+            let mut conns = self.conns.lock().map_err(|e| e.to_string())?;
+            conns.remove(account_id);
+        }
+        let path = self.path_for(account_id);
+        for suffix in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{suffix}", path.to_string_lossy()));
+            if p.exists() {
+                std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -87,6 +126,28 @@ fn window_label_for(account_id: &str) -> String {
 
 fn account_id_for_label(label: &str) -> String {
     label.strip_prefix("acct-").unwrap_or("owner").to_string()
+}
+
+/// 当前窗口属于哪个账号（数据命令一律以此为准，不信任前端传值）。
+fn caller_account(window: &tauri::WebviewWindow) -> String {
+    account_id_for_label(window.label())
+}
+
+/// 校验前端传的 accountId 与窗口所属账号一致；不一致直接拒绝。
+fn require_caller(window: &tauri::WebviewWindow, account_id: &str) -> Result<String, String> {
+    let caller = caller_account(window);
+    if caller != account_id {
+        return Err(format!("账号不匹配：当前窗口属于 {caller}"));
+    }
+    Ok(caller)
+}
+
+/// 账号目录、配对、程序采集等主人专属操作只允许主人窗口调用。
+fn require_owner_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if caller_account(window) != "owner" {
+        return Err("只有主人窗口可以执行此操作".into());
+    }
+    Ok(())
 }
 
 struct SegRow {
@@ -142,13 +203,22 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             afk INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_app_events_start ON app_events(start_ms);
+        CREATE TABLE IF NOT EXISTS settings(
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            data TEXT NOT NULL
+        );
         "#,
     )
 }
 
 /// 前端启动时调用：把三张表拼回一份快照
 #[tauri::command]
-fn db_load(db: State<'_, DbRegistry>, account_id: String) -> Result<Value, String> {
+fn db_load(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
     init_db(&conn).map_err(|e| e.to_string())?;
@@ -226,11 +296,13 @@ fn db_load(db: State<'_, DbRegistry>, account_id: String) -> Result<Value, Strin
 /// Tauri 自动把前端传的 camelCase `deletedSegmentIds` 映射到 `deleted_segment_ids`。
 #[tauri::command]
 fn db_save(
+    window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
     snapshot: Value,
     deleted_segment_ids: Vec<String>,
 ) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
     let s = snapshot;
     let handle = db.get(&account_id)?;
     let mut conn = handle.lock().map_err(|e| e.to_string())?;
@@ -295,7 +367,12 @@ fn db_save(
 
 /// 数据库文件位置，设置页展示用
 #[tauri::command]
-fn db_path(db: State<'_, DbRegistry>, account_id: String) -> Result<String, String> {
+fn db_path(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+) -> Result<String, String> {
+    require_caller(&window, &account_id)?;
     if !valid_account_id(&account_id) {
         return Err("账号不存在".into());
     }
@@ -396,12 +473,14 @@ fn show_main(app: tauri::AppHandle) -> Result<(), String> {
 /// 手机外屏：启动某个账号的局域网 HTTP+WS 服务，返回外屏地址
 #[tauri::command]
 fn companion_start(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     auth: State<'_, Arc<Auth>>,
     registry: State<'_, CompanionRegistry>,
     account_id: String,
     port: u16,
 ) -> Result<String, String> {
+    require_caller(&window, &account_id)?;
     let label = window_label_for(&account_id);
     let url = companion::start(app, auth.inner().clone(), &registry, &account_id, &label, port)?;
     // 端口被占时会顺延：把家人账号的实际端口写回 auth.db，配对链接才不会指向旧端口
@@ -414,7 +493,12 @@ fn companion_start(
 }
 
 #[tauri::command]
-fn companion_stop(registry: State<'_, CompanionRegistry>, account_id: String) -> Result<(), String> {
+fn companion_stop(
+    window: tauri::WebviewWindow,
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
+) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
     companion::stop(&registry, &account_id);
     Ok(())
 }
@@ -422,26 +506,35 @@ fn companion_stop(registry: State<'_, CompanionRegistry>, account_id: String) ->
 /// 手机外屏：保存最新状态并推给该账号已连接的手机
 #[tauri::command]
 fn companion_state(
+    window: tauri::WebviewWindow,
     registry: State<'_, CompanionRegistry>,
     account_id: String,
     payload: String,
 ) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
     companion::broadcast(&registry, &account_id, payload)
 }
 
 /// 手机端「统计」页签的程序使用快照：低频辅助通道，不占主状态槽
 #[tauri::command]
 fn companion_appusage(
+    window: tauri::WebviewWindow,
     registry: State<'_, CompanionRegistry>,
     account_id: String,
     payload: String,
 ) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
     companion::broadcast_aux(&registry, &account_id, payload)
 }
 
 /// 某个账号当前连着的手机数量（设置页「家庭账号」显示在线状态）
 #[tauri::command]
-fn companion_clients(registry: State<'_, CompanionRegistry>, account_id: String) -> Result<u32, String> {
+fn companion_clients(
+    window: tauri::WebviewWindow,
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
+) -> Result<u32, String> {
+    require_owner_window(&window)?;
     Ok(companion::clients_count(&registry, &account_id))
 }
 
@@ -473,41 +566,61 @@ fn window_account(
 }
 
 #[tauri::command]
-fn auth_needs_setup(auth: State<'_, Arc<Auth>>) -> Result<bool, String> {
+fn auth_needs_setup(window: tauri::WebviewWindow, auth: State<'_, Arc<Auth>>) -> Result<bool, String> {
+    require_owner_window(&window)?;
     Ok(!auth.owner_exists()?)
 }
 
 #[tauri::command]
 fn auth_setup_owner(
+    window: tauri::WebviewWindow,
     auth: State<'_, Arc<Auth>>,
     username: String,
     password: String,
     display_name: String,
 ) -> Result<auth::AuthResult, String> {
+    require_owner_window(&window)?;
     auth.setup_owner(&username, &password, &display_name)
 }
 
 #[tauri::command]
 fn auth_login(
+    window: tauri::WebviewWindow,
     auth: State<'_, Arc<Auth>>,
     username: String,
     password: String,
 ) -> Result<auth::AuthResult, String> {
+    require_owner_window(&window)?;
     auth.login(&username, &password)
 }
 
 #[tauri::command]
-fn auth_me(auth: State<'_, Arc<Auth>>, token: String) -> Result<Option<Account>, String> {
+fn auth_me(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+) -> Result<Option<Account>, String> {
+    require_owner_window(&window)?;
     auth.session_account(&token)
 }
 
 #[tauri::command]
-fn auth_logout(auth: State<'_, Arc<Auth>>, token: String) -> Result<(), String> {
+fn auth_logout(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+) -> Result<(), String> {
+    require_owner_window(&window)?;
     auth.logout(&token)
 }
 
 #[tauri::command]
-fn auth_list_accounts(auth: State<'_, Arc<Auth>>, token: String) -> Result<Vec<Account>, String> {
+fn auth_list_accounts(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+    token: String,
+) -> Result<Vec<Account>, String> {
+    require_owner_window(&window)?;
     require_owner(&auth, &token)?;
     auth.list_accounts()
 }
@@ -516,6 +629,7 @@ fn auth_list_accounts(auth: State<'_, Arc<Auth>>, token: String) -> Result<Vec<A
 /// 注：必须是 async —— 同步命令在 Windows 主线程内建窗口会死锁（build 等主线程泵消息）。
 #[tauri::command]
 async fn account_create(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     auth: State<'_, Arc<Auth>>,
     token: String,
@@ -523,6 +637,7 @@ async fn account_create(
     password: String,
     display_name: String,
 ) -> Result<Account, String> {
+    require_owner_window(&window)?;
     require_owner(&auth, &token)?;
     let account = auth.create_account(&username, &password, &display_name)?;
     if let Err(e) = ensure_account_window(&app, &account.id) {
@@ -535,11 +650,13 @@ async fn account_create(
 /// 生成配对码 + 手机地址；家人账号用分配端口，主人用当前外屏端口
 #[tauri::command]
 fn account_pair_code(
+    window: tauri::WebviewWindow,
     auth: State<'_, Arc<Auth>>,
     token: String,
     account_id: String,
     port: Option<u16>,
 ) -> Result<Value, String> {
+    require_owner_window(&window)?;
     require_owner(&auth, &token)?;
     let account = auth
         .account(&account_id)?
@@ -560,23 +677,100 @@ fn account_pair_code(
 
 #[tauri::command]
 fn account_reset_password(
+    window: tauri::WebviewWindow,
     auth: State<'_, Arc<Auth>>,
     token: String,
     account_id: String,
     password: String,
 ) -> Result<(), String> {
+    require_owner_window(&window)?;
     require_owner(&auth, &token)?;
     auth.reset_password(&account_id, &password)
+}
+
+/// 删除家人账号：先删 auth 记录，再拉黑 DbRegistry、停手机服务、关隐藏窗口，
+/// 最后删库文件。拉黑保证在途保存无法把刚删掉的库重新建出来。
+#[tauri::command]
+async fn account_delete(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    auth: State<'_, Arc<Auth>>,
+    registry: State<'_, CompanionRegistry>,
+    db: State<'_, DbRegistry>,
+    token: String,
+    account_id: String,
+) -> Result<(), String> {
+    require_owner_window(&window)?;
+    require_owner(&auth, &token)?;
+    auth.delete_account(&account_id)?;
+    db.mark_removed(&account_id)?;
+    companion::stop(&registry, &account_id);
+    if let Some(w) = app.get_webview_window(&window_label_for(&account_id)) {
+        let _ = w.close();
+    }
+    // 窗口关闭 / 在途保存释放连接需要一点时间，失败就短暂重试
+    let mut last_err = String::new();
+    for _ in 0..10 {
+        match db.remove_files(&account_id) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// 读该账号的界面设置（存各自 SQLite，不再用共享 localStorage）
+#[tauri::command]
+fn settings_load(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+) -> Result<Option<String>, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    init_db(&conn).map_err(|e| e.to_string())?;
+    conn.query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// 写该账号的界面设置
+#[tauri::command]
+fn settings_save(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    data: String,
+) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    init_db(&conn).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (id, data) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![data],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 启动时为所有家人账号打开隐藏宿主窗口（由主窗登录后调用）
 /// 注：同上，必须 async 才能安全建窗。
 #[tauri::command]
 async fn accounts_bootstrap(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     auth: State<'_, Arc<Auth>>,
     token: String,
 ) -> Result<Vec<Account>, String> {
+    require_owner_window(&window)?;
     require_owner(&auth, &token)?;
     let accounts = auth.list_accounts()?;
     for account in accounts.iter().filter(|a| !a.is_owner) {
@@ -611,6 +805,7 @@ fn ensure_account_window(app: &tauri::AppHandle, account_id: &str) -> Result<(),
 /// 前台程序采集：开关与参数（前端设置变化时调用）
 #[tauri::command]
 fn appfocus_set(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppFocus>>,
     enabled: bool,
@@ -618,6 +813,7 @@ fn appfocus_set(
     idle_ms: u32,
     record_titles: bool,
 ) -> Result<(), String> {
+    require_owner_window(&window)?;
     let shared = state.inner().clone();
     shared.poll_ms.store(poll_ms.max(500), Ordering::Relaxed);
     shared.idle_ms.store(idle_ms, Ordering::Relaxed);
@@ -632,11 +828,13 @@ fn appfocus_set(
 /// 区间内程序使用统计（排除离座段，区间边缘自动截断）
 #[tauri::command]
 fn app_usage(
+    window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
     start_ms: i64,
     end_ms: i64,
 ) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut apps = Vec::new();
@@ -692,11 +890,13 @@ fn app_usage(
 /// 只取最近 8000 段（单日/周视图远小于这个量级），避免年视图把大 JSON 推给前端。
 #[tauri::command]
 fn app_timeline(
+    window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
     start_ms: i64,
     end_ms: i64,
 ) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
@@ -798,7 +998,8 @@ pub fn run() {
             companion_start, companion_stop, companion_state, companion_appusage, companion_clients,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
-            account_reset_password, accounts_bootstrap,
+            account_reset_password, account_delete, accounts_bootstrap,
+            settings_load, settings_save,
             appfocus_set, app_usage, app_timeline
         ])
         // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；

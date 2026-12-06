@@ -5,6 +5,7 @@ import { DAY, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "../core/for
 import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
+import { OWNER_ID } from "../account";
 
 const MODES: { id: RangeMode; label: string }[] = [
   { id: "day", label: "日" },
@@ -111,8 +112,10 @@ export function Reports({ accountId }: { accountId: string }) {
   const rangeEnd = range.endMs;
   const showTimeline = Math.round((rangeEnd - rangeStart) / DAY) <= 31;
   const activeSession = core.active?.sessionId ?? null;
+  // 程序使用记录只属于主人账号；家人账号连请求都不发
+  const isOwner = accountId === OWNER_ID;
   useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
+    if (!isOwner || !("__TAURI_INTERNALS__" in window)) return;
     let dead = false;
     const load = async () => {
       try {
@@ -178,7 +181,7 @@ export function Reports({ accountId }: { accountId: string }) {
       dead = true;
       clearInterval(t);
     };
-  }, [accountId, rangeStart, rangeEnd, showTimeline, activeSession, core]);
+  }, [accountId, isOwner, rangeStart, rangeEnd, showTimeline, activeSession, core]);
 
   return (
     <div className="reports" onContextMenu={reportsCtx}>
@@ -330,7 +333,7 @@ export function Reports({ accountId }: { accountId: string }) {
           )}
         </div>
 
-        {showTimeline && (
+        {isOwner && showTimeline && (
           <div className="box wide">
             <div className="box-title">
               <span>程序时间线 · {noun}</span>
@@ -340,44 +343,50 @@ export function Reports({ accountId }: { accountId: string }) {
           </div>
         )}
 
-        <div className="box">
-          <div className="box-title">
-            <span>程序使用 · {noun}</span>
-            <span className="muted">{afkMs > 0 ? `离座 ${fmtDur(afkMs)} 已排除` : "离座时段已排除"}</span>
-          </div>
-          <AppBars apps={apps} />
-          {taskApps.length > 0 && (
-            <>
-              <div className="box-sub" style={{ marginTop: 10 }}>
-                当前任务 · 程序使用（该任务所有时段合计）
-              </div>
-              <AppBars apps={taskApps} />
-            </>
-          )}
-          {!apps.length && <div className="muted pad">暂无数据（需在设置里开启「程序使用记录」，跑几分钟后出现）</div>}
-        </div>
-
-        <div className="box">
-          <div className="box-title">
-            <span>常用窗口标题 · {noun}</span>
-            <span className="muted">仅存本地</span>
-          </div>
-          <TitleBars titles={titles} />
-          {!titles.length && (
-            <div className="muted pad">
-              {apps.length ? "没有窗口标题数据（设置里可开启「记录窗口标题」）" : "暂无数据"}
+        {isOwner && (
+          <div className="box">
+            <div className="box-title">
+              <span>程序使用 · {noun}</span>
+              <span className="muted">{afkMs > 0 ? `离座 ${fmtDur(afkMs)} 已排除` : "离座时段已排除"}</span>
             </div>
-          )}
-        </div>
-
-        <div className="box">
-          <div className="box-title">
-            <span>程序分类 · {noun}</span>
-            <span className="muted">按内置规则归并</span>
+            <AppBars apps={apps} />
+            {taskApps.length > 0 && (
+              <>
+                <div className="box-sub" style={{ marginTop: 10 }}>
+                  当前任务 · 程序使用（该任务所有时段合计）
+                </div>
+                <AppBars apps={taskApps} />
+              </>
+            )}
+            {!apps.length && <div className="muted pad">暂无数据（需在设置里开启「程序使用记录」，跑几分钟后出现）</div>}
           </div>
-          <CategoryBars apps={apps} />
-          {!apps.length && <div className="muted pad">暂无数据</div>}
-        </div>
+        )}
+
+        {isOwner && (
+          <div className="box">
+            <div className="box-title">
+              <span>常用窗口标题 · {noun}</span>
+              <span className="muted">仅存本地</span>
+            </div>
+            <TitleBars titles={titles} />
+            {!titles.length && (
+              <div className="muted pad">
+                {apps.length ? "没有窗口标题数据（设置里可开启「记录窗口标题」）" : "暂无数据"}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isOwner && (
+          <div className="box">
+            <div className="box-title">
+              <span>程序分类 · {noun}</span>
+              <span className="muted">按内置规则归并</span>
+            </div>
+            <CategoryBars apps={apps} />
+            {!apps.length && <div className="muted pad">暂无数据</div>}
+          </div>
+        )}
 
         <div className="box">
           <div className="box-title">

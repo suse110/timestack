@@ -393,8 +393,7 @@ impl Auth {
             .ok_or_else(|| "创建账号失败".to_string())
     }
 
-    pub fn reset_password(&self, account_id: &str, password: &str) -> Result<(), String> {
-        if password.len() < 6 {
+    pub fn reset_password(&self, account_id: &str, password: &str) -> Result<(), String> {        if password.len() < 6 {
             return Err("密码至少 6 位".into());
         }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -413,6 +412,36 @@ impl Auth {
             params![account_id],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// 删除家人账号：账号行、会话、配对码一起清掉；数据文件由 DbRegistry 负责。
+    pub fn delete_account(&self, account_id: &str) -> Result<(), String> {
+        if account_id == "owner" {
+            return Err("不能删除主人账号".into());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let owner: Option<i64> = conn
+            .query_row(
+                "SELECT is_owner FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match owner {
+            None => return Err("账号不存在".into()),
+            Some(1) => return Err("不能删除主人账号".into()),
+            _ => {}
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM sessions WHERE account_id = ?1", params![account_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM pair_codes WHERE account_id = ?1", params![account_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -547,6 +576,29 @@ mod tests {
             .session_account(&paired.token)
             .unwrap()
             .is_some_and(|a| a.id == family.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_family_account_revokes_everything() {
+        let dir = std::env::temp_dir().join(format!("timestack-auth-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth = Auth::open(&dir).unwrap();
+        let owner = auth.setup_owner("me", "secret123", "我").unwrap();
+        let family = auth.create_account("wife", "secret123", "老婆").unwrap();
+        let (code, _) = auth.create_pair_code(&family.id).unwrap();
+        let paired = auth.redeem_pair_code_for(&code, &family.id).unwrap();
+
+        assert!(auth.delete_account("owner").is_err());
+        auth.delete_account(&family.id).unwrap();
+
+        assert!(auth.account(&family.id).unwrap().is_none());
+        assert!(auth.session_account(&paired.token).unwrap().is_none());
+        assert!(auth.list_accounts().unwrap().iter().all(|a| a.id != family.id));
+        // 删掉后不能用旧配对码复活
+        assert!(auth.redeem_pair_code_for(&code, &family.id).is_err());
+        // 主人不受影响
+        assert!(auth.session_account(&owner.token).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
