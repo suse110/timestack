@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { core, getStorageError, initStore } from "../store";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
+import { fmtPlanMin } from "../core/plan";
+import { parseCaptureInput } from "../core/capture";
 import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
@@ -1040,75 +1042,38 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
     };
   }, [modal, pill, settingsOpen, helpOpen, ctx]);
 
-  /** 快速加任务（桌面输入框 / 手机外屏共用）：
-   *  - 「1 写作」「1.写作」「1、写作」「1：写作」「1号 写作」→ 加到第 1 号方块（编号优先）
-   *  - 「核心研发 补单测」→ 按方块名前缀匹配
-   *  - 都没写 → 正在计时的方块，再否则第一个方块
-   *  - 「任务 #备注」把 # 后面的部分存为子项备注；可写多个 #备注，逐条保存
-   *  返回 true 表示已加入（调用方据此清空输入框） */
+  /** 唯一加任务入口（桌面输入框 / 手机外屏共用）：
+   *  分类前缀 + 任务名 + 末尾时间/今天 + #备注。
+   *  写时间/今天 → 今日计划；写分类 → 分类待办；都不写 → 收件箱。 */
   const addTaskFromText = useCallback(
     (raw: string): boolean => {
-      const text = raw.trim();
-      if (!text) return false;
-      let slot: (typeof core.slots)[number] | undefined;
-      let task = text;
-      // 编号格式：数字 +（号 / 空白 / 标点）+ 任务名；「3D建模」这类不会误判
-      const numMatch = text.match(/^#?(\d{1,3})\s*(?:号\s*|[.、,，:：)）\-]\s*|\s+)(\S.*)$/);
-      if (numMatch) {
-        const no = Number(numMatch[1]);
-        if (no < 1 || no > core.slots.length) {
-          const max = core.slots.length;
-          toast(max ? `没有 ${no} 号方块，当前编号 1–${max}` : "还没有任何方块，先加一个方块");
-          return false;
-        }
-        slot = core.slots[no - 1];
-        task = numMatch[2].trim();
+      const parsed = parseCaptureInput(raw, core.slots, dateKey(Date.now()));
+      if (!parsed.ok) {
+        if (parsed.error === "no-slot") toast(`没有这个编号的方块，当前编号 1–${core.slots.length}`);
+        else toast("任务名不能为空");
+        return false;
+      }
+      const task = core.addTask({
+        text: parsed.text,
+        note: parsed.note || undefined,
+        categoryId: parsed.categoryId,
+        plannedDate: parsed.plannedDate,
+        plannedMin: parsed.plannedMin,
+      });
+      if (!task) {
+        toast("添加失败，请重试");
+        return false;
+      }
+      sfx.done();
+      const slot = task.categoryId ? core.getSlot(task.categoryId) : undefined;
+      if (task.plannedDate === dateKey(Date.now())) {
+        toast(task.plannedMin != null ? `已排进今日 ${fmtPlanMin(task.plannedMin)}：${task.text}` : `已排进今日：${task.text}`);
+      } else if (slot) {
+        toast(`已归类到「${slot.name}」：${task.text}`);
       } else {
-        const byName = core.slots.find((s) => text.startsWith(s.name));
-        if (byName) {
-          slot = byName;
-          task = text.slice(byName.name.length).replace(/^[\s:：,，-]+/, "").trim();
-        }
+        toast(`已加入收件箱：${task.text}`);
       }
-      slot ??= core.active ? core.getSlot(core.active.slotId) : undefined;
-      slot ??= core.slots[0];
-      if (!slot) return false;
-      // 支持一条命令写多个备注：`1 写作 #查资料 #补图` → 备注两行，历史不覆盖
-      const noteParts: string[] = [];
-      task = task
-        .replace(/(?:^|\s)#([^\s#][\s\S]*?)(?=\s+#|$)/g, (_m, n: string) => {
-          const clean = n.trim();
-          if (clean) noteParts.push(clean);
-          return "";
-        })
-        .trim();
-      const note = noteParts.join("\n");
-      const name = task || text;
-      if (!name) {
-        toast("任务名不能为空");
-        return false;
-      }
-      // 任务已存在且这次带了备注：追加到该任务，而不是被重名拒绝
-      const existing = core.visibleItems(slot).find((it) => it.text === name);
-      if (existing) {
-        if (note) {
-          core.appendItemNote(slot.id, existing.id, note);
-          sfx.done();
-          toast(`已给「${slot.name}」的「${name}」追加 ${noteParts.length} 条备注`);
-          return true;
-        }
-        toast(`「${slot.name}」里已经有「${name}」了，写「#备注」可给它追加备注`);
-        return false;
-      }
-      const added = core.addItem(slot.id, name, { toFront: true, note: note || undefined });
-      if (added) {
-        sfx.done();
-        const noteTip = noteParts.length ? `（备注 ${noteParts.length} 条：${noteParts.join("；")}）` : "";
-        toast(`已加到「${slot.name}」：${added.text}${noteTip}`);
-        return true;
-      }
-      toast(`「${slot.name}」里已经有「${name}」了，换个名字或先指定别的方块`);
-      return false;
+      return true;
     },
     [toast],
   );
@@ -1217,8 +1182,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 value={quickAdd}
                 onChange={(e) => setQuickAdd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                placeholder="＋ 加任务：1 写作（编号+任务），#备注 可写多条"
-                title="回车加入方块（快捷键 F2）"
+                placeholder="加任务：写作 · 1 写作 · 1 写作 14:00"
+                title="回车加入收件箱/分类待办/今日计划（F2）"
               />
               <span className="kbd quick-kbd">F2</span>
             </div>
