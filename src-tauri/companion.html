@@ -18,7 +18,7 @@
         background: var(--bg); color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
         display: flex; flex-direction: column; user-select: none;
-        overflow-y: auto; padding-bottom: 58px;
+        overflow-y: auto;
       }
       #conn { position: fixed; top: 10px; right: 12px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; z-index: 2; }
       #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
@@ -222,7 +222,7 @@
       .tpl-item button.on { border-color: var(--run); color: var(--run); font-weight: 600; }
       .tpl-item button.danger { color: var(--red); }
       /* —— 今日 / 统计 / 设置 页签 —— */
-      section.tab-page { padding: 16px 24px 24px; }
+      section.tab-page { padding: 16px 24px calc(72px + env(safe-area-inset-bottom)); }
       .sec-title { font-size: 13px; color: var(--dim); letter-spacing: 2px; margin-bottom: 10px; }
       .seg-list { display: flex; flex-direction: column; }
       .seg-row {
