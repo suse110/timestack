@@ -1297,9 +1297,9 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         {pill && <AdjustPill key={pill.kind + (pill.kind === "rollback" ? pill.segId : active?.sessionId ?? "")} state={pill} onClose={() => setPill(null)} />}
         {toastMsg && <div className="toast">{toastMsg}</div>}
 
-        {modal && <Modals state={modal} />}
         {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
+        {modal && <Modals state={modal} />}
 
         {ctx && (
           <div
