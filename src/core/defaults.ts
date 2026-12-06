@@ -59,5 +59,5 @@ export function defaultSlots(): Slot[] {
 }
 
 export function emptySnapshot(): Snapshot {
-  return { slots: defaultSlots(), active: null, stack: [], segments: [], sessionSeq: 0 };
+  return { slots: defaultSlots(), tasks: [], active: null, stack: [], segments: [], sessionSeq: 0 };
 }

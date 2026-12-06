@@ -8,6 +8,7 @@ import {
   Stats,
   SubItem,
   TapResult,
+  Task,
 } from "./types";
 import { MIN, fmtClock } from "./format";
 import { countInterrupts } from "./insight";
@@ -31,6 +32,7 @@ export type Listener = () => void;
  */
 export class TimeStackCore {
   slots: Slot[] = [];
+  tasks: Task[] = [];
   active: ActiveTask | null = null;
   stack: StackEntry[] = [];
   segments: Segment[] = [];
@@ -63,6 +65,7 @@ export class TimeStackCore {
   load(snapshot: Snapshot) {
     const notes: string[] = [];
     this.slots = snapshot.slots ?? [];
+    this.tasks = snapshot.tasks ?? [];
     this.stack = snapshot.stack ?? [];
     this.segments = snapshot.segments ?? [];
     this.sessionSeq = snapshot.sessionSeq ?? 0;
@@ -117,6 +120,7 @@ export class TimeStackCore {
   toSnapshot(): Snapshot {
     return {
       slots: this.slots,
+      tasks: this.tasks,
       active: this.active,
       stack: this.stack,
       segments: this.segments,

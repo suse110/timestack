@@ -17,7 +17,8 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/insight";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";
-   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";`,
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
 const built = readdirSync(dir).find((f) => /\.(m?js)$/.test(f));
@@ -403,6 +404,23 @@ assert.deepEqual(m.parsePlanInput("  "), { text: "", min: null });
 assert.equal(m.fmtPlanMin(840), "14:00");
 assert.equal(m.fmtPlanMin(null), "");
 console.log("plan parse ok");
+
+// 30. 唯一加任务输入解析
+const capSlots = m.defaultSlots();
+const cap1 = m.parseCaptureInput("预约体检", capSlots, "2026-12-07");
+check("收件箱捕获", cap1.ok && cap1.text === "预约体检" && cap1.categoryId === null && cap1.plannedDate === undefined);
+const cap2 = m.parseCaptureInput("1 预约体检 14:00 #资料", capSlots, "2026-12-07");
+check(
+  "编号分类 + 时间 + 备注",
+  cap2.ok && cap2.text === "预约体检" && cap2.categoryId === capSlots[0].id && cap2.plannedDate === "2026-12-07" && cap2.plannedMin === 840 && cap2.note === "资料",
+);
+const cap3 = m.parseCaptureInput("核心研发 写周报 今天", capSlots, "2026-12-07");
+check("分类名 + 今天不排点", cap3.ok && cap3.text === "写周报" && cap3.categoryId === "dev" && cap3.plannedDate === "2026-12-07" && cap3.plannedMin === null);
+const cap4 = m.parseCaptureInput("预约体检 25:00", capSlots, "2026-12-07");
+check("非法时间按普通文本", cap4.ok && cap4.text === "预约体检 25:00" && cap4.plannedDate === undefined);
+check("不存在的编号报错", m.parseCaptureInput("99 任务", capSlots, "2026-12-07").error === "no-slot");
+check("只有时间视为空任务", m.parseCaptureInput("14:00", capSlots, "2026-12-07").error === "empty");
+console.log("capture parse ok");
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
