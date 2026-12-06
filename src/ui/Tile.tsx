@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { core } from "../store";
-import { longPressSlot, markDone, tapSlot } from "../store/actions";
+import { longPressSlot, tapSlot } from "../store/actions";
 import { fmtClock, fmtDur, fmtDurShort } from "../core/format";
 import { sfx } from "../core/sound";
 import type { Slot } from "../core/types";
@@ -214,7 +214,7 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
           ...s,
           swiping: true,
           dx: Math.max(-68, Math.min(68, dx * 0.55)),
-          swipe: dx > 14 ? "right" : dx < -14 ? "left" : null,
+          swipe: dx > 14 ? "right" : null,
         }));
       }
     };
@@ -244,9 +244,6 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
             if (last) ui.openNote(last.id);
             else ui.toast("这个方块还没有记录");
           }
-        } else if (dx <= -SWIPE_X) {
-          if (core.isPreviewingOther(slotId)) core.bounceBack(slotId);
-          else markDone(core, ui, slotId);
         }
       } else {
         tapSlot(core, ui, slotId);
@@ -297,7 +294,6 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       }
       items.push(
         "sep",
-        { label: `✓ 标记「${cur.text}」完成`, fn: () => markDone(core, ui, slotId) },
         { label: "➕ 快速新增一条子项…", fn: () => ui.openItemAdd(slotId) },
         { label: "✎ 编辑方块（改名 / 配色 / 子项）", fn: () => ui.openSlotEditor(slotId) },
         "sep",
@@ -417,7 +413,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
   else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
   else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>左滑完成 · ↕ 切项</span>;
+  else foot = <span>↕ 切项 · 右滑备注</span>;
 
   const wrapCls = [
     "tile-wrap",
@@ -451,18 +447,9 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
         ...(asym && slot.isMajor ? { gridColumn: "span 1", gridRow: "span 2", height: "calc(2 * var(--tile-h) + 9px)" } : {}),
       }}
     >
-      <div className={`swipe-bg ${g.swipe === "right" ? "right" : g.swipe === "left" ? "left" : ""}`}>
-        {g.swipe === "right" ? (
-          <>
-            <span>📝 备注 / 调时间</span>
-            <span />
-          </>
-        ) : (
-          <>
-            <span />
-            <span>✓ 标记完成</span>
-          </>
-        )}
+      <div className={`swipe-bg ${g.swipe === "right" ? "right" : ""}`}>
+        <span>📝 备注 / 调时间</span>
+        <span />
       </div>
       <div
         ref={g.ref}
@@ -580,18 +567,6 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
     else tapSlot(core, ui, slot.id);
   };
 
-  const doneItem = (idx: number) => {
-    core.setSlotIndex(slot.id, idx);
-    const it = core.visibleItems(slot)[idx];
-    if (!it) return;
-    if (core.active?.slotId === slot.id && core.active.itemName === it.text) {
-      ui.toast("正在计时的任务先停止再标记完成");
-      return;
-    }
-    drag.captureFlip();
-    markDone(core, ui, slot.id);
-  };
-
   const itemCtx = (e: React.MouseEvent, idx: number) => {
     e.preventDefault();
     const it = items[idx];
@@ -600,7 +575,6 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
     const last = [...core.segments].reverse().find((r) => r.slotId === slot.id && r.itemName === it.text);
     ui.openCtx(e.clientX, e.clientY, `${slot.name} · ${it.text}`, [
       runningThis ? { label: `⏹ 停止「${it.text}」`, fn: () => tapItem(idx) } : { label: `▶ 开始「${it.text}」`, fn: () => tapItem(idx) },
-      { label: `✓ 标记「${it.text}」完成`, fn: () => doneItem(idx) },
       ...(last ? [{ label: "📝 给最近一段补备注…", fn: () => ui.openNote(last.id) } as CtxItem] : []),
       "sep" as const,
       { label: "✎ 编辑整个方块", fn: () => ui.openSlotEditor(slot.id) },

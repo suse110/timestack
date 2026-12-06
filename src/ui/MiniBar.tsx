@@ -48,8 +48,6 @@ export interface MiniState {
   stack: MiniStackEntry[];
   /** 方块 → 子项两级菜单的完整数据 */
   slotMenu?: MiniSlotMenu[];
-  /** 当前方块的子项数 > 1，才允许「完成并归档」 */
-  canDone?: boolean;
   /** 今天 0 点 / 本周一 0 点的本地时间戳（画时间轴、算实时累计） */
   dayStartMs?: number;
   weekStartMs?: number;
@@ -140,7 +138,6 @@ export function MiniBar() {
             active,
             stack: snap.stack ?? [],
             slotMenu: slotMenuOf(snap.slots ?? [], active, snap.stack ?? []),
-            canDone: !!activeSlot && activeSlot.items.filter((it) => !it.done).length > 1,
             dayStartMs,
             weekStartMs,
             todaySegments: todaySegmentsOf(segments, dayStartMs, nowMs),
@@ -260,18 +257,6 @@ export function MiniBar() {
           await Submenu.new({
             text: `${live ? "●" : held ? "⏸" : "　"} ${slot.slotName}`,
             items: children,
-          }),
-        );
-      }
-
-      if (active && st?.canDone) {
-        items.push(await PredefinedMenuItem.new({ item: "Separator" }));
-        items.push(
-          await MenuItem.new({
-            text: `完成并归档「${active.itemName}」`,
-            action: () => {
-              void emit("mini-done", { slotId: active.slotId, itemName: active.itemName });
-            },
           }),
         );
       }

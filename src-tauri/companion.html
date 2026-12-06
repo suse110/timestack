@@ -710,7 +710,7 @@
         // 右滑露出左侧提示，左滑露出右侧提示（与桌面版布局一致）
         bg.innerHTML =
           `<span class="lbl-left">${ACTION_HINTS[g.right || "note"] || ""}</span>` +
-          `<span class="lbl-right">${ACTION_HINTS[g.left || "done"] || ""}</span>`;
+          `<span class="lbl-right">${ACTION_HINTS[g.left || "none"] || ""}</span>`;
         wrap.appendChild(bg);
         wrap.appendChild(el);
         board.appendChild(wrap);
@@ -737,8 +737,8 @@
         return el;
       }
       // —— 手势引擎：点按/双击/三击/左滑/右滑行为可在设置页分配，按住=开始/停止（时长可设）——
-      const ACTION_LABELS = { tap: "开始/停止", done: "完成", next: "下一项", prev: "上一项", note: "备注", menu: "菜单", none: "无" };
-      const ACTION_HINTS = { tap: "▶ 开始/停止", done: "✓ 标记完成", next: "→ 下一项", prev: "← 上一项", note: "📝 备注", menu: "☰ 菜单", none: "无" };
+      const ACTION_LABELS = { tap: "开始/停止", next: "下一项", prev: "上一项", note: "备注", menu: "菜单", none: "无" };
+      const ACTION_HINTS = { tap: "▶ 开始/停止", next: "→ 下一项", prev: "← 上一项", note: "📝 备注", menu: "☰ 菜单", none: "无" };
       // 横滑位移上限 = 触发阈值：滑到头即可松手执行
       const SWIPE_X = 56;
       // 与桌面 PALETTE 一致：手机新增方块 / 保存模板时复用
@@ -759,7 +759,7 @@
       let tplArmed = { name: null, timer: null };
       function renderHint() {
         if (!st) return;
-        const g = st.gestures || { single: "tap", double: "none", triple: "none", left: "done", right: "note" };
+        const g = st.gestures || { single: "tap", double: "none", triple: "none", left: "none", right: "note" };
         const startHold = st.startHold ?? 0;
         const stopHold = st.stopHold ?? 500;
         const parts = [];
@@ -769,7 +769,7 @@
         if (singleIsTap && (startHold > 0 || stopHold > 0)) parts.push("按住 = 开始/停止");
         else if ((g.single || "tap") !== "none") parts.push(`点按 = ${label(g.single || "tap")}`);
         for (const [k, name] of [["double", "双击"], ["triple", "三击"], ["left", "左滑"], ["right", "右滑"]]) {
-          const a = g[k] || (k === "left" ? "done" : k === "right" ? "note" : "none");
+          const a = g[k] || (k === "left" ? "none" : k === "right" ? "note" : "none");
           if (a !== "none") parts.push(`${name} = ${label(a)}`);
         }
         if (!singleIsTap && startHold > 0) parts.push("按住 = 开始");
@@ -782,7 +782,7 @@
       }
       function attachGestures(el, slot, onTap, isRunning, swipeBg, item) {
         let sx = 0, sy = 0, tx = 0, ty = 0, moved = false, browsed = false, axisLock = null, hArmed = false, lpTimer = null, lpFired = false, holdTimer = null, holdFired = false, active = false, clicks = 0, clickTimer = null;
-        const gest = () => st.gestures || { single: "tap", double: "none", triple: "none", left: "done", right: "note" };
+        const gest = () => st.gestures || { single: "tap", double: "none", triple: "none", left: "none", right: "note" };
         const startHold = () => (st.startHold != null ? st.startHold : 0);
         const stopHold = () => (st.stopHold != null ? st.stopHold : 500);
         const clearHold = () => {
@@ -812,7 +812,6 @@
             return;
           }
           optimistic = null;
-          if (name === "done") { send({ type: "done", slotId: slot.id }); render(); return; }
           if (name === "next") { send({ type: "browse", slotId: slot.id, delta: 1 }); render(); return; }
           if (name === "prev") { send({ type: "browse", slotId: slot.id, delta: -1 }); render(); return; }
           if (name === "note") { openNotePad(slot, tx, ty, item); return; }
@@ -923,7 +922,7 @@
             axisLock = null;
             resetSwipe(true);
             const g = gest();
-            runAction(fdx < 0 ? g.left || "done" : g.right || "note", true);
+            runAction(fdx < 0 ? g.left || "none" : g.right || "note", true);
             return;
           }
           // 纵滑切过子项：松手不再当成点按
@@ -1039,10 +1038,9 @@
           render();
         };
         if (item) {
-          // 拆分组小方块：与桌面 itemCtx 完全一致（开始/停止、完成、补备注、编辑整个方块）
+          // 拆分组小方块：与桌面 itemCtx 一致（开始/停止、补备注、编辑整个方块）
           const last = lastSegForItem(slot.id, item.text);
           mk(`${isRunning ? "⏹ 停止" : "▶ 开始"}「${item.text}」`, start);
-          mk(`✓ 标记「${item.text}」完成`, () => send({ type: "doneItem", slotId: slot.id, itemId: item.id }));
           if (last) mk("📝 给最近一段补备注…", () => openNotePad(slot, x, y, item));
           sep();
           mk("✎ 编辑整个方块", () => openSlotSheet(slot));
@@ -1070,7 +1068,6 @@
             if (lastSegForSlot(slot.id)) mk("📝 给最近一段补备注…", () => openNotePad(slot, x, y));
           }
           sep();
-          mk(`✓ 标记「${cur ? cur.text : slot.name}」完成`, () => send({ type: "done", slotId: slot.id }));
           mk("➕ 快速新增一条子项…", () => {
             const text = window.prompt("新增子项", "");
             if (text && text.trim()) send({ type: "addItemToSlot", slotId: slot.id, text: text.trim() });
@@ -1438,7 +1435,7 @@
         // 点按/双击/三击/左滑/右滑的行为分配
         const actRows = $("actrows");
         actRows.innerHTML = "";
-        const gestures = st.gestures || { single: "tap", double: "none", triple: "none", left: "done", right: "note" };
+        const gestures = st.gestures || { single: "tap", double: "none", triple: "none", left: "none", right: "note" };
         for (const [key, label] of [["single", "点按"], ["double", "双击"], ["triple", "三击"], ["left", "左滑"], ["right", "右滑"]]) {
           const row = document.createElement("div");
           row.className = "act-row";

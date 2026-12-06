@@ -16,7 +16,7 @@ import { Modals, type ModalState } from "./Modals";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
-import { longPressSlot, markDone, tapItemSlot, tapSlot } from "../store/actions";
+import { longPressSlot, tapItemSlot, tapSlot } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 import { PALETTE, item } from "../core/defaults";
@@ -26,7 +26,7 @@ type Layout = "normal" | "asym";
 /** 可选主题：石墨（默认）/ 午夜蓝 / 暖纸（浅）/ 晨雾（浅） */
 export type ThemeName = "graphite" | "midnight" | "paper" | "mist";
 /** 手机外屏手势可绑定的动作 */
-export type GestureAction = "tap" | "done" | "next" | "prev" | "note" | "menu" | "none";
+export type GestureAction = "tap" | "next" | "prev" | "note" | "menu" | "none";
 /** 点按 / 双击 / 三击 / 左右滑的行为分配 */
 export interface GestureMap {
   single: GestureAction;
@@ -37,14 +37,13 @@ export interface GestureMap {
 }
 export const GESTURE_ACTION_LABELS: Record<GestureAction, string> = {
   tap: "开始/停止",
-  done: "完成",
   next: "下一项",
   prev: "上一项",
   note: "备注",
   menu: "菜单",
   none: "无",
 };
-const DEFAULT_GESTURES: GestureMap = { single: "tap", double: "none", triple: "none", left: "done", right: "note" };
+const DEFAULT_GESTURES: GestureMap = { single: "tap", double: "none", triple: "none", left: "none", right: "note" };
 
 /** 手机外屏保存模板时传来的纯数据 → 完整模板方块（配色/ID 由桌面补全） */
 function buildTemplateSlots(raw: unknown): Template["slots"] {
@@ -136,7 +135,10 @@ const loadSettings = (accountId: string): Settings => {
       }
       return patch === undefined ? base : patch;
     };
-    return merged(DEFAULT_SETTINGS, saved) as Settings;
+    const out = merged(DEFAULT_SETTINGS, saved) as Settings;
+    const gestures = out.companion.gestures as unknown as Record<string, string>;
+    for (const k of Object.keys(gestures)) if (gestures[k] === "done") gestures[k] = "none";
+    return out;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -390,12 +392,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
             const { slotId, itemName } = e.payload ?? {};
             if (slotId && itemName) tapItemSlot(core, ui, slotId, itemName);
           }),
-          listen<{ slotId?: string; itemName?: string }>("mini-done", (e) => {
-            const { slotId, itemName } = e.payload ?? {};
-            // 菜单打开后状态可能已变，确认还是同一项再归档，避免误完成别的任务
-            if (!slotId || !core.active || core.active.slotId !== slotId || core.active.itemName !== itemName) return;
-            markDone(core, ui, slotId);
-          }),
         ]),
       )
       .then((fns) => {
@@ -454,17 +450,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           listen<{ slotId: string; delta: number }>("companion-browse", (e) => {
             const { slotId, delta } = e.payload ?? {};
             if (slotId && (delta === 1 || delta === -1)) core.scroll(slotId, delta);
-          }),
-          // 手机长按菜单里的「标记完成」= 桌面同一条 markDone
-          listen<{ slotId: string }>("companion-done", (e) => {
-            if (e.payload?.slotId) markDone(core, ui, e.payload.slotId);
-          }),
-          // 手机长按拆分小方块：先定位子项再标记完成
-          listen<{ slotId: string; itemId: string }>("companion-done-item", (e) => {
-            const { slotId, itemId } = e.payload ?? {};
-            if (!slotId || !itemId) return;
-            if (!core.setCurrentItemIndex(slotId, itemId)) return;
-            markDone(core, ui, slotId);
           }),
           // 手机长按菜单：方块排序 / 删除 / 编辑 / 加子项
           listen<{ slotId: string; delta: number }>("companion-move-slot", (e) => {
@@ -817,8 +802,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               .filter((seg) => seg.endMs > seg.startMs),
             activeSlotTodayMs: activeSlot ? committedMs(activeSlot.id, dayStartMs) : 0,
             activeSlotWeekMs: activeSlot ? committedMs(activeSlot.id, weekStartMs) : 0,
-            activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,
-            // 空闲时长从最后一段结束算起；未来时间的补录不参与
+            activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,            // 空闲时长从最后一段结束算起；未来时间的补录不参与
             lastEndMs:
               core.segments.reduce((max, seg) => (seg.endMs <= nowMs ? Math.max(max, seg.endMs) : max), 0) || null,
             // 挂起栈带 sessionId，迷你条按 id 精确恢复，避免下标错位
@@ -830,7 +814,6 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               accumulatedMs: e.accumulatedMs,
               suspendedAt: e.suspendedAt ?? null,
             })),
-            canDone: !!activeSlot && core.visibleItems(activeSlot).length > 1,
           }),
         )
         .catch(() => {});
