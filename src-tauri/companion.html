@@ -1518,8 +1518,8 @@
         try {
           me = await fetchMe();
         } catch (e) {
-          // 网络/服务暂时不可用：保留 token，别让用户重新配对
-          showGate("暂时连不上桌面端，正在重试…");
+          // 桌面端暂时连不上（重启/休眠）：保留 token 静默重试，不要弹配对门
+          setConn(false, "连接中…");
           setTimeout(enterApp, 3000);
           return;
         }
@@ -1543,8 +1543,11 @@
           try {
             await pairWithCode(pairCode.replace(/\D/g, "").slice(0, 6));
           } catch (e) {
-            showGate(e.message || "配对失败");
-            return;
+            // 旧二维码/旧链接被重复打开：配对码已用过，但本机已有长期 token 就照常进入
+            if (!token) {
+              showGate(e.message || "配对失败");
+              return;
+            }
           }
         }
         if (!token) { showGate(); return; }

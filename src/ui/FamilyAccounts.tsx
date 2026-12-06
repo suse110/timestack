@@ -118,12 +118,12 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
     }
   };
 
-  const copyLink = async (info: PairInfo) => {
+  const copyText = async (text: string, ok: string) => {
     try {
-      await navigator.clipboard.writeText(info.pairUrl);
-      toast("配对链接已复制，用手机浏览器打开即可");
+      await navigator.clipboard.writeText(text);
+      toast(ok);
     } catch {
-      toast(info.pairUrl);
+      toast(text);
     }
   };
 
@@ -218,10 +218,16 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
                   <div className="acct-code">{info.code}</div>
                   <div className="acct-pair-side">
                     <span className="muted">{expired ? "已过期，请重新生成" : "10 分钟内有效，且只能使用一次"}</span>
-                    <span className="muted acct-url">{info.pairUrl}</span>
-                    <button className="mini" onClick={() => void copyLink(info)}>
-                      复制配对链接
-                    </button>
+                    <span className="muted acct-url">{info.url}</span>
+                    <div className="acct-actions">
+                      <button className="mini" onClick={() => void copyText(info.pairUrl, "配对链接已复制，用手机浏览器打开即可")}>
+                        复制配对链接
+                      </button>
+                      <button className="mini" onClick={() => void copyText(info.url, "手机地址已复制，让手机收藏它即可长期使用")}>
+                        复制手机地址
+                      </button>
+                    </div>
+                    <span className="muted">配对一次后，让手机收藏上面的「手机地址」（或添加到主屏幕），以后直接打开，无需再配对。</span>
                   </div>
                 </div>
               )}
