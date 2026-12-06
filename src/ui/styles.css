@@ -408,13 +408,6 @@ select {
   right: 10px;
   pointer-events: none;
 }
-.command-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
 .ghost-btn {
   display: inline-flex;
   align-items: center;
@@ -2827,9 +2820,6 @@ select.field:focus {
     width: 32px;
     justify-content: center;
     padding: 0;
-  }
-  .command-actions {
-    gap: 2px;
   }
   .app-bar-actions {
     gap: 10px;
