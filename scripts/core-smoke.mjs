@@ -440,5 +440,40 @@ ct2.load(snapTasks);
 check("任务随快照持久化", ct2.tasks.length === snapTasks.tasks.length && ct2.tasks.every((t) => snapTasks.tasks.some((x) => x.id === t.id)));
 console.log("task crud ok");
 
+// 32. 任务计时：分类/未分类、打断、挂起恢复、完成
+const ctask = new m.TimeStackCore(() => clock);
+ctask.load(m.emptySnapshot());
+const tA = ctask.addTask({ text: "写方案", categoryId: "design" });
+const tB = ctask.addTask({ text: "回消息", categoryId: "interrupt" });
+const rA = ctask.tapTask(tA.id);
+check("任务开始计时", rA.type === "start" && ctask.active.taskId === tA.id && ctask.active.slotId === "design");
+adv(5);
+const rB = ctask.tapTask(tB.id);
+check("任务打断任务并入栈", rB.type === "interrupt" && ctask.stack[0].taskId === tA.id);
+adv(2);
+const rA2 = ctask.tapTask(tA.id);
+check("从栈恢复任务", rA2.type === "resume" && ctask.active.taskId === tA.id && ctask.stack[0].taskId === tB.id);
+adv(3);
+const rStop = ctask.tapTask(tA.id);
+check("停止任务自动恢复栈顶", rStop.type === "stop_and_resume" && ctask.active.taskId === tB.id);
+const tU = ctask.addTask({ text: "预约体检" });
+ctask.tapTask(tU.id);
+adv(2);
+const uStop = ctask.tapTask(tU.id);
+check(
+  "未分类任务记到未分类",
+  (uStop.type === "stop" || uStop.type === "stop_and_resume") &&
+    uStop.finished.slotId === "uncategorized" &&
+    uStop.finished.slotName === "未分类" &&
+    uStop.finished.taskId === tU.id,
+);
+const uRep = m.buildRangeReport(ctask.segments, ctask.slots, clock - 3600000, clock + 1, 0);
+check("未分类进入报表", uRep.slotTotals.some((r) => r.slotId === "uncategorized" && r.slotName === "未分类"));
+const tD = ctask.addTask({ text: "做完了", categoryId: "dev" });
+ctask.tapTask(tD.id);
+adv(2);
+check("完成任务先停止并移除栈项", ctask.markTaskDone(tD.id)?.done === true && ctask.active?.taskId !== tD.id && ctask.stack.every((e) => e.taskId !== tD.id));
+console.log("task timing ok");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

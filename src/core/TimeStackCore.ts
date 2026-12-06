@@ -9,6 +9,8 @@ import {
   SubItem,
   TapResult,
   Task,
+  UNCATEGORIZED_ID,
+  UNCATEGORIZED_NAME,
 } from "./types";
 import { MIN, fmtClock } from "./format";
 import { countInterrupts } from "./insight";
@@ -97,16 +99,32 @@ export class TimeStackCore {
     }
     this.segments = segs;
 
-    // 自愈 2：挂起栈——引用了已删除方块的条目直接移除
+    // 自愈 2：挂起栈——引用已删除方块/任务的条目移除；任务栈项允许未分类
+    const validSlotIds = new Set([...slotIds, UNCATEGORIZED_ID]);
     const stackBefore = this.stack.length;
-    this.stack = this.stack.filter((e) => e && slotIds.has(e.slotId));
+    this.stack = this.stack.flatMap((e) => {
+      if (!e) return [];
+      if (e.taskId && this.getTask(e.taskId)) {
+        return validSlotIds.has(e.slotId) ? [e] : [{ ...e, slotId: UNCATEGORIZED_ID, slotName: UNCATEGORIZED_NAME }];
+      }
+      return validSlotIds.has(e.slotId) ? [e] : [];
+    });
     if (this.stack.length !== stackBefore) notes.push(`移除 ${stackBefore - this.stack.length} 条失效挂起`);
 
-    // 自愈 3：计时状态——方块没了就落空；开始时间在未来则拉回现在
+    // 自愈 3：计时状态——任务/方块没了就落空或转未分类；开始时间在未来则拉回现在
     this.active = snapshot.active ?? null;
-    if (this.active && !slotIds.has(this.active.slotId)) {
+    if (this.active?.taskId && !this.getTask(this.active.taskId)) {
       this.active = null;
-      notes.push("清除失效的计时状态");
+      notes.push("清除失效的任务计时");
+    }
+    if (this.active && !validSlotIds.has(this.active.slotId)) {
+      if (this.active.taskId) {
+        this.active.slotId = UNCATEGORIZED_ID;
+        this.active.slotName = UNCATEGORIZED_NAME;
+      } else {
+        this.active = null;
+        notes.push("清除失效的计时状态");
+      }
     }
     if (this.active && this.active.startMs > this.now()) {
       this.active.startMs = this.now();
@@ -284,6 +302,11 @@ export class TimeStackCore {
   markTaskDone(id: string): Task | null {
     const task = this.getTask(id);
     if (!task || task.done) return null;
+    this.stack = this.stack.filter((e) => e.taskId !== id);
+    if (this.active?.taskId === id) {
+      this.commitActive(this.now(), true);
+      if (this.stack.length > 0) this.resumeEntry(this.stack.pop()!, this.now());
+    }
     task.done = true;
     task.doneAt = this.now();
     this.emit();
@@ -294,6 +317,11 @@ export class TimeStackCore {
     const task = this.getTask(id);
     if (!task) return null;
     this.snapshotUndoable(`删除任务「${task.text}」`);
+    this.stack = this.stack.filter((e) => e.taskId !== id);
+    if (this.active?.taskId === id) {
+      this.commitActive(this.now(), false);
+      if (this.stack.length > 0) this.resumeEntry(this.stack.pop()!, this.now());
+    }
     this.tasks = this.tasks.filter((t) => t.id !== id);
     this.emit();
     return task;
@@ -413,6 +441,8 @@ export class TimeStackCore {
       sessionId: cur.sessionId,
       accumulatedMs: cur.accumulatedMs + (now - cur.startMs),
       suspendedAt: now,
+      taskId: cur.taskId,
+      note: cur.note,
     });
   }
 
@@ -424,8 +454,9 @@ export class TimeStackCore {
       sessionId: entry.sessionId,
       startMs: now,
       accumulatedMs: entry.accumulatedMs,
-      note: "",
+      note: entry.note ?? "",
       suspendedAt: entry.suspendedAt,
+      taskId: entry.taskId,
     };
     this.syncSlotToItem(entry.slotId, entry.itemName);
     return this.active;
@@ -447,6 +478,7 @@ export class TimeStackCore {
       itemName: this.active.itemName,
       sessionId: this.active.sessionId,
       note: this.active.note,
+      taskId: this.active.taskId,
     };
     this.segments.push(rec);
     this.segments.sort((a, b) => a.startMs - b.startMs);
@@ -630,6 +662,58 @@ export class TimeStackCore {
     };
     this.emit();
     return { type: "start", active: this.active };
+  }
+
+  private activeForTask(task: Task, now: number): ActiveTask {
+    const category = task.categoryId ? this.getSlot(task.categoryId) : undefined;
+    return {
+      slotId: category?.id ?? UNCATEGORIZED_ID,
+      slotName: category?.name ?? UNCATEGORIZED_NAME,
+      itemName: task.text,
+      taskId: task.id,
+      sessionId: this.newSessionId(),
+      startMs: now,
+      accumulatedMs: 0,
+      note: task.note ?? "",
+    };
+  }
+
+  /** 任务开始/停止/打断/恢复；任务不做短按原地改名。 */
+  tapTask(taskId: string): TapResult {
+    const now = this.now();
+    const task = this.getTask(taskId);
+    if (!task || task.done) return { type: "noop" };
+
+    if (this.active?.taskId === taskId) {
+      const finished = this.commitActive(now, true);
+      if (this.stack.length > 0) {
+        const resumed = this.resumeEntry(this.stack.pop()!, now);
+        this.emit();
+        return { type: "stop_and_resume", finished, resumed };
+      }
+      this.emit();
+      return { type: "stop", finished };
+    }
+
+    const si = this.stack.findIndex((e) => e.taskId === taskId);
+    if (si !== -1) {
+      this.pushCurrent(now);
+      const resumed = this.resumeEntry(this.stack.splice(si, 1)[0], now);
+      this.emit();
+      return { type: "resume", active: resumed };
+    }
+
+    const next = this.activeForTask(task, now);
+    if (this.active) {
+      const interrupted = { ...this.active };
+      this.pushCurrent(now);
+      this.active = next;
+      this.emit();
+      return { type: "interrupt", interrupted, active: next };
+    }
+    this.active = next;
+    this.emit();
+    return { type: "start", active: next };
   }
 
   /**

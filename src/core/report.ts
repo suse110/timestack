@@ -1,4 +1,4 @@
-import { Segment, Slot } from "./types";
+import { Segment, Slot, UNCATEGORIZED_ID, UNCATEGORIZED_NAME } from "./types";
 import { DAY, MIN, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "./format";
 import { countInterrupts } from "./insight";
 
@@ -72,7 +72,8 @@ export function buildRangeReport(
   endMs: number,
   stackDepth = 0,
 ): RangeReport {
-  const slotName = (id: string) => slots.find((s) => s.id === id)?.name ?? id;
+  const slotName = (id: string) =>
+    slots.find((s) => s.id === id)?.name ?? (id === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : id);
   const list = segments.filter((r) => r.endMs > startMs && r.startMs < endMs);
   const sessions = new Map<string, number>();
 
