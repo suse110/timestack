@@ -210,7 +210,16 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       .catch(() => {});
   }, [ready, host]);
 
-  const allTemplates = useMemo(() => [...settings.userTemplates, ...BUILTIN_TEMPLATES], [settings.userTemplates]);
+  const allTemplates = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Template[] = [];
+    for (const t of [...settings.userTemplates, ...BUILTIN_TEMPLATES]) {
+      if (seen.has(t.name)) continue;
+      seen.add(t.name);
+      out.push(t);
+    }
+    return out;
+  }, [settings.userTemplates]);
   const enabledTemplates = useMemo(
     () => allTemplates.filter((t) => settings.enabledTemplates.includes(t.name)).map((t) => t.name),
     [allTemplates, settings.enabledTemplates],
@@ -331,7 +340,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       openImport: (prefill) => setModal({ kind: "import", prefill }),
       openTemplateEdit: (name, fromCurrent) => {
         const t = name ? allTemplates.find((x) => x.name === name) : undefined;
-        setModal({ kind: "template", name, fromCurrent, slots: t?.slots });
+        setModal({ kind: "template", name, fromCurrent, slots: t?.slots, existingNames: allTemplates.map((x) => x.name) });
       },
       saveUserTemplate: (tpl) => {
         setSettings((s) => {

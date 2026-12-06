@@ -15,7 +15,7 @@ export type ModalState =
   | { kind: "import"; prefill?: string }
   | { kind: "gap"; startMs: number; endMs: number }
   | { kind: "idle"; awayBeganAt: number; returnAt: number; minutes: number }
-  | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[] }
+  | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[]; existingNames?: string[] }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -79,7 +79,7 @@ export function Modals({ state }: { state: ModalState }) {
     case "gap":
       return <GapModal startMs={state.startMs} endMs={state.endMs} />;
     case "template":
-      return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} />;
+      return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} existingNames={state.existingNames} />;
     case "idle":
       return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} />;
   }
@@ -165,7 +165,12 @@ function fromTimeInput(v: string, fallback: number): number {
 }
 
 /** 模板编辑器：可编辑任意模板（内置模板编辑后会保存为同名用户模板并优先生效） */
-function TemplateModal({ name, fromCurrent, slots }: { name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[] }) {
+function TemplateModal({ name, fromCurrent, slots, existingNames }: {
+  name: string | null;
+  fromCurrent?: boolean;
+  slots?: import("../core/types").Slot[];
+  existingNames?: string[];
+}) {
   const ui = useUi();
   const source = slots ?? (fromCurrent ? core.slots : undefined);
   const [tplName, setTplName] = useState(name ?? "");
@@ -182,7 +187,7 @@ function TemplateModal({ name, fromCurrent, slots }: { name: string | null; from
     <Modal
       wide
       title={name ? `编辑模板「${name}」` : "新建模板"}
-      desc="每个方块一行名称 + 每行一条子项。保存为用户模板；若与内置模板同名，将优先使用你的版本。"
+      desc="每个方块一行名称 + 每行一条子项。同名模板会覆盖，不会出现两个同名模板。"
       saveText="保存模板"
       footer={
         <button
@@ -218,6 +223,10 @@ function TemplateModal({ name, fromCurrent, slots }: { name: string | null; from
         if (!slots.length) {
           ui.toast("至少保留一个有名字的方块");
           return false;
+        }
+        const isNewName = !name || name.trim() !== n;
+        if (isNewName && existingNames?.includes(n)) {
+          if (!window.confirm(`已有同名模板「${n}」，保存会覆盖它，继续？`)) return false;
         }
         ui.saveUserTemplate({ name: n, slots });
         ui.toast(`已保存模板「${n}」（${slots.length} 个方块）`);
