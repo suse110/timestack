@@ -26,15 +26,17 @@ writeFileSync(
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
+   const todayKey = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
    const ui = new Proxy({ closeModal() {}, go() {} }, { get: (t, k) => t[k] ?? (() => {}) });
    export const cases = {
      App: () => renderToString(createElement(App)),
      Grid: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: false }))),
      GridAsym: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: true }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
-     Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: "2026-12-07", variant: "grid" }))),
-     TodayPlan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: "2026-12-07", variant: "today" }))),
-     TaskRow: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_demo", text: "写周报", categoryId: "dev", plannedDate: "2026-12-07", plannedMin: 840, done: false, createdAt: Date.now() } }))),
+     Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid" }))),
+     TodayPlan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "today" }))),
+     TaskRow: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_demo", text: "写周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: false, createdAt: Date.now() } }))),
+     TaskRowDone: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_done", text: "已完成的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: true, createdAt: Date.now() } }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
@@ -46,10 +48,16 @@ writeFileSync(
      core.load(emptySnapshot());
       core.addTask({ text: "写第3章习题", categoryId: "dev" });
       core.addTask({ text: "给老师发邮件" });
+      const tPlan = core.addTask({ text: "写周报", plannedDate: todayKey, plannedMin: 840, estimateMin: 45 });
+      core.addTask({ text: "复习第 3 章", plannedDate: todayKey, estimateMin: 60 });
      const c = core;
      // 直接操作内部时钟不方便，这里用真实时间快速造几段历史数据
      const now = Date.now();
      const M = 60000;
+     if (tPlan) {
+       core.markTaskDone(tPlan.id);
+       tPlan.actualMs = 50 * M;
+     }
      c.segments.push(
        { id: "a", startMs: now - 180 * M, endMs: now - 120 * M, slotId: "dev", slotName: "核心研发", itemName: "调试排错", sessionId: "S1", note: "排查 DMA 丢包" },
        { id: "b", startMs: now - 120 * M, endMs: now - 110 * M, slotId: "interrupt", slotName: "临时答疑", itemName: "同事答疑", sessionId: "S2", note: "" },
@@ -90,6 +98,16 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "TodayPlan", "TaskRow", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "TodayPlan", "TaskRow", "TaskRowDone", "Reports", "MiniBar"]);
+const expect = [
+  ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
+  ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
+  ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],
+  ["任务行显示实际耗时", m.cases.TaskRowDone().includes("实际"), "TaskRowDone"],
+];
+for (const [name, ok, from] of expect) {
+  console.log(`${ok ? "ok  " : "FAIL"} 文案 / ${name}  (${from})`);
+  if (!ok) failed++;
+}
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

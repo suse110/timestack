@@ -523,5 +523,39 @@ check("Jira 首次导入创建任务", j1.created && j1.task.jiraKey === "TS-1" 
 const j2 = c25.upsertJiraTask({ key: "TS-1", text: "修复蓝牙重连（改）", estimateMin: null, url: "https://x.atlassian.net/browse/TS-1" });
 check("Jira 二次同步更新不重建", !j2.created && j2.task.id === j1.task.id && j2.task.text === "修复蓝牙重连（改）" && j2.task.estimateMin === 45 && c25.tasks.length === 1);
 
+// 27. 完成时冻结实际耗时；后续片段不影响冻结值
+const c27 = new m.TimeStackCore(() => clock);
+c27.load(m.emptySnapshot());
+const t27 = c27.addTask({ text: "冻结时长", categoryId: "dev", plannedDate: "2026-12-02", estimateMin: 30 });
+c27.tapTask(t27.id);
+adv(40);
+c27.markTaskDone(t27.id);
+check("完成时冻结实际耗时", t27.done && t27.actualMs === 40 * MIN);
+c27.segments.push({ id: "R27", startMs: clock, endMs: clock + 10 * MIN, slotId: "dev", slotName: "核心研发", itemName: "冻结时长", sessionId: "S27", note: "", taskId: t27.id });
+check("冻结值不被后续片段改写", c27.taskSpentMs(t27) === 40 * MIN);
+
+// 28. 计划 vs 实际汇总：完成数、超时、估时偏差
+const c28 = new m.TimeStackCore(() => clock);
+c28.load(m.emptySnapshot());
+const p28a = c28.addTask({ text: "计划 A", plannedDate: "2026-12-02", estimateMin: 60 });
+const p28b = c28.addTask({ text: "计划 B", plannedDate: "2026-12-02", estimateMin: 30 });
+c28.addTask({ text: "计划 C", plannedDate: "2026-12-03", estimateMin: 30 });
+c28.markTaskDone(p28a.id);
+p28a.actualMs = 90 * MIN;
+p28b.actualMs = 15 * MIN;
+const s28 = c28.planSummary("2026-12-02", "2026-12-02");
+check("计划汇总只算区间内", s28.planned === 2 && s28.done === 1);
+check("计划汇总超时任务", s28.overtime === 1);
+check(
+  "计划汇总预估与实际",
+  s28.estimateMin === 90 && s28.estimatedActualMs === 105 * MIN && Math.abs(s28.deviation - 1 / 6) < 1e-9,
+  `deviation=${s28.deviation}`,
+);
+
+// 29. 今日容量：08:00–23:00 的剩余清醒时间
+check("14:30 还剩 8h30m", m.remainingWakingMin(new Date(2026, 11, 2, 14, 30).getTime()) === 510);
+check("23:30 剩余为 0", m.remainingWakingMin(new Date(2026, 11, 2, 23, 30).getTime()) === 0);
+check("07:00 按 08:00 起算", m.remainingWakingMin(new Date(2026, 11, 2, 7, 0).getTime()) === 15 * 60);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

@@ -91,12 +91,12 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {task.estimateMin != null && task.estimateMin > 0 && (
         <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
       )}
-      {(task.done || active) && (() => {
-        const actual = c.taskActualMs(task.id);
+      {(() => {
+        const actual = c.taskSpentMs(task);
         if (actual < 60000) return null;
-        const over = task.estimateMin != null && actual > task.estimateMin * 60000;
+        const over = task.estimateMin != null && task.estimateMin > 0 && actual > task.estimateMin * 60000;
         return (
-          <span className={`task-actual${over ? " over" : ""}`} title={over ? "超过预估" : "实际耗时"}>
+          <span className={`task-actual${over ? " over" : ""}`} title={over ? "超过预估" : active ? "实际耗时（进行中）" : "实际耗时"}>
             实际 {fmtActualMs(actual)}
           </span>
         );

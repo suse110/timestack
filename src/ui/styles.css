@@ -2591,6 +2591,7 @@ select.field:focus {
   gap: 12px;
   flex-shrink: 0;
 }
+.kpi-row.four { grid-template-columns: repeat(4, 1fr); }
 .kpi {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -3434,6 +3435,16 @@ select.field:focus {
   font-variant-numeric: tabular-nums;
 }
 .task-actual.over { color: var(--amber); font-weight: 600; }
+.task-cap {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 /* 计划轴：与记录 ribbon 同宽，空心块 = 排了还没做 */
 .plan-strip {
   position: relative;
@@ -3555,7 +3566,7 @@ select.field:focus {
 }
 .task-panel-today { margin: 0 0 10px; }
 .task-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.task-panel-title { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; }
+.task-panel-title { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; flex-wrap: wrap; min-width: 0; }
 .task-panel-tools { display: flex; gap: 6px; }
 .task-tabs { display: flex; gap: 4px; margin: 8px 0; flex-wrap: wrap; }
 .task-tabs button {

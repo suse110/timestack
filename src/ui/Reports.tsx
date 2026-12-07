@@ -2,6 +2,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { DAY, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { fmtActualMs, fmtEstimate } from "../core/plan";
 import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
@@ -71,7 +72,16 @@ export function Reports({ accountId }: { accountId: string }) {
   const isYear = mode === "year";
   const kw = search.trim();
   const noun = MODE_LABEL[mode];
-  const md = toMarkdown(report, false);
+  const planStart = dateKey(range.startMs);
+  const planEnd = dateKey(Math.max(range.startMs, range.endMs - 1));
+  const plan = core.planSummary(planStart, planEnd);
+  const planDeviation =
+    plan.deviation == null ? "" : `${plan.deviation >= 0 ? "+" : ""}${Math.round(plan.deviation * 100)}%`;
+  /** 日报三行以内：完成数 / 预计与实际 / 超时与偏差 */
+  const planLine = plan.planned
+    ? `计划 vs 实际：完成 ${plan.done}/${plan.planned} · 预计 ${fmtEstimate(plan.estimateMin) || "未估"} · 实际 ${fmtActualMs(plan.actualMs)}${plan.overtime ? ` · 超时 ${plan.overtime} 项` : ""}${planDeviation ? ` · 估时偏差 ${planDeviation}` : ""}`
+    : "";
+  const md = [toMarkdown(report, false), planLine].filter(Boolean).join("\n\n");
   const step = mode === "day" ? DAY : mode === "week" ? 7 * DAY : mode === "month" ? 30 * DAY : 365 * DAY;
 
   const copy = (text: string) => {
@@ -85,7 +95,8 @@ export function Reports({ accountId }: { accountId: string }) {
       `${dateKey(range.startMs)} ~ ${endKey}`,
       `总投入 ${fmtDur(report.totalMs)} · 被打断 ${report.interruptCount} 次`,
       ...report.slotTotals.map((s) => `${s.slotName} ${fmtDur(s.ms)}（${Math.round(s.pct * 100)}%）`),
-    ].join("\n");
+      planLine,
+    ].filter(Boolean).join("\n");
   };
 
   /** 洞察页空白处右键：复制区间汇总 / 导出；日柱和备注行有各自的菜单 */
@@ -269,6 +280,45 @@ export function Reports({ accountId }: { accountId: string }) {
       </div>
 
       <div className="reports-body">
+        {plan.planned > 0 && (
+          <div className="box wide plan-audit">
+            <div className="box-title">
+              <span>计划 vs 实际</span>
+              <span className="muted">按计划日期统计 · {planStart}{planStart !== planEnd ? ` ~ ${planEnd}` : ""}</span>
+            </div>
+            <div className="kpi-row four">
+              <div className="kpi">
+                <div className="kpi-label">计划完成</div>
+                <div className="kpi-val">
+                  {plan.done}
+                  <span className="muted">/{plan.planned}</span>
+                </div>
+                <div className="kpi-sub">全部计划 {fmtActualMs(plan.actualMs)} 已记录</div>
+              </div>
+              <div className="kpi">
+                <div className="kpi-label">预计 / 实际</div>
+                <div className="kpi-val">
+                  {fmtEstimate(plan.estimateMin) || "—"}
+                  <span className="muted"> / </span>
+                  {plan.estimatedActualMs >= 60000 ? fmtActualMs(plan.estimatedActualMs) : "—"}
+                </div>
+                <div className="kpi-sub">只算有估时的任务</div>
+              </div>
+              <div className="kpi">
+                <div className="kpi-label">超时任务</div>
+                <div className={`kpi-val ${plan.overtime ? "warn" : ""}`}>{plan.overtime} 项</div>
+                <div className="kpi-sub">实际耗时超过预估</div>
+              </div>
+              <div className="kpi">
+                <div className="kpi-label">估时偏差</div>
+                <div className={`kpi-val ${plan.deviation != null && plan.deviation > 0.2 ? "warn" : ""}`}>
+                  {planDeviation || "—"}
+                </div>
+                <div className="kpi-sub">实际 ÷ 预估 − 1</div>
+              </div>
+            </div>
+          </div>
+        )}
         <div className="box wide">
           <div className="box-title">
             <span>打断复盘</span>

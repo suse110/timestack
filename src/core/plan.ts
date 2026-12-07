@@ -38,3 +38,14 @@ export function fmtEstimate(min?: number | null): string {
 export function fmtActualMs(ms: number): string {
   return fmtEstimate(Math.round(ms / 60000));
 }
+
+/** 清醒时段：08:00–23:00，用于今日容量预警 */
+export const WAKING_START_MIN = 8 * 60;
+export const WAKING_END_MIN = 23 * 60;
+
+/** 今天还剩多少可支配分钟（本地时间）；已过 23:00 返回 0 */
+export function remainingWakingMin(nowMs: number): number {
+  const d = new Date(nowMs);
+  const nowMin = d.getHours() * 60 + d.getMinutes();
+  return Math.max(0, WAKING_END_MIN - Math.max(WAKING_START_MIN, nowMin));
+}

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { Task } from "../core/types";
-import { fmtEstimate, fmtPlanMin } from "../core/plan";
-import { useCore, useUi } from "./hooks";
+import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
+import { dateKey } from "../core/format";
+import { useCore, useNow, useUi } from "./hooks";
 import { TaskRow } from "./TaskRow";
 
 type Tab = "inbox" | "today" | "all";
@@ -10,6 +11,7 @@ type Tab = "inbox" | "today" | "all";
 export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "today" }) {
   const c = useCore();
   const ui = useUi();
+  const nowMs = useNow(30000);
   const [tab, setTab] = useState<Tab>("today");
   const [showDone, setShowDone] = useState(false);
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
@@ -19,6 +21,13 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
   const planned = c.plannedTasks(date);
   const all = c.openTasks();
   const doneToday = c.tasks.filter((t) => t.done && t.plannedDate === date);
+  const estimateMin = c.plannedEstimateMin(date);
+  const actualMs = c.plannedActualMs(date);
+  const isToday = date === dateKey(nowMs);
+  const remainingMin = remainingWakingMin(nowMs);
+  const overbooked = isToday && estimateMin > 0 && estimateMin > remainingMin;
+  const capacityHint =
+    remainingMin <= 0 ? "今天到 23:00 了，排不下" : `今天只剩 ${fmtEstimate(remainingMin)}，可能排不下`;
 
   const groups = [
     ...c.slots.map((s) => ({ key: s.id, name: s.name, accent: s.accent, tasks: c.tasksForCategory(s.id) })),
@@ -74,14 +83,16 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
           <span className="muted">
             {variant === "today"
               ? planned.length
-                ? `${planned.length} 条待办${c.plannedEstimateMin(date) > 0 ? ` · 预计合计 ${fmtEstimate(c.plannedEstimateMin(date))}${c.plannedEstimateMin(date) >= 360 ? "（排得很满）" : ""}` : ""}`
+                ? `${planned.length} 条待办${estimateMin > 0 ? ` · 预计 ${fmtEstimate(estimateMin)}` : ""}${actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""}`
                 : "今天没有计划"
               : [
                   `收件箱 ${inbox.length} · 今日 ${planned.length} · 全部 ${all.length}`,
-                  c.plannedEstimateMin(date) > 0 ? ` · 预计合计 ${fmtEstimate(c.plannedEstimateMin(date))}` : "",
+                  estimateMin > 0 ? ` · 预计合计 ${fmtEstimate(estimateMin)}` : "",
+                  actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : "",
                   planned.length ? ` · 下一件 ${fmtPlanMin(planned[0].plannedMin) || "今天"} ${planned[0].text}` : "",
                 ].join("")}
           </span>
+          {overbooked && <span className="task-cap" title={`今天到 23:00 还剩 ${fmtEstimate(remainingMin) || "0m"}`}>⚠ {capacityHint}</span>}
         </div>
         <div className="task-panel-tools">
           {variant === "grid" && (

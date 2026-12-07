@@ -108,7 +108,11 @@ export class TimeStackCore {
       } else if (typeof plannedMin === "number" && (!Number.isFinite(plannedMin) || plannedMin < 0 || plannedMin > 1439)) {
         plannedMin = null;
       }
-      out.push({ ...t, text: t.text.trim(), categoryId, plannedDate, plannedMin, done: !!t.done });
+      const actualMs =
+        typeof t.actualMs === "number" && Number.isFinite(t.actualMs) && t.actualMs >= 0
+          ? Math.round(t.actualMs)
+          : undefined;
+      out.push({ ...t, text: t.text.trim(), categoryId, plannedDate, plannedMin, actualMs, done: !!t.done });
     }
     return out;
   }
@@ -289,9 +293,60 @@ export class TimeStackCore {
     return ms;
   }
 
+  /** 任务已记录的耗时：完成时冻结过就直接用，否则按片段实时算 */
+  taskSpentMs(task: Task): number {
+    return typeof task.actualMs === "number" ? task.actualMs : this.taskActualMs(task.id);
+  }
+
+  /** 某天计划（含已完成）的实际耗时合计 */
+  plannedActualMs(date: string): number {
+    return this.tasks
+      .filter((t) => t.plannedDate === date)
+      .reduce((s, t) => s + this.taskSpentMs(t), 0);
+  }
+
   /** 某天计划的估时合计（分钟），没估的不计 */
   plannedEstimateMin(date: string): number {
     return this.plannedTasks(date).reduce((s, t) => s + (t.estimateMin ?? 0), 0);
+  }
+
+  /** 计划 vs 实际汇总：计划日期落在 [startDate, endDate] 的任务 */
+  planSummary(startDate: string, endDate: string): {
+    planned: number;
+    done: number;
+    overtime: number;
+    estimateMin: number;
+    estimatedActualMs: number;
+    actualMs: number;
+    deviation: number | null;
+  } {
+    const list = this.tasks.filter(
+      (t) => !!t.plannedDate && t.plannedDate >= startDate && t.plannedDate <= endDate,
+    );
+    let done = 0;
+    let overtime = 0;
+    let estimateMin = 0;
+    let estimatedActualMs = 0;
+    let actualMs = 0;
+    for (const t of list) {
+      const spent = this.taskSpentMs(t);
+      if (t.done) done++;
+      actualMs += spent;
+      if (t.estimateMin != null && t.estimateMin > 0) {
+        estimateMin += t.estimateMin;
+        estimatedActualMs += spent;
+        if (spent > t.estimateMin * 60000) overtime++;
+      }
+    }
+    return {
+      planned: list.length,
+      done,
+      overtime,
+      estimateMin,
+      estimatedActualMs,
+      actualMs,
+      deviation: estimateMin > 0 && estimatedActualMs > 0 ? estimatedActualMs / (estimateMin * 60000) - 1 : null,
+    };
   }
 
   /** Jira 工单导入/更新：按 jiraKey 去重；标题与估时跟随 Jira，工单链接放备注 */
@@ -403,6 +458,8 @@ export class TimeStackCore {
     }
     task.done = true;
     task.doneAt = this.now();
+    // 完成即冻结实际耗时：之后历史片段即使被清理，计划 vs 实际仍可复盘
+    task.actualMs = Math.round(this.taskActualMs(id));
     this.emit();
     return task;
   }
