@@ -19,6 +19,12 @@ export interface SubItem {
   plannedMin?: number | null;
 }
 
+/** 每周重复：weekdays 用 ISO 编号，1=周一 … 7=周日 */
+export interface TaskRecur {
+  kind: "weekly";
+  weekdays: number[];
+}
+
 export interface Task {
   id: string;
   text: string;
@@ -34,6 +40,12 @@ export interface Task {
   estimateMin?: number | null;
   /** 完成后冻结的实际耗时（毫秒）；未完成或用旧数据时按片段实时算 */
   actualMs?: number;
+  /** 到点提醒：false = 手动关闭；未设置且排了时间则默认开启 */
+  remind?: boolean;
+  /** 最近一次提醒发出的实际时间；用于跨重启去重 */
+  remindedAt?: number;
+  /** 每周重复：完成时自动生成下一条 */
+  recur?: TaskRecur;
   /** Jira 工单 key（如 ABC-123）；只读导入的任务才有 */
   jiraKey?: string;
   done: boolean;

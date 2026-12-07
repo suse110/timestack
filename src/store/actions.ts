@@ -146,7 +146,10 @@ export function markTaskDoneAction(core: TimeStackCore, ui: UiApi, taskId: strin
   const task = core.markTaskDone(taskId);
   if (task) {
     sfx.done();
-    ui.toast(`已完成「${task.text}」`);
+    const next = task.recur
+      ? core.tasks.find((t) => !t.done && t.text === task.text && t.plannedDate)
+      : null;
+    ui.toast(next?.plannedDate ? `已完成「${task.text}」，下次 ${next.plannedDate}` : `已完成「${task.text}」`);
   }
   return task;
 }

@@ -529,6 +529,18 @@ fn companion_appusage(
     companion::broadcast_aux(&registry, &account_id, payload)
 }
 
+/// 到点提醒横幅：一次性推送，不覆盖手机主状态，也不留到下次连接
+#[tauri::command]
+fn companion_remind(
+    window: tauri::WebviewWindow,
+    registry: State<'_, CompanionRegistry>,
+    account_id: String,
+    payload: String,
+) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
+    companion::broadcast_once(&registry, &account_id, payload)
+}
+
 /// Jira Cloud 只读导入：拉「分配给我的」未完成工单。token 只在本次请求内使用，不落盘。
 #[derive(serde::Deserialize)]
 pub struct JiraConfig {
@@ -1116,7 +1128,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state, companion_appusage, companion_clients, companion_peers, jira_sync,
+            companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
             account_delete, accounts_bootstrap,

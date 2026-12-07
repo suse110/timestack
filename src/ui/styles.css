@@ -3435,6 +3435,18 @@ select.field:focus {
   font-variant-numeric: tabular-nums;
 }
 .task-actual.over { color: var(--amber); font-weight: 600; }
+.task-recur { flex-shrink: 0; font-size: 10px; color: var(--text-dim); white-space: nowrap; }
+.task-remind { flex-shrink: 0; font-size: 10px; opacity: 0.8; }
+.task-overdue {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-amber-bg);
+  color: var(--accent-amber-text);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .task-cap {
   flex-shrink: 0;
   padding: 1px 7px;
@@ -3589,3 +3601,46 @@ select.field:focus {
 .task-done-toggle { margin-top: 6px; }
 .task-row.done { opacity: 0.55; }
 .task-row.done .task-name { text-decoration: line-through; }
+/* 本周视图：7 列可拖拽改日期；拖到哪列就排到哪一天，原计划时间保留 */
+.week-wrap { display: flex; flex-direction: column; gap: 8px; }
+.week-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); }
+.week-range { font-family: var(--mono); }
+.week-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
+.week-board { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.week-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 110px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  transition: border-color 0.12s, background 0.12s;
+}
+.week-col.today { border-color: var(--accent-green-line); }
+.week-col.over { border-color: var(--run); background: var(--accent-green-bg); }
+.week-col-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-size: 10.5px; color: var(--text-dim); }
+.week-col-head b { font-size: 11px; color: var(--text); }
+.week-col-head span { font-family: var(--mono); }
+.week-col-body { display: flex; flex-direction: column; gap: 4px; min-height: 70px; }
+.week-task {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  font-size: 10.5px;
+  cursor: grab;
+  overflow: hidden;
+}
+.week-task:hover { border-color: var(--line-strong); }
+.week-task.overdue { border-color: var(--accent-amber-line); }
+.week-task-time { flex-shrink: 0; font-family: var(--mono); color: var(--text-muted); }
+.week-task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.week-task-est { flex-shrink: 0; color: var(--text-dim); }
+.week-task-badge { flex-shrink: 0; color: var(--text-dim); }
+.week-task-badge.warn { color: var(--accent-amber-text); font-weight: 600; }
+.week-hint { font-size: 10.5px; color: var(--text-muted); }

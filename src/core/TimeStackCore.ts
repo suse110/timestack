@@ -9,10 +9,12 @@ import {
   SubItem,
   TapResult,
   Task,
+  TaskRecur,
   UNCATEGORIZED_ID,
   UNCATEGORIZED_NAME,
 } from "./types";
-import { MIN, fmtClock } from "./format";
+import { MIN, dateKey, fmtClock } from "./format";
+import { isTaskOverdueAt, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
 import { countInterrupts } from "./insight";
 
 export const uid = (prefix = ""): string =>
@@ -112,7 +114,32 @@ export class TimeStackCore {
         typeof t.actualMs === "number" && Number.isFinite(t.actualMs) && t.actualMs >= 0
           ? Math.round(t.actualMs)
           : undefined;
-      out.push({ ...t, text: t.text.trim(), categoryId, plannedDate, plannedMin, actualMs, done: !!t.done });
+      const recur =
+        t.recur?.kind === "weekly" && Array.isArray(t.recur.weekdays)
+          ? (() => {
+              const days = [...new Set(t.recur!.weekdays.filter((n) => Number.isInteger(n) && n >= 1 && n <= 7))].sort(
+                (a, b) => a - b,
+              );
+              return days.length ? ({ kind: "weekly", weekdays: days } as TaskRecur) : undefined;
+            })()
+          : undefined;
+      const remind = t.remind === false ? false : undefined;
+      const remindedAt =
+        typeof t.remindedAt === "number" && Number.isFinite(t.remindedAt) && t.remindedAt > 0
+          ? Math.round(t.remindedAt)
+          : undefined;
+      out.push({
+        ...t,
+        text: t.text.trim(),
+        categoryId,
+        plannedDate,
+        plannedMin,
+        actualMs,
+        recur,
+        remind,
+        remindedAt,
+        done: !!t.done,
+      });
     }
     return out;
   }
@@ -393,18 +420,23 @@ export class TimeStackCore {
     plannedDate?: string;
     plannedMin?: number | null;
     estimateMin?: number;
+    recur?: TaskRecur;
   }): Task | null {
     const text = input.text.trim();
     if (!text) return null;
     const categoryId = input.categoryId && this.getSlot(input.categoryId) ? input.categoryId : null;
+    const recurDate = input.recur && input.plannedDate === undefined
+      ? nextWeekdayOnOrAfter(input.recur.weekdays, dateKey(this.now())) ?? undefined
+      : input.plannedDate;
     const existing = this.tasks.find((t) => !t.done && t.text === text);
     if (existing) {
       if (categoryId) existing.categoryId = categoryId;
-      if (input.plannedDate !== undefined) {
-        existing.plannedDate = input.plannedDate;
+      if (recurDate !== undefined) {
+        existing.plannedDate = recurDate;
         existing.plannedMin = input.plannedMin ?? null;
       }
       if (input.estimateMin !== undefined) existing.estimateMin = input.estimateMin;
+      if (input.recur !== undefined) existing.recur = input.recur;
       if (input.note) existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
       this.emit();
       return existing;
@@ -414,15 +446,71 @@ export class TimeStackCore {
       text,
       note: input.note || undefined,
       categoryId,
-      plannedDate: input.plannedDate,
-      plannedMin: input.plannedDate ? input.plannedMin ?? null : undefined,
+      plannedDate: recurDate,
+      plannedMin: recurDate ? input.plannedMin ?? null : undefined,
       estimateMin: input.estimateMin,
+      recur: input.recur,
       done: false,
       createdAt: this.now(),
     };
     this.tasks.push(task);
     this.emit();
     return task;
+  }
+
+  /** 任务是否已过计划时间（当天排了点则给 5 分钟缓冲；正在计时的不算逾期） */
+  isTaskOverdue(task: Task, nowMs = this.now()): boolean {
+    if (this.active?.taskId === task.id) return false;
+    return isTaskOverdueAt(task, nowMs);
+  }
+
+  /** 到点提醒是否开启：排了时间且没被手动关掉 */
+  taskReminderOn(task: Task): boolean {
+    return reminderEnabled(task);
+  }
+
+  /** 开关到点提醒：开着就不写字段（默认），关掉写 false */
+  setTaskReminder(id: string, on: boolean): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (on) delete task.remind;
+    else task.remind = false;
+    this.emit();
+    return true;
+  }
+
+  /** 记录提醒已发，跨重启不再重复提醒同一计划 */
+  markTaskReminded(id: string, atMs = this.now()): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    task.remindedAt = Math.round(atMs);
+    this.emit();
+    return true;
+  }
+
+  /** 开启/取消每周重复；开启时没排日期就排到最近一次 */
+  setTaskRecur(id: string, recur: TaskRecur | null): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (!recur) {
+      delete task.recur;
+      this.emit();
+      return true;
+    }
+    const days = [...new Set(recur.weekdays.filter((n) => Number.isInteger(n) && n >= 1 && n <= 7))].sort(
+      (a, b) => a - b,
+    );
+    if (!days.length) return false;
+    task.recur = { kind: "weekly", weekdays: days };
+    if (!task.plannedDate) {
+      const next = nextWeekdayOnOrAfter(days, dateKey(this.now()));
+      if (next) {
+        task.plannedDate = next;
+        task.plannedMin = null;
+      }
+    }
+    this.emit();
+    return true;
   }
 
   setTaskCategory(id: string, categoryId: string | null): boolean {
@@ -460,6 +548,27 @@ export class TimeStackCore {
     task.doneAt = this.now();
     // 完成即冻结实际耗时：之后历史片段即使被清理，计划 vs 实际仍可复盘
     task.actualMs = Math.round(this.taskActualMs(id));
+    // 每周重复：完成这一条时生成下一周的同一天；今天或更早的任务从明天开始找
+    if (task.recur?.weekdays.length) {
+      const todayKey = dateKey(this.now());
+      const base = task.plannedDate && task.plannedDate > todayKey ? task.plannedDate : todayKey;
+      const nextDate = nextOccurrenceKey(task.recur.weekdays, base);
+      const dup =
+        !!nextDate &&
+        this.tasks.some((t) => !t.done && t.text === task.text && t.plannedDate === nextDate);
+      if (nextDate && !dup) {
+        this.tasks.push({
+          ...task,
+          id: uid("tk_"),
+          plannedDate: nextDate,
+          done: false,
+          doneAt: undefined,
+          actualMs: undefined,
+          remindedAt: undefined,
+          createdAt: this.now(),
+        });
+      }
+    }
     this.emit();
     return task;
   }

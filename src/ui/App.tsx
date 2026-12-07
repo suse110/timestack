@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { core, getStorageError, initStore } from "../store";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
-import { fmtPlanMin } from "../core/plan";
+import { fmtPlanMin, fmtRecur, taskPlanStartMs } from "../core/plan";
 import { parseCaptureInput } from "../core/capture";
 import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
@@ -765,6 +765,45 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
     lastLongRun.current = 0;
   }, [activeItem?.itemName, activeItem?.slotId, activeItem?.startMs]);
 
+  // 任务到点提醒：排了时间、没完成、没手动关掉，到点后 1 小时内提醒一次。
+  // 桌面走系统通知 + 界面提示；手机走 companion 辅助通道的横幅，不占主状态槽。
+  useEffect(() => {
+    if (!ready) return;
+    const nowMs = now;
+    const today = dateKey(nowMs);
+    const REMIND_WINDOW_MS = 60 * 60_000;
+    const due = core.openTasks().filter((t) => {
+      if (t.id === core.active?.taskId) return false;
+      if (t.plannedDate !== today || !core.taskReminderOn(t)) return false;
+      const start = taskPlanStartMs(t);
+      if (start == null || nowMs < start || nowMs - start > REMIND_WINDOW_MS) return false;
+      return !(typeof t.remindedAt === "number" && t.remindedAt >= start);
+    });
+    if (!due.length) return;
+    for (const t of due) core.markTaskReminded(t.id, nowMs);
+    const label = (t: (typeof due)[number]) => `${fmtPlanMin(t.plannedMin)} ${t.text}`.trim();
+    const body =
+      due.length === 1
+        ? `到点了：${label(due[0])}`
+        : `${due.length} 个任务到点：${due.slice(0, 3).map(label).join(" · ")}${due.length > 3 ? " …" : ""}`;
+    ui.toast(body);
+    if (!host && "__TAURI_INTERNALS__" in window) {
+      void import("@tauri-apps/plugin-notification")
+        .then(({ sendNotification }) => sendNotification({ title: "TimeStack · 到点了", body }))
+        .catch(() => {});
+    }
+    if (isTauri()) {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) =>
+          invoke("companion_remind", {
+            accountId,
+            payload: JSON.stringify({ type: "remind", title: "TimeStack 提醒", body }),
+          }),
+        )
+        .catch(() => {});
+    }
+  }, [now, ready, host, accountId]);
+
   // 状态广播：每次变化把「运行中任务 + 挂起栈」推给迷你条窗口与手机外屏；
   // 迷你条/手机都只是显示器，不持状态不落盘，避免互相覆盖
   useEffect(() => {
@@ -900,6 +939,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               }
             : null,
           tasks: core.openTasks()
+            // 手机只显示「今天 + 逾期 + 收件箱」，未来排期留给桌面周视图，避免列表越滚越长
+            .filter((t) => !t.plannedDate || t.plannedDate <= dateKey(Date.now()))
             .slice()
             .sort((a, b) => {
               const am = a.plannedMin;
@@ -917,6 +958,10 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               categoryName: t.categoryId ? core.getSlot(t.categoryId)?.name ?? "未分类" : "收件箱",
               plannedDate: t.plannedDate,
               plannedMin: t.plannedMin,
+              estimateMin: t.estimateMin ?? null,
+              remind: core.taskReminderOn(t),
+              overdue: core.isTaskOverdue(t),
+              recurText: fmtRecur(t.recur),
             })),
           stack: core.stack.map((e) => ({
             slotId: e.slotId,
@@ -1102,6 +1147,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         plannedDate: parsed.plannedDate,
         plannedMin: parsed.plannedMin,
         estimateMin: parsed.estimateMin,
+        recur: parsed.recur,
       });
       if (!task) {
         toast("添加失败，请重试");
@@ -1111,6 +1157,10 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       const slot = task.categoryId ? core.getSlot(task.categoryId) : undefined;
       if (task.plannedDate === dateKey(Date.now())) {
         toast(task.plannedMin != null ? `已排进今日 ${fmtPlanMin(task.plannedMin)}：${task.text}` : `已排进今日：${task.text}`);
+      } else if (task.plannedDate) {
+        toast(
+          `已排到 ${task.plannedDate}${task.plannedMin != null ? ` ${fmtPlanMin(task.plannedMin)}` : ""}${task.recur ? `（${fmtRecur(task.recur)}）` : ""}：${task.text}`,
+        );
       } else if (slot) {
         toast(`已归类到「${slot.name}」：${task.text}`);
       } else {

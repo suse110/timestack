@@ -557,5 +557,106 @@ check("14:30 还剩 8h30m", m.remainingWakingMin(new Date(2026, 11, 2, 14, 30).g
 check("23:30 剩余为 0", m.remainingWakingMin(new Date(2026, 11, 2, 23, 30).getTime()) === 0);
 check("07:00 按 08:00 起算", m.remainingWakingMin(new Date(2026, 11, 2, 7, 0).getTime()) === 15 * 60);
 
+// 30. 自然语言日期：明天 / 周五 / 下周一 / 12-09 / 12月9日
+const TODAY = "2026-12-07"; // 周一
+check("明天", m.resolveNaturalDate("明天", TODAY) === "2026-12-08");
+check("后天", m.resolveNaturalDate("后天", TODAY) === "2026-12-09");
+check("周五", m.resolveNaturalDate("周五", TODAY) === "2026-12-11");
+check("下周一", m.resolveNaturalDate("下周一", TODAY) === "2026-12-14");
+check("12-09", m.resolveNaturalDate("12-09", TODAY) === "2026-12-09");
+check("12月9日", m.resolveNaturalDate("12月9日", TODAY) === "2026-12-09");
+check("过去的日期滚到明年", m.resolveNaturalDate("01-05", TODAY) === "2027-01-05");
+check("非日期词不误伤", m.resolveNaturalDate("第 3 章", TODAY) === null);
+
+const d1 = m.parseCaptureInput("1 写周报 明天 14:00 ~30m #重要", slots25, TODAY);
+check(
+  "日期 + 时间 + 估时 + 备注共存",
+  d1.ok &&
+    d1.text === "写周报" &&
+    d1.plannedDate === "2026-12-08" &&
+    d1.plannedMin === 840 &&
+    d1.estimateMin === 30 &&
+    d1.note === "重要",
+);
+const d2 = m.parseCaptureInput("1 交材料 12-09", slots25, TODAY);
+check("日期词在后也能排期", d2.ok && d2.text === "交材料" && d2.plannedDate === "2026-12-09" && d2.plannedMin == null);
+const d3 = m.parseCaptureInput("1 健身 每周五 20:00", slots25, TODAY);
+check(
+  "每周重复 + 时间",
+  d3.ok &&
+    d3.text === "健身" &&
+    d3.recur?.kind === "weekly" &&
+    d3.recur.weekdays[0] === 5 &&
+    d3.plannedDate === "2026-12-11" &&
+    d3.plannedMin === 1200,
+);
+const d4 = m.parseCaptureInput("1 健身 每周五", slots25, TODAY);
+check("只写每周重复时排到最近一次", d4.ok && d4.recur?.weekdays[0] === 5 && d4.plannedDate === "2026-12-11");
+
+// 31. 逾期判断：跨日 / 当天超过开始时间 + 5 分钟 / 没排点不算
+const at1410 = new Date(2026, 11, 7, 14, 10).getTime();
+check(
+  "当天过了计划时间标逾期",
+  m.isTaskOverdueAt({ plannedDate: "2026-12-07", plannedMin: 840, done: false }, at1410),
+);
+check(
+  "计划时间未到不逾期",
+  !m.isTaskOverdueAt({ plannedDate: "2026-12-07", plannedMin: 900, done: false }, at1410),
+);
+check(
+  "昨天没做算逾期",
+  m.isTaskOverdueAt({ plannedDate: "2026-12-06", plannedMin: 840, done: false }, at1410),
+);
+check(
+  "只排日期不排点当天不逾期",
+  !m.isTaskOverdueAt({ plannedDate: "2026-12-07", plannedMin: null, done: false }, at1410),
+);
+
+// 32. 每周重复：完成时克隆下一条，保留时间/估时/分类
+const c32 = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());
+c32.load(m.emptySnapshot());
+const rec = c32.addTask({
+  text: "周报",
+  categoryId: "dev",
+  plannedDate: "2026-12-11",
+  plannedMin: 600,
+  estimateMin: 60,
+  recur: { kind: "weekly", weekdays: [5] },
+});
+c32.markTaskDone(rec.id);
+const recNext = c32.tasks.find((t) => !t.done && t.text === "周报");
+check(
+  "完成后生成下一条",
+  !!recNext &&
+    recNext.id !== rec.id &&
+    recNext.plannedDate === "2026-12-18" &&
+    recNext.plannedMin === 600 &&
+    recNext.estimateMin === 60 &&
+    recNext.categoryId === "dev" &&
+    recNext.recur?.weekdays[0] === 5,
+);
+check("原任务保持完成", rec.done && rec.plannedDate === "2026-12-11");
+const recPast = c32.addTask({
+  text: "过期周报",
+  plannedDate: "2026-12-04",
+  plannedMin: 600,
+  recur: { kind: "weekly", weekdays: [5] },
+});
+c32.markTaskDone(recPast.id);
+check("过期任务的下一条排到最近一次", c32.tasks.some((t) => !t.done && t.text === "过期周报" && t.plannedDate === "2026-12-11"));
+
+// 33. 提醒开关与每周文案
+const c33 = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());
+c33.load(m.emptySnapshot());
+const rem = c33.addTask({ text: "打电话", plannedDate: "2026-12-07", plannedMin: 600 });
+check("排了时间默认提醒", c33.taskReminderOn(rem));
+c33.setTaskReminder(rem.id, false);
+check("手动关闭提醒", !c33.taskReminderOn(rem));
+c33.setTaskReminder(rem.id, true);
+check("重新开启提醒", c33.taskReminderOn(rem));
+check("每周文案", m.fmtRecur({ weekdays: [1, 3, 5] }) === "每周一、三、五");
+check("本周一", m.startOfWeekKey("2026-12-09") === "2026-12-07");
+check("下一次周五", m.nextOccurrenceKey([5], "2026-12-07") === "2026-12-11");
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

@@ -750,6 +750,15 @@ pub fn broadcast_aux(registry: &CompanionRegistry, account_id: &str, payload: St
     Ok(())
 }
 
+/// 一次性推送：只发给当前在线的手机，不写入 latest/aux，避免新连接收到过期提醒
+pub fn broadcast_once(registry: &CompanionRegistry, account_id: &str, payload: String) -> Result<(), String> {
+    let Some(inst) = registry.find(account_id) else {
+        return Ok(());
+    };
+    fanout(&inst, payload);
+    Ok(())
+}
+
 /// 某个账号当前在线的手机 IP（去重、排序）
 pub fn clients_peers(registry: &CompanionRegistry, account_id: &str) -> Vec<String> {
     registry

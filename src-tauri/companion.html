@@ -24,6 +24,20 @@
       #conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: block; }
       #conn.on i { background: var(--run); }
       #conn.off { cursor: pointer; }
+      #reminder {
+        position: fixed; left: 10px; right: 10px; top: 10px; z-index: 30;
+        display: flex; align-items: flex-start; gap: 8px;
+        padding: 10px 12px; border-radius: 10px;
+        background: #1d2530; border: 1px solid #3a4757;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      }
+      #reminder[hidden] { display: none; }
+      #reminder b { flex-shrink: 0; font-size: 12px; color: var(--amber); }
+      #reminder span { flex: 1; min-width: 0; font-size: 12px; line-height: 1.4; color: var(--text); word-break: break-all; }
+      #reminder button {
+        flex-shrink: 0; width: 22px; height: 22px; border: 0; border-radius: 6px;
+        background: var(--chip); color: var(--dim); font-size: 14px; cursor: pointer;
+      }
       .tab-page { display: none; }
       .tab-page.active { display: block; }
       main { display: flex; flex-direction: column; padding: 18px 24px 6px; gap: 10px; }
@@ -395,6 +409,12 @@
       </div>
     </div>
 
+    <div id="reminder" hidden>
+      <b id="r-title">TimeStack 提醒</b>
+      <span id="r-body"></span>
+      <button id="r-close" title="关闭">×</button>
+    </div>
+
     <div id="tab-panel" class="tab-page active">
       <main id="main">
         <div id="slot">TIMESTACK</div>
@@ -407,7 +427,7 @@
         <button id="qabtn" title="加入任务">＋</button>
       </div>
       <div id="taskcard">
-        <div id="taskhead">任务 <span id="taskcount"></span></div>
+        <div id="taskhead">今日任务 <span id="taskcount"></span></div>
         <div id="tasklist"></div>
       </div>
       <div id="board"></div>
@@ -635,13 +655,31 @@
         renderPanel(Date.now());
       }
       // 手机任务列表：桌面下发的 openTasks，可直接开始/完成
+      function localDateKey(ms) {
+        const d = new Date(ms);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      }
+      function fmtMinShort(min) {
+        if (typeof min !== "number" || min <= 0) return "";
+        const h = Math.floor(min / 60);
+        const m = min % 60;
+        return h ? `${h}h${m ? `${m}m` : ""}` : `${m}m`;
+      }
+      function fmtTaskDay(dateStr) {
+        if (!dateStr) return "";
+        if (dateStr === localDateKey(Date.now())) return "今天";
+        const d = new Date(`${dateStr}T00:00:00`);
+        if (Number.isNaN(d.getTime())) return dateStr;
+        return `${d.getMonth() + 1}-${d.getDate()}`;
+      }
       function fmtTaskTime(t) {
+        const day = fmtTaskDay(t.plannedDate);
         if (typeof t.plannedMin === "number") {
           const h = String(Math.floor(t.plannedMin / 60)).padStart(2, "0");
           const m = String(t.plannedMin % 60).padStart(2, "0");
-          return `${h}:${m}`;
+          return day ? `${day} ${h}:${m}` : `${h}:${m}`;
         }
-        return t.plannedDate ? "今天" : "";
+        return day;
       }
       function renderTasks() {
         const card = $("taskcard");
@@ -670,7 +708,15 @@
           const b = document.createElement("b");
           b.textContent = t.text;
           const small = document.createElement("small");
-          const meta = [t.id === activeId ? "● 进行中" : "", t.categoryName || "收件箱", fmtTaskTime(t)].filter(Boolean);
+          const meta = [
+            t.id === activeId ? "● 进行中" : "",
+            t.categoryName || "收件箱",
+            fmtTaskTime(t),
+            t.estimateMin ? `~${fmtMinShort(t.estimateMin)}` : "",
+            t.recurText || "",
+            t.overdue ? "逾期" : "",
+            t.remind ? "🔔" : "",
+          ].filter(Boolean);
           small.textContent = meta.join(" · ");
           main.appendChild(b);
           main.appendChild(small);
@@ -1822,6 +1868,7 @@
           try {
             const data = JSON.parse(ev.data);
             if (data.type === "appusage") { appInfo = data; renderStats(); return; }
+            if (data.type === "remind") { showReminder(data); return; }
             st = data;
             if (optimistic) {
               const authoritative = st.active && optimistic.slotId && st.active.slotId === optimistic.slotId;
@@ -1833,6 +1880,18 @@
           } catch (e) {}
         };
       }
+      let reminderTimer = 0;
+      function showReminder(data) {
+        const box = $("reminder");
+        if (!box) return;
+        $("r-title").textContent = data.title || "TimeStack 提醒";
+        $("r-body").textContent = data.body || "";
+        box.hidden = false;
+        clearTimeout(reminderTimer);
+        reminderTimer = setTimeout(() => { box.hidden = true; }, 15000);
+      }
+      const reminderClose = $("r-close");
+      if (reminderClose) reminderClose.onclick = () => { $("reminder").hidden = true; };
       setInterval(render, 1000);
       void boot();
     </script>

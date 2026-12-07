@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { dateKey } from "../core/format";
-import { fmtActualMs, fmtEstimate, fmtPlanMin } from "../core/plan";
+import { fmtActualMs, fmtEstimate, fmtPlanMin, fmtRecur, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
 import { deleteTaskAction, markTaskDoneAction, tapTaskAction } from "../store/actions";
 import { useCore, useUi, type CtxItem } from "./hooks";
@@ -13,6 +13,8 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const today = dateKey(Date.now());
   const planDate = task.plannedDate ?? today;
   const active = c.active?.taskId === task.id;
+  const overdue = c.isTaskOverdue(task);
+  const remindOn = c.taskReminderOn(task);
 
   const saveTime = (value: string) => {
     setEditingTime(false);
@@ -40,6 +42,17 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       { label: "今天做（不排点）", fn: () => c.planTask(task.id, today, null) },
     ];
     if (task.plannedDate) items.push({ label: "移出今日计划", fn: () => c.planTask(task.id, null) });
+    const weekday = task.recur?.weekdays[0] ?? isoWeekdayOfKey(task.plannedDate ?? today);
+    items.push({
+      label: task.recur ? "取消每周重复" : "设为每周重复",
+      fn: () => c.setTaskRecur(task.id, task.recur ? null : { kind: "weekly", weekdays: [weekday] }),
+    });
+    if (typeof task.plannedMin === "number") {
+      items.push({
+        label: remindOn ? "关闭到点提醒" : "开启到点提醒",
+        fn: () => c.setTaskReminder(task.id, !remindOn),
+      });
+    }
     items.push("sep", { label: "删除任务", danger: true, fn: () => deleteTaskAction(c, ui, task.id) });
     ui.openCtx(e.clientX, e.clientY, task.text, items);
   };
@@ -91,6 +104,11 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {task.estimateMin != null && task.estimateMin > 0 && (
         <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
       )}
+      {task.recur && (
+        <span className="task-recur" title={fmtRecur(task.recur)}>↻ {fmtRecur(task.recur)}</span>
+      )}
+      {remindOn && <span className="task-remind" title="到点提醒">🔔</span>}
+      {overdue && <span className="task-overdue" title="已过计划时间">逾期</span>}
       {(() => {
         const actual = c.taskSpentMs(task);
         if (actual < 60000) return null;
