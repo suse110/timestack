@@ -18,7 +18,7 @@ import { Modals, type ModalState } from "./Modals";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
-import { longPressSlot, tapItemSlot, tapSlot } from "../store/actions";
+import { longPressSlot, markTaskDoneAction, tapItemSlot, tapSlot, tapTaskAction } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 import { PALETTE, item } from "../core/defaults";
@@ -373,12 +373,14 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   useEffect(() => {
     if (host || !ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void) | undefined;
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen("quick-stop", () => {
+    void import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) => {
+        const current = getCurrentWebviewWindow();
+        const listen = current.listen.bind(current) as typeof import("@tauri-apps/api/event").listen;
+        return listen("quick-stop", () => {
           if (core.active) tapSlot(core, ui, core.active.slotId);
-        }),
-      )
+        });
+      })
       .then((fn) => {
         unlisten = fn;
       });
@@ -390,15 +392,17 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   useEffect(() => {
     if (host || !ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisten: (() => void)[] = [];
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        Promise.all([
+    void import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) => {
+        const current = getCurrentWebviewWindow();
+        const listen = current.listen.bind(current) as typeof import("@tauri-apps/api/event").listen;
+        return Promise.all([
           listen<{ slotId?: string; itemName?: string }>("mini-start", (e) => {
             const { slotId, itemName } = e.payload ?? {};
             if (slotId && itemName) tapItemSlot(core, ui, slotId, itemName);
           }),
-        ]),
-      )
+        ]);
+      })
       .then((fns) => {
         unlisten = fns;
       });
@@ -425,9 +429,11 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     let unlisteners: (() => void)[] = [];
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        Promise.all([
+    void import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) => {
+        const current = getCurrentWebviewWindow();
+        const listen = current.listen.bind(current) as typeof import("@tauri-apps/api/event").listen;
+        return Promise.all([
           // 手机上的停止按钮：Rust 只发给该账号自己的窗口，所以家人窗口也要处理
           listen("companion-stop", () => {
             if (core.active) tapSlot(core, ui, core.active.slotId);
@@ -450,6 +456,13 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
             if (!slotId || !itemId) return;
             if (!core.setCurrentItemIndex(slotId, itemId)) return;
             tapSlot(core, ui, slotId);
+          }),
+          // 手机任务列表：开始/停止任务、完成任务
+          listen<{ taskId: string }>("companion-tap-task", (e) => {
+            if (e.payload?.taskId) tapTaskAction(core, ui, e.payload.taskId);
+          }),
+          listen<{ taskId: string }>("companion-done-task", (e) => {
+            if (e.payload?.taskId) markTaskDoneAction(core, ui, e.payload.taskId);
           }),
           // 手机上下滑 = 桌面滚轮切子项
           listen<{ slotId: string; delta: number }>("companion-browse", (e) => {
@@ -692,20 +705,26 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
             const name = e.payload;
             if (typeof name === "string" && name) applyTemplateRef.current(name, true);
           }),
-          // 手机设置页：主题/音效等改动写回桌面（持久化走 settings effect）
+          // 手机设置页：只接受手机专属设置；主题/音效仅主人账号可改
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
             const { key, value } = e.payload ?? {};
             if (!key) return;
             if (key.startsWith("companion.")) {
-              // 手机端的外屏专属设置（列数/按住停止时长等）合入嵌套字段
               const sub = key.slice("companion.".length);
+              if (!["columns", "stopHoldMs", "startHoldMs", "gestures"].includes(sub)) return;
               setSettings((prev) => ({ ...prev, companion: { ...prev.companion, [sub]: value } }));
-            } else {
+              return;
+            }
+            if (key === "enabledTemplates" && Array.isArray(value)) {
+              setSettings((prev) => ({ ...prev, enabledTemplates: value.map(String) }));
+              return;
+            }
+            if (!host && (key === "theme" || key === "sound")) {
               setSettings((prev) => ({ ...prev, [key]: value } as Settings));
             }
           }),
-        ]),
-      )
+        ]);
+      })
       .then((fns) => {
         unlisteners = fns;
       });
@@ -872,10 +891,30 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 slotId: core.active.slotId,
                 slotName: core.active.slotName,
                 itemName: core.active.itemName,
+                taskId: core.active.taskId,
                 startMs: core.active.startMs,
                 accumulatedMs: core.active.accumulatedMs,
               }
             : null,
+          tasks: core.openTasks()
+            .slice()
+            .sort((a, b) => {
+              const am = a.plannedMin;
+              const bm = b.plannedMin;
+              const aHas = typeof am === "number";
+              const bHas = typeof bm === "number";
+              if (aHas !== bHas) return aHas ? -1 : 1;
+              if (aHas && bHas && am !== bm) return am - bm;
+              return a.createdAt - b.createdAt;
+            })
+            .map((t) => ({
+              id: t.id,
+              text: t.text,
+              categoryId: t.categoryId,
+              categoryName: t.categoryId ? core.getSlot(t.categoryId)?.name ?? "未分类" : "收件箱",
+              plannedDate: t.plannedDate,
+              plannedMin: t.plannedMin,
+            })),
           stack: core.stack.map((e) => ({
             slotId: e.slotId,
             itemName: e.itemName,
@@ -1342,6 +1381,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const ui = useUi();
+  const canDesktopSettings = !host && accountId === OWNER_ID;
 
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -1440,9 +1480,10 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </label>
             </div>
           )}
-          <div className="field">
-            主题
-            <div className="theme-row">
+          {canDesktopSettings && (
+            <div className="field">
+              主题
+              <div className="theme-row">
               {(
                 [
                   { id: "graphite", label: "石墨", dots: ["#17191c", "#23272f", "#3fb97c"] },
@@ -1465,11 +1506,14 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                 </button>
               ))}
             </div>
-          </div>
-          <label className="chk">
-            <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
-            操作音效
-          </label>
+            </div>
+          )}
+          {canDesktopSettings && (
+            <label className="chk">
+              <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
+              操作音效
+            </label>
+          )}
           <label className="chk">
             <input
               type="checkbox"

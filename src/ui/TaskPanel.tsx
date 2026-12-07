@@ -26,7 +26,6 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
   const empty = (msg: string) => (
     <div className="task-empty">
       <span>{msg}</span>
-      <button className="mini" onClick={() => ui.focusQuickAdd()}>去加任务</button>
     </div>
   );
 

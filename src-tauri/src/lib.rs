@@ -281,10 +281,11 @@ fn db_load(
         .optional()
         .map_err(|e| e.to_string())?
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({ "active": null, "stack": [], "sessionSeq": 0 }));
+        .unwrap_or_else(|| json!({ "active": null, "stack": [], "sessionSeq": 0, "tasks": [] }));
 
     Ok(json!({
         "slots": slots,
+        "tasks": runtime.get("tasks").cloned().unwrap_or_else(|| json!([])),
         "segments": segments,
         "active": runtime.get("active").cloned().unwrap_or(Value::Null),
         "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
@@ -354,6 +355,7 @@ fn db_save(
         "active": s.get("active").cloned().unwrap_or(Value::Null),
         "stack": s.get("stack").cloned().unwrap_or_else(|| json!([])),
         "sessionSeq": s.get("sessionSeq").cloned().unwrap_or(json!(0)),
+        "tasks": s.get("tasks").cloned().unwrap_or_else(|| json!([])),
     });
     tx.execute(
         "INSERT INTO runtime_state (id, data) VALUES (1, ?1)

@@ -51,6 +51,38 @@
         flex-shrink: 0; padding: 0 16px; font-size: 16px; font-family: inherit; cursor: pointer;
         background: var(--tileBg); color: var(--run); border: 1px solid var(--line2); border-radius: 10px;
       }
+      #taskcard { display: none; padding: 8px 16px 4px; }
+      #taskcard.on { display: block; }
+      #taskhead {
+        display: flex; align-items: baseline; justify-content: space-between;
+        margin-bottom: 6px; font-size: 12px; color: var(--dim);
+      }
+      #taskcount { font-size: 10.5px; color: var(--muted); }
+      #tasklist {
+        display: flex; flex-direction: column; gap: 4px;
+        max-height: 220px; overflow-y: auto;
+      }
+      .ptask {
+        display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--tileBg);
+      }
+      .ptask.live { border-color: var(--run); }
+      .ptask-check {
+        flex-shrink: 0; width: 26px; height: 26px; padding: 0; border-radius: 50%;
+        border: 1px solid var(--line2); background: transparent; color: var(--dim);
+        font-size: 12px; cursor: pointer;
+      }
+      .ptask-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      .ptask-main b {
+        font-size: 13px; font-weight: 600; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+      .ptask-main small { font-size: 10.5px; color: var(--muted); }
+      .ptask-play {
+        flex-shrink: 0; width: 34px; height: 30px; padding: 0;
+        border: 1px solid var(--line2); border-radius: 8px;
+        background: transparent; color: var(--run); font-size: 12px; cursor: pointer;
+      }
       .ptile-no {
         display: inline-block; min-width: 13px; margin-right: 4px; padding: 0 3px;
         border-radius: 4px; background: color-mix(in srgb, var(--accent) 18%, transparent);
@@ -374,6 +406,10 @@
         <input id="qainput" placeholder="加任务：写作 · 1 写作 · 1 写作 14:00" enterkeyhint="send" />
         <button id="qabtn" title="加入任务">＋</button>
       </div>
+      <div id="taskcard">
+        <div id="taskhead">任务 <span id="taskcount"></span></div>
+        <div id="tasklist"></div>
+      </div>
       <div id="board"></div>
       <div id="stackhint"></div>
       <div id="stack"></div>
@@ -404,11 +440,11 @@
         <div class="set-info" id="pairinfo">已配对</div>
         <button id="unpairbtn" style="margin-top:8px">退出配对（换一个账号）</button>
       </div>
-      <div class="set-group">
+      <div class="set-group" id="themegroup">
         <div class="set-label">主题</div>
         <div class="theme-row" id="themes"></div>
       </div>
-      <div class="set-group">
+      <div class="set-group" id="sndgroup">
         <div class="set-label">操作音效</div>
         <button class="set-toggle" id="sndbtn"></button>
       </div>
@@ -594,6 +630,63 @@
         if (!st) return;
         renderPanel(Date.now());
       }
+      // 手机任务列表：桌面下发的 openTasks，可直接开始/完成
+      function fmtTaskTime(t) {
+        if (typeof t.plannedMin === "number") {
+          const h = String(Math.floor(t.plannedMin / 60)).padStart(2, "0");
+          const m = String(t.plannedMin % 60).padStart(2, "0");
+          return `${h}:${m}`;
+        }
+        return t.plannedDate ? "今天" : "";
+      }
+      function renderTasks() {
+        const card = $("taskcard");
+        const list = $("tasklist");
+        if (!card || !list) return;
+        const tasks = (st && st.tasks) || [];
+        card.classList.toggle("on", tasks.length > 0);
+        $("taskcount").textContent = tasks.length ? `${tasks.length} 条` : "";
+        list.innerHTML = "";
+        const activeId = st && st.active ? st.active.taskId : null;
+        tasks.forEach((t) => {
+          const row = document.createElement("div");
+          row.className = "ptask" + (t.id === activeId ? " live" : "");
+
+          const check = document.createElement("button");
+          check.className = "ptask-check";
+          check.textContent = "○";
+          check.title = "完成任务";
+          check.onclick = (ev) => {
+            ev.stopPropagation();
+            send({ type: "doneTask", taskId: t.id });
+          };
+
+          const main = document.createElement("div");
+          main.className = "ptask-main";
+          const b = document.createElement("b");
+          b.textContent = t.text;
+          const small = document.createElement("small");
+          const meta = [t.id === activeId ? "● 进行中" : "", t.categoryName || "收件箱", fmtTaskTime(t)].filter(Boolean);
+          small.textContent = meta.join(" · ");
+          main.appendChild(b);
+          main.appendChild(small);
+
+          const play = document.createElement("button");
+          play.className = "ptask-play";
+          play.textContent = t.id === activeId ? "●" : "▶";
+          play.title = t.id === activeId ? "停止" : "开始计时";
+          play.onclick = (ev) => {
+            ev.stopPropagation();
+            send({ type: "tapTask", taskId: t.id });
+          };
+
+          row.appendChild(check);
+          row.appendChild(main);
+          row.appendChild(play);
+          row.onclick = () => send({ type: "tapTask", taskId: t.id });
+          list.appendChild(row);
+        });
+      }
       // 1s tick 只重绘面板；今日/统计/设置仅在广播到达或切页时重绘（避免列表滚动位置丢失）
       function renderPanel(now) {
         const optActive = optimistic && !optimistic.stopped
@@ -656,6 +749,7 @@
           sw.appendChild(wrap);
         });
         sw.style.display = (st.stack || []).length ? "flex" : "none";
+        renderTasks();
         renderBoard(now, a);
         renderHint();
       }
@@ -1380,6 +1474,9 @@
         const pairInfo = $("pairinfo");
         if (pairInfo) pairInfo.textContent = me ? `已配对：${me.name || "家庭账号"}` : "未配对";
         if (!st) return;
+        const canDesktopSettings = !me || me.owner !== false;
+        $("themegroup").style.display = canDesktopSettings ? "" : "none";
+        $("sndgroup").style.display = canDesktopSettings ? "" : "none";
         const themes = $("themes");
         themes.innerHTML = "";
         const cur = st.theme || "graphite";

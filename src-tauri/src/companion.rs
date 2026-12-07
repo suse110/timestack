@@ -424,20 +424,24 @@ fn ws_session(mut ws: WebSocket<TcpStream>, inst: Arc<Companion>, app: tauri::Ap
                                 );
                             }
                         }
-                    } else if v["type"] == "done" {
-                        // 手机长按菜单「标记完成」
-                        if let Some(slot) = v["slotId"].as_str() {
-                            emit_to_window(&app, &inst, "companion-done", slot.to_string());
-                        }
-                    } else if v["type"] == "doneItem" {
-                        // 手机长按拆分小方块：标记指定子项完成
-                        let (slot, item) = (v["slotId"].as_str(), v["itemId"].as_str());
-                        if let (Some(slot), Some(item)) = (slot, item) {
+                    } else if v["type"] == "tapTask" {
+                        // 手机任务列表：开始/停止任务
+                        if let Some(task) = v["taskId"].as_str() {
                             emit_to_window(
                                 &app,
                                 &inst,
-                                "companion-done-item",
-                                json!({ "slotId": slot, "itemId": item }),
+                                "companion-tap-task",
+                                json!({ "taskId": task }),
+                            );
+                        }
+                    } else if v["type"] == "doneTask" {
+                        // 手机任务列表：完成任务
+                        if let Some(task) = v["taskId"].as_str() {
+                            emit_to_window(
+                                &app,
+                                &inst,
+                                "companion-done-task",
+                                json!({ "taskId": task }),
                             );
                         }
                     } else if v["type"] == "moveSlot" {
