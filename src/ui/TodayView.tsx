@@ -1,6 +1,8 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { core } from "../store";
+import { tapTaskAction } from "../store/actions";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
+import { fmtEstimate, fmtPlanMin } from "../core/plan";
 import type { Segment } from "../core/types";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
@@ -186,6 +188,42 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
           ))}
           {!list.length && <span className="ribbon-empty">这一天还没有记录</span>}
         </div>
+        {/* 计划轴：有计划时间的未完成任务画成空心块（估时定宽），与上方实心记录对齐到同一 24h 刻度 */
+        core.plannedTasks(dateKey(dayStart)).some((t) => t.plannedMin != null) && (
+          <div className="plan-strip">
+            {core
+              .plannedTasks(dateKey(dayStart))
+              .filter((t) => t.plannedMin != null)
+              .map((t) => {
+                const startMs = dayStart + (t.plannedMin ?? 0) * 60000;
+                const durMin = t.estimateMin ?? 30;
+                const active = core.active?.taskId === t.id;
+                const past = startMs + durMin * 60000 < Date.now() && !active;
+                return (
+                  <button
+                    key={t.id}
+                    className={`planblk${active ? " live" : past ? " past" : ""}`}
+                    style={{
+                      left: `${Math.min(100, Math.max(0, ((startMs - dayStart) / DAY) * 100))}%`,
+                      width: `${Math.max(0.8, (durMin / 1440) * 100)}%`,
+                    }}
+                    title={`${fmtPlanMin(t.plannedMin)} ${t.text}${t.estimateMin ? ` · 约 ${fmtEstimate(t.estimateMin)}` : ""}${active ? " · 进行中" : past ? " · 已过时间" : ""}`}
+                    onClick={() => tapTaskAction(core, ui, t.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      ui.openCtx(e.clientX, e.clientY, t.text, [
+                        active
+                          ? { label: "⏹ 停止", fn: () => tapTaskAction(core, ui, t.id) }
+                          : { label: "▶ 开始计时", fn: () => tapTaskAction(core, ui, t.id) },
+                        { label: "移出计划", fn: () => core.planTask(t.id, null) },
+                      ]);
+                    }}
+                  />
+                );
+              })}
+          </div>
+        )}
         <div className="ticks">
           {[0, 0.25, 0.5, 0.75, 1].map((f) => (
             <span key={f} style={{ left: `${f * 100}%` }}>

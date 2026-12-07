@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Task } from "../core/types";
+import { fmtEstimate, fmtPlanMin } from "../core/plan";
 import { useCore, useUi } from "./hooks";
 import { TaskRow } from "./TaskRow";
 
@@ -11,7 +12,8 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
   const ui = useUi();
   const [tab, setTab] = useState<Tab>("today");
   const [showDone, setShowDone] = useState(false);
-  const [open, setOpen] = useState(true);
+  // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
+  const [open, setOpen] = useState(variant === "today");
 
   const inbox = c.inboxTasks();
   const planned = c.plannedTasks(date);
@@ -71,8 +73,14 @@ export function TaskPanel({ date, variant }: { date: string; variant: "grid" | "
           {variant === "today" ? "今日计划" : "任务"}
           <span className="muted">
             {variant === "today"
-              ? planned.length ? `${planned.length} 条待办` : "今天没有计划"
-              : `收件箱 ${inbox.length} · 今日 ${planned.length} · 全部 ${all.length}`}
+              ? planned.length
+                ? `${planned.length} 条待办${c.plannedEstimateMin(date) > 0 ? ` · 预计合计 ${fmtEstimate(c.plannedEstimateMin(date))}${c.plannedEstimateMin(date) >= 360 ? "（排得很满）" : ""}` : ""}`
+                : "今天没有计划"
+              : [
+                  `收件箱 ${inbox.length} · 今日 ${planned.length} · 全部 ${all.length}`,
+                  c.plannedEstimateMin(date) > 0 ? ` · 预计合计 ${fmtEstimate(c.plannedEstimateMin(date))}` : "",
+                  planned.length ? ` · 下一件 ${fmtPlanMin(planned[0].plannedMin) || "今天"} ${planned[0].text}` : "",
+                ].join("")}
           </span>
         </div>
         <div className="task-panel-tools">

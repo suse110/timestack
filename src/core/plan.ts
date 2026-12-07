@@ -23,3 +23,18 @@ export function fmtPlanMin(min?: number | null): string {
   if (typeof min !== "number" || !Number.isFinite(min) || min < 0 || min > 1439) return "";
   return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 }
+
+/** 估时分钟 → "30m" / "1h" / "1h30m"；非法返回空串 */
+export function fmtEstimate(min?: number | null): string {
+  if (typeof min !== "number" || !Number.isFinite(min) || min <= 0) return "";
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h && m) return `${h}h${m}m`;
+  if (h) return `${h}h`;
+  return `${m}m`;
+}
+
+/** 毫秒 → 估时样式（向上取整到分钟） */
+export function fmtActualMs(ms: number): string {
+  return fmtEstimate(Math.round(ms / 60000));
+}

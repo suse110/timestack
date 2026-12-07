@@ -30,6 +30,8 @@ export interface Task {
   plannedDate?: string;
   /** 计划开始分钟（0-1439）；null = 当天做但不排具体时间 */
   plannedMin?: number | null;
+  /** 预计耗时（分钟）；null = 没估 */
+  estimateMin?: number | null;
   done: boolean;
   doneAt?: number;
   createdAt: number;

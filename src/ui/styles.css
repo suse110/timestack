@@ -3421,6 +3421,48 @@ select.field:focus {
 }
 .task-row:hover { background: var(--veil-2); }
 .task-row.live { background: var(--accent-green-bg); }
+.task-est {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.task-actual {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--run);
+  font-variant-numeric: tabular-nums;
+}
+.task-actual.over { color: var(--amber); font-weight: 600; }
+/* 计划轴：与记录 ribbon 同宽，空心块 = 排了还没做 */
+.plan-strip {
+  position: relative;
+  height: 16px;
+  margin-top: 4px;
+  background: var(--well);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.planblk {
+  position: absolute;
+  top: 2px;
+  height: 12px;
+  padding: 0;
+  border: 1.5px dashed var(--accent-blue-line1);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent-blue-line1) 12%, transparent);
+  cursor: pointer;
+}
+.planblk:hover { background: color-mix(in srgb, var(--accent-blue-line1) 28%, transparent); }
+.planblk.live {
+  border-style: solid;
+  border-color: var(--run);
+  background: color-mix(in srgb, var(--run) 30%, transparent);
+}
+.planblk.past {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
 .task-cat {
   flex-shrink: 0;
   max-width: 92px;

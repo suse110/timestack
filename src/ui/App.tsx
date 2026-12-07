@@ -1098,6 +1098,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         categoryId: parsed.categoryId,
         plannedDate: parsed.plannedDate,
         plannedMin: parsed.plannedMin,
+        estimateMin: parsed.estimateMin,
       });
       if (!task) {
         toast("添加失败，请重试");

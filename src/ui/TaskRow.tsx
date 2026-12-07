@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { dateKey } from "../core/format";
-import { fmtPlanMin } from "../core/plan";
+import { fmtActualMs, fmtEstimate, fmtPlanMin } from "../core/plan";
 import type { Task } from "../core/types";
 import { deleteTaskAction, markTaskDoneAction, tapTaskAction } from "../store/actions";
 import { useCore, useUi, type CtxItem } from "./hooks";
@@ -87,6 +87,20 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       >
         {task.text}
       </button>
+
+      {task.estimateMin != null && task.estimateMin > 0 && (
+        <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
+      )}
+      {(task.done || active) && (() => {
+        const actual = c.taskActualMs(task.id);
+        if (actual < 60000) return null;
+        const over = task.estimateMin != null && actual > task.estimateMin * 60000;
+        return (
+          <span className={`task-actual${over ? " over" : ""}`} title={over ? "超过预估" : "实际耗时"}>
+            实际 {fmtActualMs(actual)}
+          </span>
+        );
+      })()}
 
       {variant === "full" && !task.plannedDate && (
         <button className="task-today" onClick={() => c.planTask(task.id, today, null)}>今天</button>

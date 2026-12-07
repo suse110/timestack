@@ -10,6 +10,8 @@ export interface CaptureResult {
   categoryId: string | null;
   plannedDate?: string;
   plannedMin?: number | null;
+  /** 末尾 ~30m / ~1h / ~1h30 估出的分钟数 */
+  estimateMin?: number;
   error?: "empty" | "no-slot";
 }
 
@@ -32,6 +34,19 @@ export function parseCaptureInput(raw: string, slots: Slot[], todayKey: string):
 
   let plannedDate: string | undefined;
   let plannedMin: number | null | undefined;
+
+  // 末尾估时：~30m / ~1h / ~1h30 / ~90m（~ 前缀避免误伤任务名里的数字）
+  let estimateMin: number | undefined;
+  const estMatch = /(?:^|\s)~(?:(\d{1,2})h(?:(\d{1,2})m?)?|(\d{1,4})m)\s*$/i.exec(rest);
+  if (estMatch) {
+    const h = estMatch[1] ? Number(estMatch[1]) : 0;
+    const m = estMatch[2] ? Number(estMatch[2]) : estMatch[3] ? Number(estMatch[3]) : 0;
+    const total = h * 60 + m;
+    if (total > 0 && total < 24 * 60) {
+      estimateMin = total;
+      rest = rest.slice(0, estMatch.index).trim();
+    }
+  }
 
   const todayMatch = /(?:^|\s)@?今天\s*$/.exec(rest);
   if (todayMatch) {
@@ -65,8 +80,8 @@ export function parseCaptureInput(raw: string, slots: Slot[], todayKey: string):
   }
 
   if (!rest) {
-    return { ok: false, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin, error: "empty" };
+    return { ok: false, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin, estimateMin, error: "empty" };
   }
 
-  return { ok: true, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin };
+  return { ok: true, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin, estimateMin };
 }

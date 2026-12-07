@@ -280,6 +280,20 @@ export class TimeStackCore {
     return this.sortTasks(this.openTasks().filter((t) => (t.categoryId ?? null) === categoryId));
   }
 
+  /** 任务实际耗时：taskId 片段合计 + 正在计时的当前段（用于计划 vs 实际对比） */
+  taskActualMs(taskId: string): number {
+    let ms = this.segments
+      .filter((r) => r.taskId === taskId)
+      .reduce((s, r) => s + (r.endMs - r.startMs), 0);
+    if (this.active?.taskId === taskId) ms += Math.max(0, this.now() - this.active.startMs);
+    return ms;
+  }
+
+  /** 某天计划的估时合计（分钟），没估的不计 */
+  plannedEstimateMin(date: string): number {
+    return this.plannedTasks(date).reduce((s, t) => s + (t.estimateMin ?? 0), 0);
+  }
+
   private sortTasks(list: Task[]): Task[] {
     return list.slice().sort((a, b) => {
       const am = a.plannedMin;
@@ -298,6 +312,7 @@ export class TimeStackCore {
     categoryId?: string | null;
     plannedDate?: string;
     plannedMin?: number | null;
+    estimateMin?: number;
   }): Task | null {
     const text = input.text.trim();
     if (!text) return null;
@@ -309,6 +324,7 @@ export class TimeStackCore {
         existing.plannedDate = input.plannedDate;
         existing.plannedMin = input.plannedMin ?? null;
       }
+      if (input.estimateMin !== undefined) existing.estimateMin = input.estimateMin;
       if (input.note) existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
       this.emit();
       return existing;
@@ -320,6 +336,7 @@ export class TimeStackCore {
       categoryId,
       plannedDate: input.plannedDate,
       plannedMin: input.plannedDate ? input.plannedMin ?? null : undefined,
+      estimateMin: input.estimateMin,
       done: false,
       createdAt: this.now(),
     };
