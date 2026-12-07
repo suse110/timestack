@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Task } from "../core/types";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
 import { addDays, dateKey, startOfWeek } from "../core/format";
@@ -28,6 +28,23 @@ export function TaskPanel({
   const [dragOver, setDragOver] = useState<string | null>(null);
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
   const [open, setOpen] = useState(variant === "today" || initialTab !== "today");
+  // 方块面板里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
+  const panelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!open || variant !== "grid") return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!panelRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, variant]);
 
   const todayKey = dateKey(nowMs);
   const inbox = c.inboxTasks();
@@ -181,7 +198,7 @@ export function TaskPanel({
   ) : empty("还没有任务。");
 
   return (
-    <section className={`task-panel${variant === "today" ? " task-panel-today" : ""}`} aria-label={variant === "today" ? "今日计划" : "任务"}>
+    <section ref={panelRef} className={`task-panel${variant === "today" ? " task-panel-today" : ""}`} aria-label={variant === "today" ? "今日计划" : "任务"}>
       <div className="task-panel-head">
         <div className="task-panel-title">
           {variant === "today" ? "今日计划" : "任务"}
