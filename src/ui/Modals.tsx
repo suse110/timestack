@@ -656,7 +656,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
       </div>
       <label className="chk">
         <input type="checkbox" checked={major} onChange={(e) => setMajor(e.target.checked)} />
-        设为大号主线格（「大格混排」布局下占两行）
+        设为重点方块（「大格混排」布局下占 2×2 大格）
       </label>
       <div className="field">
         子项拆分展示

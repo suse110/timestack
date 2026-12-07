@@ -76,8 +76,8 @@
   --amber-veil-3: color-mix(in srgb, var(--suspend) 48%, transparent);
   --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
   --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", "Consolas", ui-monospace, monospace;
-  --tile-w: 196px;
-  --tile-h: 230px;
+  --tile-w: 142px;
+  --tile-h: 176px;
 }
 
 /* ============ 主题层 ============ */
@@ -763,14 +763,20 @@ select {
 
 /* ---------- 方块矩阵 ---------- */
 .tile-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 24px;
-  align-content: flex-start;
-  justify-content: flex-start;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile-w), 1fr));
+  grid-auto-rows: var(--tile-h);
+  grid-auto-flow: row dense;
+  gap: 10px;
+  padding: 14px 24px 24px;
+  align-content: start;
+  align-items: stretch;
   overflow-y: auto;
   width: 100%;
+}
+.tile-grid > * {
+  min-width: 0;
+  min-height: 0;
 }
 /* 拖拽暂时禁用：去掉抓取光标，避免误导（DRAG_ENABLED=false） */
 .tile-grid.drag-disabled .tile-head,
@@ -783,11 +789,11 @@ select {
 }
 .tile-wrap {
   position: relative;
-  width: var(--tile-w);
-  height: var(--tile-h);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
   border-radius: 10px;
   overflow: hidden;
-  flex-shrink: 0;
   will-change: transform;
 }
 
@@ -889,12 +895,21 @@ select {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--suspend) 30%, transparent);
 }
 
+/* 大格混排：isMajor 方块占 2×2 个网格单元，内容整体放大一档 */
+.tile-wrap.major .tile-head { padding: 12px 14px 0; }
+.tile-wrap.major .wheel { padding: 0 16px 0 14px; }
+.tile-wrap.major .current { font-size: 21px; }
+.tile-wrap.major .neighbor { font-size: 13px; }
+.tile-wrap.major .tile-tasks { max-height: 124px; padding: 3px 12px; }
+.tile-wrap.major .tile-tasks.open { max-height: 180px; }
+.tile-wrap.major .tile-foot { padding: 0 14px 10px; font-size: 12px; }
+
 .tile-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding: 10px 12px 0;
+  padding: 8px 10px 0;
   flex-shrink: 0;
 }
 .tile-cat {
@@ -970,7 +985,7 @@ select {
   position: relative;
   display: flex;
   align-items: center;
-  padding: 0 18px 0 12px;
+  padding: 0 12px 0 10px;
   overflow: hidden;
 }
 .tile-tasks {
@@ -978,12 +993,12 @@ select {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 3px 10px 2px;
+  padding: 2px 8px;
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  max-height: 80px;
+  max-height: 62px;
   overflow-y: auto;
 }
-.tile-tasks.open { max-height: 108px; }
+.tile-tasks.open { max-height: 96px; }
 .tile-tasks-empty {
   padding: 3px 0;
   font-size: 10.5px;
@@ -1027,7 +1042,7 @@ select {
   position: absolute;
   left: 0;
   right: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   opacity: 0.68;
   white-space: nowrap;
@@ -1045,7 +1060,7 @@ select {
   color: var(--text-muted);
 }
 .current {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
@@ -1112,12 +1127,12 @@ select {
 }
 
 .tile-foot {
-  min-height: 22px;
+  min-height: 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  padding: 0 12px 9px;
+  padding: 0 10px 8px;
   font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
@@ -1179,14 +1194,18 @@ select {
   display: flex;
   flex-direction: column;
   max-width: 100%;
+  min-width: 0;
+  min-height: 0;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-tile);
   overflow: hidden;
-  flex-shrink: 0;
   will-change: transform;
   transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
+/* 拆分组在网格里需要多占一格：横排跨 2 列，竖排跨 2 行 */
+.tile-grid > .spread-group.sh { grid-column: span 2; }
+.tile-grid > .spread-group.sv { grid-row: span 2; }
 .spread-group.is-drop-group-active {
   border-color: var(--accent);
   box-shadow:
@@ -1224,6 +1243,8 @@ select {
 }
 .spread-body {
   display: flex;
+  flex: 1;
+  min-height: 0;
   gap: 8px;
   padding: 0 10px 10px;
   overflow: auto;
@@ -1235,14 +1256,13 @@ select {
 .sv .spread-body {
   flex-direction: column;
   touch-action: pan-y;
-  max-height: calc(3 * var(--tile-h) + 14px);
 }
 .spread-tile {
   --accent: #666;
   --accent-bg: #222;
   position: relative;
   width: var(--tile-w);
-  min-height: calc(var(--tile-h) - 26px);
+  min-height: calc(var(--tile-h) - 48px);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1260,6 +1280,12 @@ select {
     background-color 0.18s ease,
     border-color 0.18s ease,
     box-shadow 0.18s ease;
+}
+.sh .spread-tile {
+  width: calc((100% - 8px) / 2);
+}
+.sv .spread-tile {
+  width: 100%;
 }
 .spread-tile:hover {
   background: var(--tile-hover);
@@ -2890,9 +2916,6 @@ select.field:focus {
   .reports {
     padding-left: 16px;
     padding-right: 16px;
-  }
-  :root {
-    --tile-w: 160px;
   }
 }
 

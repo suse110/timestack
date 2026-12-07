@@ -1814,6 +1814,11 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                 </button>
               ))}
             </div>
+            <span className="muted" style={{ fontSize: 11 }}>
+              {settings.layout === "normal"
+                ? "所有方块同样大小，按窗口宽度自动铺满一行。"
+                : "编辑方块时勾选「重点方块」，它会占据 2×2 的大格。"}
+            </span>
           </div>
           <div className="field">
             AI 接口（OpenAI 兼容，第二期功能会用到）

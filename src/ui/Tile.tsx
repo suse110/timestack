@@ -421,6 +421,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
 
   const wrapCls = [
     "tile-wrap",
+    asym && slot.isMajor && "major",
     isSource && "is-dragging-source",
     isAbsorb && "is-drop-absorb",
     justReceived && "just-received",
@@ -448,7 +449,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
       style={{
         ["--accent" as string]: slot.accent,
         ["--accent-bg" as string]: slot.accentBg,
-        ...(asym && slot.isMajor ? { gridColumn: "span 1", gridRow: "span 2", height: "calc(2 * var(--tile-h) + 9px)" } : {}),
+        ...(asym && slot.isMajor ? { gridColumn: "span 2", gridRow: "span 2" } : {}),
       }}
     >
       <div className={`swipe-bg ${g.swipe === "right" ? "right" : ""}`}>
