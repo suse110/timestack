@@ -441,7 +441,7 @@
         <button id="unpairbtn" style="margin-top:8px">退出配对（换一个账号）</button>
       </div>
       <div class="set-group" id="themegroup">
-        <div class="set-label">主题</div>
+        <div class="set-label">本机主题（只改这台手机，不影响桌面）</div>
         <div class="theme-row" id="themes"></div>
       </div>
       <div class="set-group" id="sndgroup">
@@ -552,6 +552,10 @@
       let ws = null;
       // 手机长期凭证：配对码换来的 token；每次 HTTP/WS 都带上，桌面端据此认定账号
       const TOKEN_KEY = "timestack.companion.token";
+      // 手机本机主题：只影响这台手机，不同步桌面
+      const PHONE_THEME_KEY = "timestack.companion.theme";
+      let phoneTheme = localStorage.getItem(PHONE_THEME_KEY) || "";
+      if (phoneTheme) applyTheme(phoneTheme);
       let token = "";
       let me = null;          // /api/me 返回的账号信息
       let gateOpen = false;
@@ -1475,16 +1479,20 @@
         if (pairInfo) pairInfo.textContent = me ? `已配对：${me.name || "家庭账号"}` : "未配对";
         if (!st) return;
         const canDesktopSettings = !me || me.owner !== false;
-        $("themegroup").style.display = canDesktopSettings ? "" : "none";
         $("sndgroup").style.display = canDesktopSettings ? "" : "none";
         const themes = $("themes");
         themes.innerHTML = "";
-        const cur = st.theme || "graphite";
+        const cur = phoneTheme || st.theme || "graphite";
         for (const name of ["graphite", "midnight", "paper", "mist"]) {
           const b = document.createElement("button");
           b.className = "theme-swatch" + (name === cur ? " cur" : "");
           b.innerHTML = `<span class="dots">${THEME_DOTS[name].map((c) => `<i style="background:${c}"></i>`).join("")}</span><span>${{ graphite: "石墨", midnight: "午夜蓝", paper: "暖纸", mist: "晨雾" }[name]}</span>`;
-          b.onclick = () => send({ type: "setSetting", key: "theme", value: name });
+          b.onclick = () => {
+            phoneTheme = name;
+            localStorage.setItem(PHONE_THEME_KEY, name);
+            applyTheme(name);
+            renderSettings();
+          };
           themes.appendChild(b);
         }
         $("sndbtn").textContent = st.sound ? "🔊 操作音效：开（点按关闭）" : "🔇 操作音效：关（点按开启）";
@@ -1819,7 +1827,8 @@
               const authoritative = st.active && optimistic.slotId && st.active.slotId === optimistic.slotId;
               if (authoritative || optimistic.stopped || Date.now() > optimistic.until) optimistic = null;
             }
-            if (st.theme) applyTheme(st.theme);
+            if (!phoneTheme && st.theme) phoneTheme = st.theme;
+            applyTheme(phoneTheme || "graphite");
             onData();
           } catch (e) {}
         };

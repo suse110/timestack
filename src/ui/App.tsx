@@ -705,7 +705,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
             const name = e.payload;
             if (typeof name === "string" && name) applyTemplateRef.current(name, true);
           }),
-          // 手机设置页：只接受手机专属设置；主题/音效仅主人账号可改
+          // 手机设置页：只接受手机专属设置；主题只存手机本机，不回写桌面
           listen<{ key: string; value: unknown }>("companion-setting", (e) => {
             const { key, value } = e.payload ?? {};
             if (!key) return;
@@ -719,8 +719,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               setSettings((prev) => ({ ...prev, enabledTemplates: value.map(String) }));
               return;
             }
-            if (!host && (key === "theme" || key === "sound")) {
-              setSettings((prev) => ({ ...prev, [key]: value } as Settings));
+            if (!host && key === "sound") {
+              setSettings((prev) => ({ ...prev, sound: !!value }));
             }
           }),
         ]);
