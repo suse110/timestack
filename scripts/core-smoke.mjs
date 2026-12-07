@@ -611,6 +611,15 @@ check(
   "只排日期不排点当天不逾期",
   !m.isTaskOverdueAt({ plannedDate: "2026-12-07", plannedMin: null, done: false }, at1410),
 );
+const c31 = new m.TimeStackCore(() => at1410);
+c31.load(m.emptySnapshot());
+c31.addTask({ text: "昨天没做", plannedDate: "2026-12-06", plannedMin: 600 });
+const donePast = c31.addTask({ text: "昨天做完", plannedDate: "2026-12-06", plannedMin: 700 });
+c31.markTaskDone(donePast.id);
+c31.addTask({ text: "今天要做", plannedDate: "2026-12-07", plannedMin: 900 });
+c31.addTask({ text: "明天要做", plannedDate: "2026-12-08", plannedMin: 600 });
+const carried = c31.carriedTasks();
+check("逾期未做只带未完成的过去任务", carried.length === 1 && carried[0].text === "昨天没做");
 
 // 32. 每周重复：完成时克隆下一条，保留时间/估时/分类
 const c32 = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());

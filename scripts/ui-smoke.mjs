@@ -50,6 +50,9 @@ writeFileSync(
      core.load(emptySnapshot());
       core.addTask({ text: "写第3章习题", categoryId: "dev" });
       core.addTask({ text: "给老师发邮件" });
+      const yd = new Date(Date.now() - 86400000);
+      const yesterdayKey = yd.getFullYear() + "-" + String(yd.getMonth() + 1).padStart(2, "0") + "-" + String(yd.getDate()).padStart(2, "0");
+      core.addTask({ text: "昨天的遗留", plannedDate: yesterdayKey, plannedMin: 600 });
       const tPlan = core.addTask({ text: "写周报", plannedDate: todayKey, plannedMin: 840, estimateMin: 45 });
       core.addTask({ text: "复习第 3 章", plannedDate: todayKey, estimateMin: 60 });
      const c = core;
@@ -105,6 +108,7 @@ const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["本周视图有 7 列提示", m.cases.WeekPlan().includes("拖到另一列"), "WeekPlan"],
   ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
+  ["今日计划展示逾期任务", m.cases.TodayPlan().includes("逾期未做"), "TodayPlan"],
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],
   ["任务行显示实际耗时", m.cases.TaskRowDone().includes("实际"), "TaskRowDone"],
   ["任务行显示每周重复", m.cases.TaskRowRepeat().includes("每周五"), "TaskRowRepeat"],

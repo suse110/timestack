@@ -3598,6 +3598,8 @@ select.field:focus {
 .task-group-head { display: flex; align-items: center; gap: 6px; padding: 2px; color: var(--text-dim); font-size: 11px; }
 .task-group-head i { width: 7px; height: 7px; border-radius: 50%; }
 .task-group-head span { margin-left: auto; font-family: var(--mono); }
+.task-group-head.warn { color: var(--accent-amber-text); }
+.task-carry-group { padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px dashed var(--accent-amber-line); }
 .task-done-toggle { margin-top: 6px; }
 .task-row.done { opacity: 0.55; }
 .task-row.done .task-name { text-decoration: line-through; }

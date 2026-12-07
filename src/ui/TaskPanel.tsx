@@ -32,7 +32,9 @@ export function TaskPanel({
   const todayKey = dateKey(nowMs);
   const inbox = c.inboxTasks();
   const planned = c.plannedTasks(date);
+  const carried = c.carriedTasks();
   const all = c.openTasks();
+  const todayCount = planned.length + carried.length;
   const doneToday = c.tasks.filter((t) => t.done && t.plannedDate === date);
   const estimateMin = c.plannedEstimateMin(date);
   const actualMs = c.plannedActualMs(date);
@@ -67,9 +69,21 @@ export function TaskPanel({
     </div>
   );
 
-  const todayContent = planned.length || doneToday.length ? (
+  const todayContent = planned.length || doneToday.length || carried.length ? (
     <>
-      {planned.length ? list(planned) : <div className="task-empty"><span>今天的计划都完成了。</span></div>}
+      {carried.length > 0 && (
+        <div className="task-carry-group">
+          <div className="task-group-head warn">
+            <i style={{ background: "var(--accent-amber-text)" }} />
+            逾期未做
+            <span>{carried.length}</span>
+          </div>
+          {list(carried)}
+        </div>
+      )}
+      {planned.length ? list(planned) : carried.length ? null : (
+        <div className="task-empty"><span>今天的计划都完成了。</span></div>
+      )}
       {doneToday.length > 0 && (
         <button className="mini task-done-toggle" onClick={() => setShowDone((v) => !v)}>
           {showDone ? "收起已完成" : `已完成 ${doneToday.length}`}
@@ -79,7 +93,7 @@ export function TaskPanel({
         <div key={t.id} className="task-row done"><span>✓</span><span className="task-name">{t.text}</span></div>
       ))}
     </>
-  ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00。");
+  ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
 
   const weekChip = (t: Task) => {
     const overdue = c.isTaskOverdue(t);
@@ -173,13 +187,14 @@ export function TaskPanel({
           {variant === "today" ? "今日计划" : "任务"}
           <span className="muted">
             {variant === "today"
-              ? planned.length
-                ? `${planned.length} 条待办${estimateMin > 0 ? ` · 预计 ${fmtEstimate(estimateMin)}` : ""}${actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""}`
+              ? todayCount
+                ? `${todayCount} 条待办${carried.length ? ` · 逾期 ${carried.length}` : ""}${estimateMin > 0 ? ` · 预计 ${fmtEstimate(estimateMin)}` : ""}${actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""}`
                 : "今天没有计划"
               : tab === "week"
-                ? `${weekRange} · ${weekTasks.length} 项${weekEstimate > 0 ? ` · 预计 ${fmtEstimate(weekEstimate)}` : ""}`
+                ? `${weekRange} · ${weekTasks.length} 项${carried.length ? ` · 逾期 ${carried.length}` : ""}${weekEstimate > 0 ? ` · 预计 ${fmtEstimate(weekEstimate)}` : ""}`
                 : [
                     `收件箱 ${inbox.length} · 今日 ${planned.length} · 全部 ${all.length}`,
+                    carried.length ? ` · 逾期 ${carried.length}` : "",
                     estimateMin > 0 ? ` · 预计合计 ${fmtEstimate(estimateMin)}` : "",
                     actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : "",
                     planned.length ? ` · 下一件 ${fmtPlanMin(planned[0].plannedMin) || "今天"} ${planned[0].text}` : "",

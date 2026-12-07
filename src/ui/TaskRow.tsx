@@ -123,6 +123,15 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {variant === "full" && !task.plannedDate && (
         <button className="task-today" onClick={() => c.planTask(task.id, today, null)}>今天</button>
       )}
+      {variant === "full" && overdue && task.plannedDate && task.plannedDate < today && (
+        <button
+          className="task-today"
+          title="保留原计划时间，移到今天"
+          onClick={() => c.planTask(task.id, today, task.plannedMin ?? null)}
+        >
+          移到今天
+        </button>
+      )}
 
       {active ? <span className="task-live">●</span> : <button className="task-play" title="开始计时" onClick={() => tapTaskAction(c, ui, task.id)}>▶</button>}
 

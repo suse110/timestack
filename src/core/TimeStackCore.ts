@@ -307,6 +307,19 @@ export class TimeStackCore {
     return this.sortTasks(this.openTasks().filter((t) => t.plannedDate === date));
   }
 
+  /** 逾期未做：计划日期早于今天的未完成任务；今天列表会单独置顶展示 */
+  carriedTasks(): Task[] {
+    const today = dateKey(this.now());
+    return this.tasks
+      .filter((t) => !t.done && !!t.plannedDate && t.plannedDate < today)
+      .sort(
+        (a, b) =>
+          a.plannedDate!.localeCompare(b.plannedDate!) ||
+          (a.plannedMin ?? 9999) - (b.plannedMin ?? 9999) ||
+          a.createdAt - b.createdAt,
+      );
+  }
+
   tasksForCategory(categoryId: string | null): Task[] {
     return this.sortTasks(this.openTasks().filter((t) => (t.categoryId ?? null) === categoryId));
   }
