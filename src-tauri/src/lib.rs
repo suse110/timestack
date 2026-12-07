@@ -529,6 +529,127 @@ fn companion_appusage(
     companion::broadcast_aux(&registry, &account_id, payload)
 }
 
+/// Jira Cloud 只读导入：拉「分配给我的」未完成工单。token 只在本次请求内使用，不落盘。
+#[derive(serde::Deserialize)]
+pub struct JiraConfig {
+    pub base: String,
+    pub email: String,
+    pub token: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct JiraIssue {
+    pub key: String,
+    pub summary: String,
+    pub estimate_min: Option<u64>,
+    pub url: String,
+}
+
+/// 简易 base64（Basic auth 用，邮箱与 token 都是 ASCII）
+fn b64(data: &str) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b = data.as_bytes();
+    let mut out = String::new();
+    for chunk in b.chunks(3) {
+        let n = ((chunk[0] as u32) << 16)
+            | ((*chunk.get(1).unwrap_or(&0) as u32) << 8)
+            | (*chunk.get(2).unwrap_or(&0) as u32);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn first_error_line(s: &str) -> String {
+    s.lines().next().unwrap_or("").chars().take(200).collect()
+}
+
+/// 阻塞式拉取放到线程池，避免网络慢时卡住 Tauri 主线程。
+#[tauri::command]
+async fn jira_sync(
+    window: tauri::WebviewWindow,
+    account_id: String,
+    cfg: JiraConfig,
+) -> Result<Vec<JiraIssue>, String> {
+    require_caller(&window, &account_id)?;
+    tauri::async_runtime::spawn_blocking(move || jira_fetch(&cfg))
+        .await
+        .map_err(|e| format!("Jira 同步线程失败：{}", e))?
+}
+
+fn jira_fetch(cfg: &JiraConfig) -> Result<Vec<JiraIssue>, String> {
+    let base = cfg.base.trim().trim_end_matches('/').to_string();
+    if base.is_empty() || cfg.email.trim().is_empty() || cfg.token.trim().is_empty() {
+        return Err("Jira 地址、邮箱和 API token 都要填".into());
+    }
+    let auth = format!("Basic {}", b64(&format!("{}:{}", cfg.email.trim(), cfg.token.trim())));
+    let jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
+    let parse = |body: &str| -> Result<Vec<JiraIssue>, String> {
+        let v: serde_json::Value =
+            serde_json::from_str(body).map_err(|e| format!("Jira 返回的不是 JSON：{}", e))?;
+        let issues = v
+            .get("issues")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "Jira 返回里没有 issues 字段".to_string())?;
+        Ok(issues
+            .iter()
+            .filter_map(|i| {
+                let key = i.get("key")?.as_str()?.to_string();
+                let fields = i.get("fields")?;
+                let summary = fields.get("summary")?.as_str()?.to_string();
+                let estimate_min = fields
+                    .get("timeoriginalestimate")
+                    .and_then(|x| x.as_u64())
+                    .map(|s| s / 60);
+                let url = format!("{}/browse/{}", base, key);
+                Some(JiraIssue { key, summary, estimate_min, url })
+            })
+            .collect())
+    };
+    // 2025 起旧 GET search 在各租户陆续下线：先打新端点，404/410 再回退旧端点
+    let body = serde_json::json!({
+        "jql": jql,
+        "fields": ["summary", "timeoriginalestimate"],
+        "maxResults": 25,
+    });
+    match ureq::post(&format!("{}/rest/api/3/search/jql", base))
+        .set("Authorization", &auth)
+        .set("Content-Type", "application/json")
+        .timeout(std::time::Duration::from_secs(20))
+        .send_json(body)
+    {
+        Ok(r) => {
+            let text = r.into_string().map_err(|e| e.to_string())?;
+            return parse(&text);
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            if code == 404 || code == 410 {
+                let legacy = format!(
+                    "{}/rest/api/3/search?jql={}&maxResults=25&fields=summary,timeoriginalestimate",
+                    base,
+                    jql.replace(' ', "%20")
+                );
+                match ureq::get(&legacy).set("Authorization", &auth).timeout(std::time::Duration::from_secs(20)).call() {
+                    Ok(r2) => {
+                        let t2 = r2.into_string().map_err(|e| e.to_string())?;
+                        return parse(&t2);
+                    }
+                    Err(ureq::Error::Status(code2, r2)) => {
+                        let t2 = r2.into_string().unwrap_or_default();
+                        return Err(format!("Jira 返回 {}：{}", code2, first_error_line(&t2)));
+                    }
+                    Err(e2) => return Err(format!("Jira 请求失败：{}", e2)),
+                }
+            }
+            return Err(format!("Jira 返回 {}：{}", code, first_error_line(&text)));
+        }
+        Err(e) => return Err(format!("Jira 请求失败：{}", e)),
+    }
+}
+
 /// 某个账号当前连着的手机数量与 IP（设置页「家庭账号」显示在线状态）
 #[tauri::command]
 fn companion_clients(
@@ -995,7 +1116,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
-            companion_start, companion_stop, companion_state, companion_appusage, companion_clients, companion_peers,
+            companion_start, companion_stop, companion_state, companion_appusage, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
             account_delete, accounts_bootstrap,

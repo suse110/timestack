@@ -294,6 +294,31 @@ export class TimeStackCore {
     return this.plannedTasks(date).reduce((s, t) => s + (t.estimateMin ?? 0), 0);
   }
 
+  /** Jira 工单导入/更新：按 jiraKey 去重；标题与估时跟随 Jira，工单链接放备注 */
+  upsertJiraTask(input: { key: string; text: string; estimateMin: number | null; url: string }): { task: Task; created: boolean } {
+    const existing = this.tasks.find((t) => t.jiraKey === input.key);
+    if (existing) {
+      existing.text = input.text;
+      existing.estimateMin = input.estimateMin ?? existing.estimateMin ?? null;
+      if (input.url) existing.note = input.url;
+      this.emit();
+      return { task: existing, created: false };
+    }
+    const task: Task = {
+      id: uid("tk_"),
+      text: input.text,
+      note: input.url || undefined,
+      categoryId: null,
+      estimateMin: input.estimateMin,
+      jiraKey: input.key,
+      done: false,
+      createdAt: this.now(),
+    };
+    this.tasks.push(task);
+    this.emit();
+    return { task, created: true };
+  }
+
   private sortTasks(list: Task[]): Task[] {
     return list.slice().sort((a, b) => {
       const am = a.plannedMin;

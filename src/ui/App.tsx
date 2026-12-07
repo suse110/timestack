@@ -106,6 +106,8 @@ interface Settings {
   backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
   appUsage: { enabled: boolean; recordTitles: boolean };
+  /** Jira Cloud 只读导入：分配给我的工单同步为任务；token 只存本地，不进任何广播 */
+  jira: { baseUrl: string; email: string; token: string };
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -122,6 +124,7 @@ const DEFAULT_SETTINGS: Settings = {
   companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500, startHoldMs: 0, gestures: { ...DEFAULT_GESTURES } },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
+  jira: { baseUrl: "", email: "", token: "" },
 };
 const loadSettings = (accountId: string): Settings => {
   try {
@@ -1381,6 +1384,31 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   };
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
+  const setJira = (patch: Partial<Settings["jira"]>) => onChange({ ...settings, jira: { ...settings.jira, ...patch } });
+  // Jira 只读同步：调 Rust 拉工单 → 按 jiraKey 去重导入为收件箱任务
+  const [jiraBusy, setJiraBusy] = useState(false);
+  const [jiraMsg, setJiraMsg] = useState("");
+  const syncJira = async () => {
+    setJiraBusy(true);
+    setJiraMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const issues = await invoke<{ key: string; summary: string; estimate_min: number | null; url: string }[]>("jira_sync", {
+        accountId,
+        cfg: settings.jira,
+      });
+      let created = 0;
+      for (const it of issues) {
+        if (core.upsertJiraTask({ key: it.key, text: it.summary, estimateMin: it.estimate_min, url: it.url }).created) created++;
+      }
+      setJiraMsg(`同步完成：${issues.length} 个工单，新增 ${created} 个任务，其余已更新`);
+      toast(`Jira 同步完成：新增 ${created} 个任务`);
+    } catch (e) {
+      setJiraMsg(`同步失败：${String(e)}`);
+    } finally {
+      setJiraBusy(false);
+    }
+  };
   const ui = useUi();
   const canDesktopSettings = !host && accountId === OWNER_ID;
 
@@ -1544,6 +1572,24 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             <span className="muted" style={{ lineHeight: 1.7 }}>
               Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止当前计时（有挂起则自动恢复上一项）
             </span>
+          </div>
+          <div className="field">
+            Jira 只读同步（分配给我的未完成工单 → 收件箱任务；token 只存本机）
+            <div className="row" style={{ gap: 6 }}>
+              <input className="input" style={{ flex: 2 }} placeholder="https://your.atlassian.net" value={settings.jira.baseUrl} onChange={(e) => setJira({ baseUrl: e.target.value })} />
+              <input className="input" style={{ flex: 1 }} placeholder="邮箱" value={settings.jira.email} onChange={(e) => setJira({ email: e.target.value })} />
+              <input className="input" style={{ flex: 1 }} type="password" placeholder="API token" value={settings.jira.token} onChange={(e) => setJira({ token: e.target.value })} />
+            </div>
+            <div className="row" style={{ alignItems: "center", gap: 8, marginTop: 6 }}>
+              <button
+                className="mini accent"
+                disabled={jiraBusy || !settings.jira.baseUrl || !settings.jira.email || !settings.jira.token}
+                onClick={() => void syncJira()}
+              >
+                {jiraBusy ? "同步中…" : "立即同步"}
+              </button>
+              {jiraMsg && <span className="muted" style={{ fontSize: 11 }}>{jiraMsg}</span>}
+            </div>
           </div>
           <label className="field check">
             <input

@@ -506,5 +506,22 @@ check("无效分类转未分类", cbad.getTask("tk_bad").categoryId === null);
 check("非法计划分钟归零", cbad.getTask("tk_bad").plannedMin === null);
 console.log("task migration ok");
 
+// 25. 估时语法：~30m / ~1h / ~1h30，与计划时间共存
+const slots25 = m.emptySnapshot().slots;
+const e1 = m.parseCaptureInput("1 写周报 14:00 ~30m", slots25, "2026-12-07");
+check("估时 ~30m 解析", e1.ok && e1.estimateMin === 30 && e1.plannedMin === 840 && e1.text === "写周报");
+const e2 = m.parseCaptureInput("1 备课 ~1h30", slots25, "2026-12-07");
+check("估时 ~1h30 解析", e2.ok && e2.estimateMin === 90 && e2.plannedMin == null);
+const e3 = m.parseCaptureInput("1 第 3 天任务", slots25, "2026-12-07");
+check("无估时不误伤", e3.ok && e3.estimateMin === undefined);
+
+// 26. Jira 导入：按 jiraKey 去重，更新不重建
+const c25 = new m.TimeStackCore(() => clock);
+c25.load(m.emptySnapshot());
+const j1 = c25.upsertJiraTask({ key: "TS-1", text: "修复蓝牙重连", estimateMin: 45, url: "https://x.atlassian.net/browse/TS-1" });
+check("Jira 首次导入创建任务", j1.created && j1.task.jiraKey === "TS-1" && j1.task.estimateMin === 45 && j1.task.categoryId === null);
+const j2 = c25.upsertJiraTask({ key: "TS-1", text: "修复蓝牙重连（改）", estimateMin: null, url: "https://x.atlassian.net/browse/TS-1" });
+check("Jira 二次同步更新不重建", !j2.created && j2.task.id === j1.task.id && j2.task.text === "修复蓝牙重连（改）" && j2.task.estimateMin === 45 && c25.tasks.length === 1);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

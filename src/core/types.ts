@@ -32,6 +32,8 @@ export interface Task {
   plannedMin?: number | null;
   /** 预计耗时（分钟）；null = 没估 */
   estimateMin?: number | null;
+  /** Jira 工单 key（如 ABC-123）；只读导入的任务才有 */
+  jiraKey?: string;
   done: boolean;
   doneAt?: number;
   createdAt: number;
