@@ -18,6 +18,7 @@ export type ModalState =
   | { kind: "idle"; awayBeganAt: number; returnAt: number; minutes: number }
   | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[]; existingNames?: string[] }
   | { kind: "plan"; taskId: string }
+  | { kind: "renametask"; taskId: string }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -86,6 +87,8 @@ export function Modals({ state, legacyMajor = false }: { state: ModalState; lega
       return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} />;
     case "plan":
       return <PlanModal taskId={state.taskId} />;
+    case "renametask":
+      return <RenameTaskModal taskId={state.taskId} />;
   }
 }
 
@@ -155,7 +158,7 @@ function PlanModal({ taskId }: { taskId: string }) {
   const ui = useUi();
   const task = core.getTask(taskId);
   const today = dateKey(Date.now());
-  const [date, setDate] = useState(task?.plannedDate ?? "");
+  const [date, setDate] = useState(task?.plannedDate ?? today);
   const [estimate, setEstimate] = useState(task?.estimateMin ? fmtEstimate(task.estimateMin) : "");
   // 固定时间一律默认不勾：排期默认只到天，只有会议 / 约好的事才手动勾上
   const [fixed, setFixed] = useState(false);
@@ -305,6 +308,41 @@ function PlanModal({ taskId }: { taskId: string }) {
           {perDay != null ? `；预计约 ${fmtEstimate(perDay)}/天` : ""}
         </div>
       )}
+    </Modal>
+  );
+}
+
+/** 只改任务名；历史记录、排期、估时都不动。 */
+function RenameTaskModal({ taskId }: { taskId: string }) {
+  const ui = useUi();
+  const task = core.getTask(taskId);
+  const [text, setText] = useState(task?.text ?? "");
+  if (!task) return null;
+  return (
+    <Modal
+      title="重命名任务"
+      desc="只改这条任务的名字，排期、估时和历史时间记录都不受影响。"
+      saveText="保存"
+      onSave={() => {
+        const r = core.renameTask(taskId, text);
+        if (!r.ok) {
+          ui.toast(r.err);
+          return false;
+        }
+        ui.toast(`已重命名为「${r.task.text}」`);
+      }}
+    >
+      <label className="field">
+        任务名称
+        <input
+          className="input"
+          autoFocus
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          placeholder="输入新的任务名"
+        />
+      </label>
     </Modal>
   );
 }

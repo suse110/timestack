@@ -3780,6 +3780,24 @@ button.task-est:hover { color: var(--text); }
 .task-done-toggle { margin-top: 6px; }
 .task-row.done { opacity: 0.55; }
 .task-row.done .task-name { text-decoration: line-through; }
+.task-rename {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.task-row:hover .task-rename,
+.task-rename:focus-visible { opacity: 1; pointer-events: auto; }
+.task-rename:hover { color: var(--text); background: var(--veil-2); }
 /* 计划视图：日 / 周 / 月三档缩放；条 = 计划虚线框 + 实际计时实心块 */
 .plan-wrap { display: flex; flex-direction: column; gap: 8px; }
 .plan-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); }

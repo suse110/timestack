@@ -459,6 +459,22 @@ assert.equal(m.parseEstimateInput("1.5h"), 90);
 assert.equal(m.parseEstimateInput("90"), 90);
 assert.equal(m.parseEstimateInput("  "), null);
 assert.equal(m.parseEstimateInput("abc"), null);
+const hintSlots = m.defaultSlots();
+const hintAt = m.parseCaptureInput("写周报 @14:00", hintSlots, "2026-12-07");
+const hintAfter = m.parseCaptureInput("写周报 后天", hintSlots, "2026-12-07");
+const hintCnDate = m.parseCaptureInput("写周报 12月9日", hintSlots, "2026-12-07");
+const hintEst = m.parseCaptureInput("写周报 ~90m", hintSlots, "2026-12-07");
+const hintNotes = m.parseCaptureInput("写周报 #等评审 #带电脑", hintSlots, "2026-12-07");
+const hintRecur = m.parseCaptureInput("健身 每周五 19:00", hintSlots, "2026-12-07");
+check(
+  "提示里的写法都能解析",
+  hintAt.ok && hintAt.plannedMin === 840 &&
+    hintAfter.ok && hintAfter.plannedDate === "2026-12-09" &&
+    hintCnDate.ok && hintCnDate.plannedDate === "2026-12-09" &&
+    hintEst.ok && hintEst.estimateMin === 90 &&
+    hintNotes.ok && hintNotes.note === "等评审\n带电脑" &&
+    hintRecur.ok && hintRecur.recur?.weekdays[0] === 5 && hintRecur.plannedMin === 1140,
+);
 console.log("plan parse ok");
 
 // 30. 唯一加任务输入解析
@@ -553,6 +569,19 @@ check(
 ce.setTaskEstimate(et.id, null);
 check("估时可清空", ce.getTask(et.id).estimateMin === undefined);
 console.log("task estimate ok");
+
+// 31a3. 任务重命名
+const crn = new m.TimeStackCore(() => clock);
+crn.load(m.emptySnapshot());
+const renameTk = crn.addTask({ text: "旧名字", categoryId: "dev", plannedDate: "2026-12-09" });
+const renamedTk = crn.renameTask(renameTk.id, "新名字");
+check(
+  "任务可重命名且保留排期",
+  renamedTk.ok && crn.getTask(renameTk.id).text === "新名字" && crn.getTask(renameTk.id).plannedDate === "2026-12-09",
+);
+check("空任务名拒绝重命名", crn.renameTask(renameTk.id, "  ").ok === false);
+const dupTk = crn.addTask({ text: "已有任务", categoryId: "dev" });
+check("同名待办拒绝重命名", crn.renameTask(renameTk.id, "已有任务").ok === false && dupTk.text === "已有任务");
 
 // 31b. 多天任务：每天一条独立任务，估时按天分摊
 const cm = new m.TimeStackCore(() => clock);

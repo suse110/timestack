@@ -564,6 +564,23 @@ export class TimeStackCore {
     return true;
   }
 
+  /** 重命名任务；空名或与其它未完成任务的名称重复时拒绝。 */
+  renameTask(id: string, text: string): { ok: true; task: Task } | { ok: false; err: string } {
+    const task = this.getTask(id);
+    if (!task) return { ok: false, err: "任务不存在" };
+    const clean = text.trim();
+    if (!clean) return { ok: false, err: "任务名不能为空" };
+    if (this.tasks.some((t) => t.id !== id && !t.done && t.text === clean)) {
+      return { ok: false, err: "已有同名待办" };
+    }
+    task.text = clean;
+    // 正在计时 / 挂起中的条目跟着改名，停止后写入的记录也是新名字
+    if (this.active?.taskId === id) this.active.itemName = clean;
+    for (const e of this.stack) if (e.taskId === id) e.itemName = clean;
+    this.emit();
+    return { ok: true, task };
+  }
+
   /** 到点提醒是否开启：排了时间且没被手动关掉 */
   taskReminderOn(task: Task): boolean {
     return reminderEnabled(task);

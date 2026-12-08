@@ -42,7 +42,8 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         fn: () => c.setTaskReminder(task.id, !remindOn),
       });
     }
-    items.push("sep", { label: "删除任务", danger: true, fn: () => deleteTaskAction(c, ui, task.id) });
+    items.push("sep", { label: "✎ 重命名任务…", fn: () => ui.openRenameTask(task.id) });
+    items.push({ label: "删除任务", danger: true, fn: () => deleteTaskAction(c, ui, task.id) });
     ui.openCtx(e.clientX, e.clientY, task.text, items);
   };
 
@@ -140,6 +141,16 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {check}
       {time}
       {name}
+      <button
+        className="task-rename"
+        title="重命名任务"
+        onClick={(e) => {
+          e.stopPropagation();
+          ui.openRenameTask(task.id);
+        }}
+      >
+        ✎
+      </button>
       {estimate}
       {task.recur && (
         <span className="task-recur" title={fmtRecur(task.recur)}>↻ {fmtRecur(task.recur)}</span>

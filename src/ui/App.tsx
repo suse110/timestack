@@ -161,6 +161,24 @@ const loadSettings = (accountId: string): Settings => {
   }
 };
 
+/** 加任务框的轮播用法：覆盖分类、日期、时间、估时、重复、备注和组合写法 */
+const QUICK_HINTS = [
+  "写周报 → 收件箱",
+  "核心研发 写周报 → 按名称归到方块",
+  "1 写周报 → 按编号归到方块",
+  "写周报 今天 → 今日计划",
+  "写周报 14:00（或 @14:00）→ 今天 14:00",
+  "写周报 明天 14:00 → 指定日期时间",
+  "写周报 后天 → 也支持大后天 / 下周一",
+  "写周报 周五 → 最近的周五",
+  "写周报 12-09 → 也支持 12月9日 / 12/09",
+  "写周报 ~1h30 → 估时也支持 ~45m / ~90m",
+  "健身 每周五 19:00 → 每周重复",
+  "写周报 #等评审 #带电脑 → 多条备注",
+  "写周报 明天 ~45m #等评审 → 组合",
+  "核心研发 写周报 明天 14:00 ~1h30 #带电脑 → 全部组合",
+];
+
 export function App({ accountId = OWNER_ID, host = false }: { accountId?: string; host?: boolean }) {
   useCore();
   const now = useNow();
@@ -197,6 +215,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   }, [settings.theme]);
   const [ctx, setCtx] = useState<{ x: number; y: number; header: string; items: (CtxItem | "sep")[] } | null>(null);
   const [quickAdd, setQuickAdd] = useState("");
+  const [quickFocused, setQuickFocused] = useState(false);
+  const [quickHint, setQuickHint] = useState(0);
   const toastTimer = useRef(0);
   const bannerTimer = useRef(0);
   const quickRef = useRef<HTMLInputElement>(null);
@@ -212,6 +232,12 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   }, [accountId]);
   useEffect(() => setSoundEnabled(!host && settings.sound), [host, settings.sound]);
   useEffect(() => writeSettingsRaw(accountId, JSON.stringify(settings)), [accountId, settings]);
+  // 加任务占位提示轮播：聚焦或正在输入时暂停，避免打断
+  useEffect(() => {
+    if (quickFocused || quickAdd.trim()) return;
+    const t = window.setInterval(() => setQuickHint((i) => (i + 1) % QUICK_HINTS.length), 7000);
+    return () => window.clearInterval(t);
+  }, [quickFocused, quickAdd]);
 
   // 家人隐藏窗口：从 Rust 拿分配到的外屏端口
   useEffect(() => {
@@ -351,6 +377,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       openNote: (segId) => setModal({ kind: "note", segId }),
       openSegEdit: (segId) => setModal({ kind: "editseg", segId }),
       openPlanTask: (taskId) => setModal({ kind: "plan", taskId }),
+      openRenameTask: (taskId) => setModal({ kind: "renametask", taskId }),
       openSlotEditor: (slotId) => setModal({ kind: "slot", slotId }),
       openItemAdd: (slotId) => setModal({ kind: "item", slotId }),
       startWithBackfill: (slotId) => {
@@ -1303,8 +1330,10 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 value={quickAdd}
                 onChange={(e) => setQuickAdd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                placeholder="加任务：1 写周报 ~1h30 明天"
-                title="回车加入收件箱/分类待办/今日计划；末尾写 ~1h30 就是估时（F2）"
+                onFocus={() => setQuickFocused(true)}
+                onBlur={() => setQuickFocused(false)}
+                placeholder={`加任务：${QUICK_HINTS[quickHint]}`}
+                title={`用法（${quickHint + 1}/${QUICK_HINTS.length}）：${QUICK_HINTS[quickHint]}\n\n${QUICK_HINTS.map((h) => `· ${h}`).join("\n")}\n\nF2 聚焦；日期、时间、~估时、#备注、每周重复可以组合使用。`}
               />
               <span className="kbd quick-kbd">F2</span>
             </div>
