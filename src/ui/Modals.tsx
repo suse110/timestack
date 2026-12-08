@@ -19,6 +19,7 @@ export type ModalState =
   | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[]; existingNames?: string[] }
   | { kind: "plan"; taskId: string }
   | { kind: "renametask"; taskId: string }
+  | { kind: "tasknote"; taskId: string }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -89,6 +90,8 @@ export function Modals({ state, legacyMajor = false }: { state: ModalState; lega
       return <PlanModal taskId={state.taskId} />;
     case "renametask":
       return <RenameTaskModal taskId={state.taskId} />;
+    case "tasknote":
+      return <TaskNoteModal taskId={state.taskId} />;
   }
 }
 
@@ -343,6 +346,34 @@ function RenameTaskModal({ taskId }: { taskId: string }) {
           placeholder="输入新的任务名"
         />
       </label>
+    </Modal>
+  );
+}
+
+/** 任务备注跟任务走，不写进时间流水；洞察的「按事项」里显示。 */
+function TaskNoteModal({ taskId }: { taskId: string }) {
+  const ui = useUi();
+  const task = core.getTask(taskId);
+  const [text, setText] = useState(task?.note ?? "");
+  if (!task) return null;
+  return (
+    <Modal
+      title={`任务备注：${task.text}`}
+      desc="这条备注跟着任务走，不会写进时间流水；洞察页切到「按事项」时显示在事项顶部。"
+      saveText="保存备注"
+      onSave={() => {
+        core.setTaskNote(taskId, text);
+        ui.toast(text.trim() ? "任务备注已保存" : "任务备注已清空");
+      }}
+    >
+      <textarea
+        className="textarea"
+        autoFocus
+        rows={4}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="例如：等后端联调 / 依赖设计确认 / 下周继续跟进"
+      />
     </Modal>
   );
 }

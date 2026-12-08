@@ -599,6 +599,20 @@ check("空任务名拒绝重命名", crn.renameTask(renameTk.id, "  ").ok === fa
 const dupTk = crn.addTask({ text: "已有任务", categoryId: "dev" });
 check("同名待办拒绝重命名", crn.renameTask(renameTk.id, "已有任务").ok === false && dupTk.text === "已有任务");
 
+// 31a4. 任务备注与时间段备注分开
+const ctn = new m.TimeStackCore(() => clock);
+ctn.load(m.emptySnapshot());
+const nt = ctn.addTask({ text: "任务备注测试", note: "初始任务背景", categoryId: "dev" });
+check("任务备注保存在任务上", ctn.getTask(nt.id).note === "初始任务背景");
+ctn.setTaskNote(nt.id, "等后端联调");
+check("任务备注可修改", ctn.getTask(nt.id).note === "等后端联调");
+ctn.tapTask(nt.id);
+check("开始任务不把任务备注复制进时间段", ctn.active?.note === "");
+ctn.setNote("ACTIVE", "这一段的具体工作");
+check("时间段备注独立保存", ctn.active?.note === "这一段的具体工作" && ctn.getTask(nt.id).note === "等后端联调");
+ctn.setTaskNote(nt.id, "");
+check("任务备注可清空", ctn.getTask(nt.id).note === undefined);
+
 // 31b. 多天任务：每天一条独立任务，估时按天分摊
 const cm = new m.TimeStackCore(() => clock);
 cm.load(m.emptySnapshot());

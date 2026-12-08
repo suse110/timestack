@@ -391,6 +391,7 @@ export function App({
       openSegEdit: (segId) => setModal({ kind: "editseg", segId }),
       openPlanTask: (taskId) => setModal({ kind: "plan", taskId }),
       openRenameTask: (taskId) => setModal({ kind: "renametask", taskId }),
+      openTaskNote: (taskId) => setModal({ kind: "tasknote", taskId }),
       openSlotEditor: (slotId) => setModal({ kind: "slot", slotId }),
       openItemAdd: (slotId) => setModal({ kind: "item", slotId }),
       startWithBackfill: (slotId) => {

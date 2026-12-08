@@ -34,7 +34,7 @@ function swipeLabel(action: TileSwipeAction, text: string, running: boolean): st
     case "complete":
       return `✓ 完成「${text}」`;
     case "note":
-      return "📝 备注 / 调时间";
+      return running ? "📝 备注当前进行中" : "📝 备注最近一段";
     case "backfill":
       return "⏪ 调整开始时间";
     case "prev":
@@ -218,7 +218,7 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
           break;
         }
         case "note":
-          if (core.active?.slotId === slotId) ui.openBackfill();
+          if (core.active?.slotId === slotId) ui.openNote("ACTIVE");
           else {
             const last = [...core.segments].reverse().find((r) => r.slotId === slotId);
             if (last) ui.openNote(last.id);

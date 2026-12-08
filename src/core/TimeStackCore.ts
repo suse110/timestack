@@ -581,6 +581,17 @@ export class TimeStackCore {
     return { ok: true, task };
   }
 
+  /** 任务备注：跟任务走，不写进时间片段；空字符串表示清空 */
+  setTaskNote(id: string, note: string): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    const clean = note.trim();
+    if (clean) task.note = clean;
+    else delete task.note;
+    this.emit();
+    return true;
+  }
+
   /** 到点提醒是否开启：排了时间且没被手动关掉 */
   taskReminderOn(task: Task): boolean {
     return reminderEnabled(task);
@@ -1121,7 +1132,7 @@ export class TimeStackCore {
       sessionId: this.newSessionId(),
       startMs: now,
       accumulatedMs: 0,
-      note: task.note ?? "",
+      note: "",
     };
   }
 

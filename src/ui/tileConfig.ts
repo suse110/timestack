@@ -16,7 +16,7 @@ export interface TileSwipeMap {
 export const TILE_SWIPE_LABELS: Record<TileSwipeAction, string> = {
   none: "无",
   complete: "完成当前子项",
-  note: "备注 / 调时间",
+  note: "备注（进行中 / 最近一段）",
   backfill: "调整开始时间",
   prev: "上一项",
   next: "下一项",

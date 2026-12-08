@@ -38,6 +38,8 @@ export interface UiApi {
   openPlanTask(taskId: string): void;
   /** 重命名已添加的任务 */
   openRenameTask(taskId: string): void;
+  /** 编辑任务本身的备注（不写进时间流水） */
+  openTaskNote(taskId: string): void;
   openSlotEditor(slotId: string | null): void;
   openImport(prefill?: string): void;
   /** 编辑模板；name 为 null 表示新建（fromCurrent= true 时用当前方块做初始内容） */

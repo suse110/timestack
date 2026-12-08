@@ -23,7 +23,6 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (variant === "tile") return;
     const items: (CtxItem | "sep")[] = [
       active
         ? { label: "⏹ 停止", fn: () => tapTaskAction(c, ui, task.id) }
@@ -43,6 +42,10 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       });
     }
     items.push("sep", { label: "✎ 重命名任务…", fn: () => ui.openRenameTask(task.id) });
+    items.push({
+      label: task.note ? "📝 编辑任务备注…" : "📝 补充任务备注…",
+      fn: () => ui.openTaskNote(task.id),
+    });
     items.push({ label: "删除任务", danger: true, fn: () => deleteTaskAction(c, ui, task.id) });
     ui.openCtx(e.clientX, e.clientY, task.text, items);
   };
@@ -104,6 +107,20 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   })();
 
   const remind = remindOn ? <span className="task-remind" title="到点提醒">🔔</span> : null;
+  const taskNote = task.note?.trim()
+    ? (
+        <button
+          className="task-note-mark"
+          title={`任务备注：${task.note}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            ui.openTaskNote(task.id);
+          }}
+        >
+          📝
+        </button>
+      )
+    : null;
   const overdueBadge = overdue ? <span className="task-overdue" title="已过计划时间">逾期</span> : null;
   const liveDot = active ? <span className="task-live" title="正在计时">●</span> : null;
 
@@ -116,6 +133,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
           {time}
           {estimate}
           {actual}
+          {taskNote}
           {remind}
           {overdueBadge}
           {liveDot}
@@ -141,6 +159,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {check}
       {time}
       {name}
+      {taskNote}
       <button
         className="task-rename"
         title="重命名任务"

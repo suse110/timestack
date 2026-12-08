@@ -9,6 +9,9 @@ import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 import { saveText } from "./save";
 import { OWNER_ID } from "../account";
+import { UNCATEGORIZED_ID, type Segment } from "../core/types";
+
+type InsightTab = "overview" | "items" | "notes" | "program";
 
 const MODES: { id: RangeMode; label: string }[] = [
   { id: "day", label: "日" },
@@ -25,6 +28,9 @@ export function Reports({ accountId }: { accountId: string }) {
   const core = useCore();
   const now = useNow(5000);
   const [mode, setMode] = useState<RangeMode>("day");
+  const [tab, setTab] = useState<InsightTab>("overview");
+  const [noteGroup, setNoteGroup] = useState<"date" | "item">("date");
+  const [noteFocus, setNoteFocus] = useState<{ slotId: string; itemName: string } | null>(null);
   const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
@@ -125,10 +131,70 @@ export function Reports({ accountId }: { accountId: string }) {
   const rangeEnd = range.endMs;
   const showTimeline = Math.round((rangeEnd - rangeStart) / DAY) <= 31;
   const activeSession = core.active?.sessionId ?? null;
-  // 程序使用记录只属于主人账号；家人账号连请求都不发
-  const isOwner = accountId === OWNER_ID;
+  // 程序使用记录只属于主人账号；家人账号连请求都不发。演示模式也展示程序页签。
+  const realOwner = accountId === OWNER_ID;
+  const isOwner = realOwner || accountId === "demo";
+  const effectiveTab: InsightTab = tab === "program" && !isOwner ? "overview" : tab;
+  const keyOf = (slotId: string, itemName: string) => `${slotId}\u0000${itemName}`;
+  const noteSegments = segments
+    .filter((s) => !!s.note?.trim())
+    .sort((a, b) => b.startMs - a.startMs);
+  const notesByItem = new Map<string, Segment[]>();
+  for (const s of noteSegments) {
+    const k = keyOf(s.slotId, s.itemName);
+    const arr = notesByItem.get(k) ?? [];
+    arr.push(s);
+    notesByItem.set(k, arr);
+  }
+  const taskNoteOf = (slotId: string, itemName: string) => {
+    const cat = slotId === UNCATEGORIZED_ID ? null : slotId;
+    return core.tasks.find(
+      (t) => t.text === itemName && (t.categoryId ?? null) === cat && !!t.note?.trim(),
+    );
+  };
+  const matchKw = (text: string) => !kw || text.includes(kw);
+  const filteredNotes = noteSegments.filter(
+    (s) =>
+      (!noteFocus || (s.slotId === noteFocus.slotId && s.itemName === noteFocus.itemName)) &&
+      (matchKw(s.note) || matchKw(s.itemName) || matchKw(s.slotName)),
+  );
+  const filteredItems = report.items.filter(
+    (it) => matchKw(it.itemName) || matchKw(it.slotName),
+  );
+  const noteGroupMap = new Map<
+    string,
+    { slotId: string; itemName: string; slotName: string; totalMs: number; notes: Segment[] }
+  >();
+  for (const s of segments) {
+    const k = keyOf(s.slotId, s.itemName);
+    const g = noteGroupMap.get(k) ?? {
+      slotId: s.slotId,
+      itemName: s.itemName,
+      slotName: s.slotName,
+      totalMs: 0,
+      notes: [],
+    };
+    g.totalMs += Math.max(0, s.endMs - s.startMs);
+    if (!g.slotName) g.slotName = s.slotName;
+    noteGroupMap.set(k, g);
+  }
+  for (const s of noteSegments) {
+    const k = keyOf(s.slotId, s.itemName);
+    const g = noteGroupMap.get(k);
+    if (g) g.notes.push(s);
+  }
+  const noteItemGroups = [...noteGroupMap.values()]
+    .map((g) => ({
+      it: { slotId: g.slotId, itemName: g.itemName, slotName: g.slotName, totalMs: g.totalMs },
+      notes: g.notes.filter((s) => matchKw(s.note) || matchKw(s.itemName) || matchKw(s.slotName)),
+      task: taskNoteOf(g.slotId, g.itemName),
+    }))
+    .filter((g) => g.notes.length > 0 || !!g.task?.note)
+    .filter((g) => !noteFocus || (g.it.slotId === noteFocus.slotId && g.it.itemName === noteFocus.itemName))
+    .filter((g) => !kw || g.notes.length > 0 || matchKw(g.it.itemName) || matchKw(g.it.slotName) || matchKw(g.task?.note ?? ""));
+  const noteEntryCount = noteSegments.length + noteItemGroups.filter((g) => !!g.task?.note).length;
   useEffect(() => {
-    if (!isOwner || !("__TAURI_INTERNALS__" in window)) return;
+    if (!realOwner || !("__TAURI_INTERNALS__" in window)) return;
     let dead = false;
     const load = async () => {
       try {
@@ -194,7 +260,7 @@ export function Reports({ accountId }: { accountId: string }) {
       dead = true;
       clearInterval(t);
     };
-  }, [accountId, isOwner, rangeStart, rangeEnd, showTimeline, activeSession, core]);
+  }, [accountId, realOwner, rangeStart, rangeEnd, showTimeline, activeSession, core]);
 
   return (
     <div className="reports" onContextMenu={reportsCtx}>
@@ -263,14 +329,38 @@ export function Reports({ accountId }: { accountId: string }) {
         </button>
       </div>
 
+      <div className="insight-tabs">
+        <button className={effectiveTab === "overview" ? "on" : ""} onClick={() => setTab("overview")}>
+          <b>▦</b> 总览
+        </button>
+        <button className={effectiveTab === "items" ? "on" : ""} onClick={() => setTab("items")}>
+          <b>☰</b> 事项 <span>{report.items.length}</span>
+        </button>
+        <button
+          className={effectiveTab === "notes" ? "on" : ""}
+          onClick={() => {
+            setTab("notes");
+            setNoteFocus(null);
+          }}
+        >
+          <b>✎</b> 备注 <span>{noteEntryCount}</span>
+        </button>
+        {isOwner && (
+          <button className={effectiveTab === "program" ? "on" : ""} onClick={() => setTab("program")}>
+            <b>▤</b> 程序
+          </button>
+        )}
+      </div>
+
+      {effectiveTab === "overview" && (
       <div className="kpi-row">
         <div className="kpi">
-          <div className="kpi-label">⏱ {noun}总记录</div>
+          <div className="kpi-label">◷ {noun}总记录</div>
           <div className="kpi-val">{fmtDur(report.totalMs)}</div>
           <div className="kpi-sub">共 {segments.length} 段</div>
         </div>
         <div className="kpi">
-          <div className="kpi-label">🎯 最长连续专注</div>
+          <div className="kpi-label">◎ 最长连续专注</div>
           <div className="kpi-val">{fmtDur(report.maxFocusMs)}</div>
           <div className="kpi-sub">不含休息类方块</div>
         </div>
@@ -280,9 +370,10 @@ export function Reports({ accountId }: { accountId: string }) {
           <div className="kpi-sub">{core.stack.length ? `当前挂起 ${core.stack.length} 项` : "当前无挂起"}</div>
         </div>
       </div>
+      )}
 
       <div className="reports-body">
-        {plan.planned > 0 && (
+        {effectiveTab === "overview" && plan.planned > 0 && (
           <div className="box wide plan-audit">
             <div className="box-title">
               <span>📋 计划 vs 实际</span>
@@ -321,11 +412,13 @@ export function Reports({ accountId }: { accountId: string }) {
             </div>
           </div>
         )}
-        <div className="box wide">
-          <div className="box-title">
-            <span>🧭 打断复盘</span>
-            <span className="muted">完整打断 = 被打断后区间内还回去过；占用 = 打断段时长合计</span>
-          </div>
+        {effectiveTab === "overview" && (
+        <details className="box wide overview-fold">
+          <summary className="box-title">
+            <span>⏸ 打断复盘</span>
+            <span className="muted">展开查看 · 完整打断 = 被打断后区间内还回去过</span>
+          </summary>
+          <div className="overview-fold-body">
           {!insight.events.length ? (
             <div className="muted pad">这段时间没有完整的打断记录——专注时段没被切碎，好事</div>
           ) : (
@@ -383,9 +476,11 @@ export function Reports({ accountId }: { accountId: string }) {
               </div>
             </>
           )}
-        </div>
+          </div>
+        </details>
+        )}
 
-        {isOwner && showTimeline && (
+        {effectiveTab === "program" && isOwner && showTimeline && (
           <div className="box wide">
             <div className="box-title">
               <span>程序时间线 · {noun}</span>
@@ -395,7 +490,7 @@ export function Reports({ accountId }: { accountId: string }) {
           </div>
         )}
 
-        {isOwner && (
+        {effectiveTab === "program" && isOwner && (
           <div className="box">
             <div className="box-title">
               <span>程序使用 · {noun}</span>
@@ -414,7 +509,7 @@ export function Reports({ accountId }: { accountId: string }) {
           </div>
         )}
 
-        {isOwner && (
+        {effectiveTab === "program" && isOwner && (
           <div className="box">
             <div className="box-title">
               <span>常用窗口标题 · {noun}</span>
@@ -429,7 +524,7 @@ export function Reports({ accountId }: { accountId: string }) {
           </div>
         )}
 
-        {isOwner && (
+        {effectiveTab === "program" && isOwner && (
           <div className="box">
             <div className="box-title">
               <span>程序分类 · {noun}</span>
@@ -440,9 +535,10 @@ export function Reports({ accountId }: { accountId: string }) {
           </div>
         )}
 
+        {effectiveTab === "overview" && (
         <div className="box">
           <div className="box-title">
-            <span>📊 分类投入分布</span>
+            <span>▥ 分类投入分布</span>
             <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
           </div>
           {report.slotTotals.map((s) => (
@@ -460,36 +556,13 @@ export function Reports({ accountId }: { accountId: string }) {
           ))}
           {!report.slotTotals.length && <div className="muted pad">这段时间还没有记录</div>}
         </div>
+        )}
 
-        <div className="box">
-          <div className="box-title">
-            <span>📝 重点事项</span>
-            <span className="muted">按耗时排序 · 前 6 条；Markdown 源码收在下面</span>
-          </div>
-          <div className="report-items">
-            {report.items.slice(0, 6).map((it) => (
-              <div className="report-item-row" key={it.slotId + "|" + it.itemName}>
-                <i style={{ background: core.getSlot(it.slotId)?.accent ?? "var(--text-dim)" }} />
-                <span className="report-item-name" title={it.itemName}>{it.itemName}</span>
-                <span className="report-item-cat">{it.slotName}</span>
-                <span className="report-item-dur">
-                  {fmtDur(it.totalMs)}
-                  {it.interrupts > 0 ? ` · 打断 ${it.interrupts}` : ""}
-                </span>
-              </div>
-            ))}
-            {!report.items.length && <div className="muted pad">这段时间还没有记录</div>}
-          </div>
-          <details className="report-md">
-            <summary>查看 Markdown 源码（导出 / 复制用）</summary>
-            <pre className="report-pre">{md}</pre>
-          </details>
-        </div>
-
+        {effectiveTab === "overview" && (
         <div className="box wide">
           <div className="box-title">
-            <span>🗓 {isYear ? "年度热力图" : "每日投入"}</span>
-            <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天可跳到那一天的「今天做了什么」"}</span>
+            <span>▤ {isYear ? "年度热力图" : "每日投入"}</span>
+            <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天跳到当天记录"}</span>
           </div>
           {isYear ? (
             <YearHeatmap days={report.days} max={maxDay} />
@@ -530,67 +603,205 @@ export function Reports({ accountId }: { accountId: string }) {
           )}
           <Legend />
         </div>
+        )}
 
-        <div className="box wide">
-          <div className="box-title">
-            <span>做了什么（同一事项的多段已合并）</span>
-          </div>
-          {report.items.map((it, i) => (
-            <div key={i} className="sum-row">
-              <i className="sum-dot" style={{ background: core.getSlot(it.slotId)?.accent ?? "#7a8494" }} />
-              <div className="sum-body">
-                <div className="sum-name">
-                  <span className="sum-cat">{it.slotName}</span>
-                  {it.itemName}
-                </div>
-                <div className="sum-meta">
-                  {fmtClock(it.firstStart)} ~ {fmtClock(it.lastEnd)} · {it.segments} 段
-                  {it.interrupts > 0 && <b className="tag">被打断 {it.interrupts} 次</b>}
-                </div>
-              </div>
-              <span className="sum-dur">{fmtDur(it.totalMs)}</span>
+        {effectiveTab === "items" && (
+          <div className="box wide">
+            <div className="box-title">
+              <span>☰ 事项</span>
+              <span className="muted">按耗时排序 · 点击「备注 N」跳到备注页</span>
             </div>
-          ))}
-          {!report.items.length && <div className="muted pad">这段时间还没有记录</div>}
-        </div>
-
-        <div className="box wide">
-          <div className="box-title">
-            <span>备注{kw ? `（筛选「${kw}」）` : ""}</span>
-            <input className="search" placeholder="搜索备注，例如 DMA" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <div className="report-search-row">
+              <input
+                className="search"
+                placeholder="搜索事项或分类，例如 DMA"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="item-table">
+              {filteredItems.map((it) => {
+                const count = notesByItem.get(keyOf(it.slotId, it.itemName))?.length ?? 0;
+                const task = taskNoteOf(it.slotId, it.itemName);
+                return (
+                  <div className="item-row" key={it.slotId + "|" + it.itemName}>
+                    <i style={{ background: core.getSlot(it.slotId)?.accent ?? "var(--text-dim)" }} />
+                    <div className="item-main">
+                      <div className="item-name">
+                        <span title={it.itemName}>{it.itemName}</span>
+                        {task?.note && (
+                          <button
+                            className="task-note-badge"
+                            title={`任务备注：${task.note}`}
+                            onClick={() => ui.openTaskNote(task.id)}
+                          >
+                            📝
+                          </button>
+                        )}
+                      </div>
+                      <div className="item-meta">
+                        {it.slotName} · {fmtClock(it.firstStart)}–{fmtClock(it.lastEnd)} · {it.segments} 段
+                        {it.interrupts > 0 ? ` · 被打断 ${it.interrupts} 次` : ""}
+                      </div>
+                    </div>
+                    <span className="item-dur">{fmtDur(it.totalMs)}</span>
+                    <button
+                      className="mini item-notes"
+                      disabled={!count}
+                      title={count ? "查看这件事的备注" : "这件事还没有备注"}
+                      onClick={() => {
+                        setNoteFocus({ slotId: it.slotId, itemName: it.itemName });
+                        setTab("notes");
+                      }}
+                    >
+                      备注 {count}
+                    </button>
+                  </div>
+                );
+              })}
+              {!filteredItems.length && <div className="muted pad">这段时间还没有记录</div>}
+            </div>
           </div>
-          {report.notes
-            .filter((n) => !kw || n.note.includes(kw) || n.itemName.includes(kw))
-            .map((n) => (
-              <div
-                key={n.segId}
-                className="note-row"
-                onClick={() => ui.openNote(n.segId)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  ui.openCtx(e.clientX, e.clientY, n.itemName, [
-                    { label: "✎ 编辑备注…", fn: () => ui.openNote(n.segId) },
-                    {
-                      label: "📋 复制备注",
-                      fn: () => copy(`${dateKey(n.time)} ${fmtClock(n.time)} ${n.slotName} / ${n.itemName}\n${n.note}`),
-                    },
-                    { label: "↗ 跳到当天", fn: () => ui.go("today", startOfDay(n.time)) },
-                  ]);
+        )}
+
+        {effectiveTab === "notes" && (
+          <div className="box wide">
+            <div className="box-title">
+              <span>✎ 备注</span>
+              <span className="muted">跟随当前时间范围 · 全文显示 · 搜索覆盖备注和事项</span>
+            </div>
+            <div className="notes-toolbar">
+              <input
+                className="search"
+                placeholder="搜索备注或事项，例如 DMA"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <div className="seg">
+                <button className={noteGroup === "date" ? "on" : ""} onClick={() => setNoteGroup("date")}>
+                  按日期
+                </button>
+                <button className={noteGroup === "item" ? "on" : ""} onClick={() => setNoteGroup("item")}>
+                  按事项
+                </button>
+              </div>
+              <button
+                className="mini"
+                onClick={() => {
+                  const text =
+                    noteGroup === "date"
+                      ? filteredNotes
+                          .map((s) => `${dateKey(s.startMs)} ${fmtClock(s.startMs)} ${s.slotName} / ${s.itemName}\n${s.note}`)
+                          .join("\n\n")
+                      : noteItemGroups
+                          .map((g) => {
+                            const lines = [`${g.it.slotName} / ${g.it.itemName}`];
+                            if (g.task?.note) lines.push(`[任务备注] ${g.task.note}`);
+                            for (const s of g.notes) lines.push(`${dateKey(s.startMs)} ${fmtClock(s.startMs)} ${s.note}`);
+                            return lines.join("\n");
+                          })
+                          .join("\n\n");
+                  copy(text || "当前筛选没有备注");
                 }}
               >
-                <span className="mono muted">
-                  {dateKey(n.time)} {fmtClock(n.time)}
-                </span>
-                <span className="note-cat">
-                  {n.slotName} / {n.itemName}
-                </span>
-                <span>{n.note}</span>
+                复制筛选结果
+              </button>
+            </div>
+            {noteFocus && (
+              <div className="note-focus">
+                只看：{core.getSlot(noteFocus.slotId)?.name ?? noteFocus.slotId} / {noteFocus.itemName}
+                <button className="mini" onClick={() => setNoteFocus(null)}>×</button>
               </div>
-            ))}
-          {!report.notes.length && <div className="muted pad">还没有备注</div>}
-        </div>
+            )}
+            {noteGroup === "date" ? (
+              (() => {
+                const days = new Map<string, Segment[]>();
+                for (const s of filteredNotes) {
+                  const k = dateKey(s.startMs);
+                  const arr = days.get(k) ?? [];
+                  arr.push(s);
+                  days.set(k, arr);
+                }
+                return [...days.entries()].map(([day, rows]) => (
+                  <section className="note-day" key={day}>
+                    <div className="note-day-head">
+                      <span>{day}</span>
+                      <span className="muted">{rows.length} 条</span>
+                    </div>
+                    {rows.map((s) => <NoteRow key={s.id} seg={s} showDate={false} />)}
+                  </section>
+                ));
+              })()
+            ) : (
+              noteItemGroups.map((g) => (
+                <section className="note-item-group" key={g.it.slotId + "|" + g.it.itemName}>
+                  <div className="note-item-head">
+                    <i style={{ background: core.getSlot(g.it.slotId)?.accent ?? "var(--text-dim)" }} />
+                    <span>{g.it.slotName} / {g.it.itemName}</span>
+                    <b>{fmtDur(g.it.totalMs)}</b>
+                  </div>
+                  {g.task?.note && (
+                    <div className="task-note-block">
+                      <span className="task-note-label">任务备注</span>
+                      <p>{g.task.note}</p>
+                      <button className="mini" onClick={() => ui.openTaskNote(g.task!.id)}>编辑</button>
+                    </div>
+                  )}
+                  {g.notes.map((s) => <NoteRow key={s.id} seg={s} showDate />)}
+                </section>
+              ))
+            )}
+            {noteGroup === "date" && !filteredNotes.length && <div className="muted pad">这段时间还没有备注</div>}
+            {noteGroup === "item" && !noteItemGroups.length && <div className="muted pad">这段时间还没有备注</div>}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function NoteRow({ seg, showDate }: { seg: Segment; showDate: boolean }) {
+  const core = useCore();
+  const ui = useUi();
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(seg.note);
+  useEffect(() => setVal(seg.note), [seg.id, seg.note]);
+  const save = () => {
+    core.setNote(seg.id, val);
+    setEditing(false);
+    ui.toast("备注已保存");
+  };
+  return (
+    <div className="note-row note-row-edit">
+      {showDate && <span className="mono muted note-date">{dateKey(seg.startMs)}</span>}
+      <span className="mono muted">{fmtClock(seg.startMs)}</span>
+      <span className="note-cat">{seg.slotName} / {seg.itemName}</span>
+      <span className="note-dur">{fmtDur(seg.endMs - seg.startMs)}</span>
+      {editing ? (
+        <div className="note-edit">
+          <textarea
+            className="textarea"
+            autoFocus
+            rows={3}
+            value={val}
+            onChange={(e) => setVal(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save();
+              if (e.key === "Escape") setEditing(false);
+            }}
+          />
+          <div className="note-edit-actions">
+            <button className="mini" onClick={() => setEditing(false)}>取消</button>
+            <button className="mini accent" onClick={save}>保存</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <span className="note-text">{seg.note}</span>
+          <button className="mini note-edit-btn" onClick={() => { setVal(seg.note); setEditing(true); }}>编辑</button>
+          <button className="mini" onClick={() => ui.go("today", startOfDay(seg.startMs))}>当天</button>
+        </>
+      )}
     </div>
   );
 }
