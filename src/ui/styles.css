@@ -726,9 +726,9 @@ select {
   grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
   gap: 1px 24px;
 }
-/* 周视图是甘特图，需要比任务列表更高的可视区；纵向滚动交给这个浮层 */
-.grid-view > .task-panel .task-panel-body.week {
-  max-height: min(64vh, calc(100vh - 210px));
+/* 计划视图是甘特图，需要比任务列表更高的可视区；纵横滚动都交给这个浮层 */
+.grid-view > .task-panel .task-panel-body.plan {
+  max-height: min(66vh, calc(100vh - 200px));
   overflow: auto;
 }
 @keyframes task-sheet-in {
@@ -3689,16 +3689,31 @@ select.field:focus {
 .task-done-toggle { margin-top: 6px; }
 .task-row.done { opacity: 0.55; }
 .task-row.done .task-name { text-decoration: line-through; }
-/* 本周视图：7 列可拖拽改日期；拖到哪列就排到哪一天，原计划时间保留 */
-.week-wrap { display: flex; flex-direction: column; gap: 8px; }
-.week-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); }
-.week-range { font-family: var(--mono); }
-.week-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
-/* 本周甘特图：每行一条任务，7 天为列；落点决定日期与时间 */
+/* 计划视图：日 / 周 / 月三档缩放；条 = 计划虚线框 + 实际计时实心块 */
+.plan-wrap { display: flex; flex-direction: column; gap: 8px; }
+.plan-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); }
+.plan-zoom { display: flex; gap: 1px; padding: 1px; border: 1px solid var(--line); border-radius: 6px; background: var(--well); }
+.plan-zoom button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.plan-zoom button:hover { color: var(--text); }
+.plan-zoom button.on { background: var(--surface-raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.plan-range { font-family: var(--mono); }
+.plan-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
+.plan-hint { font-size: 10.5px; color: var(--text-muted); }
+
 .gantt {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--well);
+  overflow: clip;
 }
 .gantt-head,
 .gantt-row {
@@ -3706,6 +3721,10 @@ select.field:focus {
   grid-template-columns: 196px repeat(7, minmax(86px, 1fr));
   min-width: 800px;
 }
+.gantt.scale-month .gantt-head,
+.gantt.scale-month .gantt-row { min-width: 960px; }
+.gantt.scale-day .gantt-head,
+.gantt.scale-day .gantt-row { grid-template-columns: 240px minmax(0, 1fr); min-width: 640px; }
 .gantt-head {
   position: sticky;
   top: 0;
@@ -3731,15 +3750,35 @@ select.field:focus {
   justify-content: space-between;
   gap: 4px;
   padding: 6px 7px;
+  border: none;
   border-left: 1px solid var(--line);
-  font-size: 10.5px;
+  background: transparent;
   color: var(--text-dim);
+  font: inherit;
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
 }
+.gantt-dayhead:hover { background: var(--veil-2); }
 .gantt-dayhead b { font-size: 11px; color: var(--text); }
 .gantt-dayhead span { font-family: var(--mono); }
-.gantt-dayhead.today { color: var(--accent-green-text); background: var(--accent-green-bg); }
+.gantt-dayhead.is-today { color: var(--accent-green-text); background: var(--accent-green-bg); }
+.gantt-dayhead.month {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 4px 1px;
+  line-height: 1.15;
+  cursor: default;
+}
+.gantt-dayhead.month b { font-size: 9px; color: var(--text-muted); }
+.gantt-dayhead.month span { font-size: 10.5px; color: var(--text); }
+.gantt-dayhead.weekend b,
+.gantt-dayhead.weekend span { color: var(--text-dim); }
 .gantt-row { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .gantt-row:hover .gantt-label { background: var(--surface-raised); }
+.gantt-row.done .gantt-name { text-decoration: line-through; opacity: 0.6; }
 .gantt-label {
   position: sticky;
   left: 0;
@@ -3767,6 +3806,16 @@ select.field:focus {
   cursor: pointer;
 }
 .gantt-name:hover { color: var(--run); }
+.gantt-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
+.gantt-lane-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .gantt-meta { flex-shrink: 0; font-family: var(--mono); font-size: 9.5px; color: var(--text-dim); }
 .gantt-edit {
   flex-shrink: 0;
@@ -3789,8 +3838,10 @@ select.field:focus {
   background-size: 25% 100%;
   overflow: hidden;
 }
-.gantt-cell.today { background-color: color-mix(in srgb, var(--accent-green-bg) 45%, transparent); }
+.gantt-cell.is-today { background-color: color-mix(in srgb, var(--accent-green-bg) 45%, transparent); }
 .gantt-cell.over { background-color: var(--accent-green-bg); box-shadow: inset 0 0 0 1px var(--run); }
+.gantt-cell.track { min-height: 34px; background-size: calc(100% / 24) 100%; }
+.gantt-cell.lane { min-height: 34px; background-image: none; }
 .gantt-now {
   position: absolute;
   top: 0;
@@ -3800,17 +3851,99 @@ select.field:focus {
   opacity: 0.55;
   pointer-events: none;
 }
-.gantt-bar {
-  position: absolute;
-  top: 5px;
-  bottom: 5px;
-  border: 1px solid color-mix(in srgb, var(--bar-accent, var(--run)) 55%, var(--line-strong));
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--bar-accent, var(--run)) 78%, var(--surface));
-  cursor: grab;
+/* 日视图的小时刻度 */
+.gantt-hours {
+  position: relative;
+  height: 28px;
+  border-left: 1px solid var(--line);
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--line) 32%, transparent) 1px, transparent 1px);
+  background-size: calc(100% / 24) 100%;
 }
-.gantt-bar:hover { filter: brightness(1.15); }
-.gantt-bar:active { cursor: grabbing; }
-.gantt-bar.overdue { background: var(--accent-amber-bg); border-color: var(--accent-amber-line); }
-.gantt-bar.allday { opacity: 0.55; border-style: dashed; }
-.week-hint { font-size: 10.5px; color: var(--text-muted); }
+.gantt-hours span {
+  position: absolute;
+  top: 7px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  transform: translateX(1px);
+}
+
+/* 任务条：虚线框 = 计划，实心 = 实际计时 */
+.plan-bar { position: absolute; top: 4px; bottom: 4px; min-width: 16px; border-radius: 4px; cursor: grab; }
+.plan-bar:hover { background: color-mix(in srgb, var(--bar-accent, var(--run)) 12%, transparent); }
+.plan-bar:active { cursor: grabbing; }
+.plan-planned {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 1px dashed color-mix(in srgb, var(--bar-accent, var(--run)) 55%, var(--line-strong));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bar-accent, var(--run)) 10%, transparent);
+}
+.plan-actual {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bar-accent, var(--run)) 80%, var(--surface));
+}
+.plan-actual.live { box-shadow: 0 0 0 1px var(--run); }
+.plan-bar.overdue .plan-planned {
+  border-color: var(--accent-amber-line);
+  background: color-mix(in srgb, var(--accent-amber-line) 18%, transparent);
+}
+.plan-bar.overdue .plan-actual { background: var(--accent-amber-line); }
+.plan-bar.done { opacity: 0.55; }
+.plan-bar.allday {
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  opacity: 0.6;
+}
+.plan-allday-label { font-size: 9px; color: var(--text-dim); }
+.plan-bar.mini { bottom: auto; height: 7px; min-width: 5px; border-radius: 2px; }
+.plan-bar.mini .plan-planned {
+  border: none;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--bar-accent, var(--run)) 45%, var(--surface));
+}
+.plan-bar.mini .plan-actual {
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--bar-accent, var(--run)) 90%, var(--surface));
+}
+.plan-bar.mini.allday { left: 0; right: 0; }
+.plan-more {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--surface);
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+/* 月负载：越深越满，超过 8 小时标红 */
+.gantt-cell.load {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  background-image: none;
+  background-color: color-mix(in srgb, var(--run) var(--load-pct, 0%), transparent);
+  cursor: pointer;
+}
+.gantt-cell.load:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.gantt-cell.load.is-today { box-shadow: inset 0 0 0 1px var(--accent-green-line); }
+.gantt-cell.load.over { background-color: color-mix(in srgb, var(--accent-amber-line) 55%, transparent); }
+.gantt-load { font-family: var(--mono); font-size: 9px; color: var(--text); white-space: nowrap; }
+.gantt-load em { display: block; font-style: normal; font-size: 8px; color: var(--text-dim); }
+.gantt-row.total { background: var(--surface-raised); }
+.gantt-row.total .gantt-label { font-size: 10.5px; color: var(--text-muted); }
+.gantt-cell.load.total { border-top: 1px solid var(--line-strong); }

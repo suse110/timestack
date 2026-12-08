@@ -307,6 +307,53 @@ export class TimeStackCore {
     return this.sortTasks(this.openTasks().filter((t) => t.plannedDate === date));
   }
 
+  /** 某天计划的任务；甘特图要连已完成一起画（实际耗时都记在它们身上） */
+  plannedTasksOn(date: string, opts: { includeDone?: boolean } = {}): Task[] {
+    const src = opts.includeDone ? this.tasks : this.openTasks();
+    return this.sortTasks(src.filter((t) => t.plannedDate === date));
+  }
+
+  /** 任务某天的实际计时段（裁剪到当天，含正在计时的那段）；用于「计划 vs 实际」叠加 */
+  taskSegmentsOn(taskId: string, date: string): { startMs: number; endMs: number; active: boolean }[] {
+    const start = new Date(`${date}T00:00:00`).getTime();
+    if (!Number.isFinite(start)) return [];
+    const end = addDays(start, 1);
+    const out: { startMs: number; endMs: number; active: boolean }[] = [];
+    for (const seg of this.segments) {
+      if (seg.taskId !== taskId) continue;
+      const s = Math.max(seg.startMs, start);
+      const e = Math.min(seg.endMs, end);
+      if (e > s) out.push({ startMs: s, endMs: e, active: false });
+    }
+    if (this.active?.taskId === taskId) {
+      const s = Math.max(this.active.startMs, start);
+      const e = Math.min(this.now(), end);
+      if (e > s) out.push({ startMs: s, endMs: e, active: true });
+    }
+    return out.sort((a, b) => a.startMs - b.startMs);
+  }
+
+  /** 分类某天的计划负载：计划分钟 / 任务数 / 已完成数 / 实际毫秒；月视图按格聚合用 */
+  categoryDayLoad(categoryId: string | null, date: string): {
+    plannedMin: number;
+    taskCount: number;
+    doneCount: number;
+    actualMs: number;
+  } {
+    const list = this.tasks.filter(
+      (t) => t.plannedDate === date && (t.categoryId ?? null) === categoryId,
+    );
+    let plannedMin = 0;
+    let doneCount = 0;
+    let actualMs = 0;
+    for (const t of list) {
+      plannedMin += t.estimateMin ?? 0;
+      if (t.done) doneCount++;
+      actualMs += this.taskSpentMs(t);
+    }
+    return { plannedMin, taskCount: list.length, doneCount, actualMs };
+  }
+
   /** 逾期未做：计划日期早于今天的未完成任务；今天列表会单独置顶展示 */
   carriedTasks(): Task[] {
     const today = dateKey(this.now());

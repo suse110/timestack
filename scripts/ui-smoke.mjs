@@ -19,6 +19,7 @@ writeFileSync(
    import { TodayView } from "${root}/src/ui/TodayView";
    import { TaskRow } from "${root}/src/ui/TaskRow";
    import { TaskPanel } from "${root}/src/ui/TaskPanel";
+   import { PlanView } from "${root}/src/ui/PlanView";
    import { Reports } from "${root}/src/ui/Reports";
    import { MiniBar } from "${root}/src/ui/MiniBar";
    import { DayRibbon } from "${root}/src/ui/DayRibbon";
@@ -34,7 +35,9 @@ writeFileSync(
      GridAsym: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: true }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid" }))),
-     WeekPlan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid", initialTab: "week" }))),
+     PlanGantt: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid", initialTab: "plan" }))),
+     PlanDay: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(PlanView, { date: todayKey, initialScale: "day" }))),
+     PlanMonth: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(PlanView, { date: todayKey, initialScale: "month" }))),
      TodayPlan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "today" }))),
      TaskRow: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_demo", text: "写周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: false, createdAt: Date.now() } }))),
      TaskRowDone: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_done", text: "已完成的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: true, createdAt: Date.now() } }))),
@@ -104,10 +107,12 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "WeekPlan", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "Reports", "MiniBar"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
-  ["本周视图渲染甘特图", m.cases.WeekPlan().includes("gantt-dayhead"), "WeekPlan"],
+  ["计划视图渲染甘特图", m.cases.PlanGantt().includes("gantt-dayhead"), "PlanGantt"],
+  ["日视图渲染小时刻度", m.cases.PlanDay().includes("gantt-hours"), "PlanDay"],
+  ["月视图渲染负载格", m.cases.PlanMonth().includes("gantt-cell load"), "PlanMonth"],
   ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
   ["今日计划展示逾期任务", m.cases.TodayPlan().includes("逾期未做"), "TodayPlan"],
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],

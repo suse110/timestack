@@ -473,6 +473,32 @@ check(
 );
 console.log("tile task split ok");
 
+// 31d. 甘特图辅助：已完成任务、当天实际片段、分类日负载
+let gclock = new Date(2026, 11, 9, 8, 0).getTime();
+const cg = new m.TimeStackCore(() => gclock);
+cg.load(m.emptySnapshot());
+const gTask = cg.addTask({ text: "甘特任务", categoryId: "dev", plannedDate: "2026-12-09", plannedMin: 480, estimateMin: 90 });
+const gDone = cg.addTask({ text: "甘特已完成", categoryId: "dev", plannedDate: "2026-12-09", plannedMin: 600, estimateMin: 30 });
+cg.tapTask(gTask.id);
+gclock += 25 * MIN;
+cg.tapTask(gTask.id);
+cg.tapTask(gDone.id);
+gclock += 10 * MIN;
+cg.markTaskDone(gDone.id);
+check("已完成任务不在 plannedTasks", cg.plannedTasks("2026-12-09").every((t) => t.id !== gDone.id));
+check("甘特连已完成一起取", cg.plannedTasksOn("2026-12-09", { includeDone: true }).length === 2);
+const gseg = cg.taskSegmentsOn(gTask.id, "2026-12-09");
+check("实际片段落在当天", gseg.length === 1 && gseg[0].endMs - gseg[0].startMs === 25 * MIN);
+check(
+  "别的日期没有当天片段",
+  cg.taskSegmentsOn(gTask.id, "2026-12-08").length === 0 && cg.taskSegmentsOn(gTask.id, "2026-12-10").length === 0,
+);
+const gload = cg.categoryDayLoad("dev", "2026-12-09");
+check("分类日负载合计计划分钟", gload.plannedMin === 120 && gload.taskCount === 2 && gload.doneCount === 1);
+check("分类日负载含实际耗时", gload.actualMs === 35 * MIN);
+check("未分类日负载为空", cg.categoryDayLoad(null, "2026-12-09").taskCount === 0);
+console.log("gantt helpers ok");
+
 // 32. 任务计时：分类/未分类、打断、挂起恢复、完成
 const ctask = new m.TimeStackCore(() => clock);
 ctask.load(m.emptySnapshot());
