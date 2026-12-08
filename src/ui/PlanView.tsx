@@ -70,6 +70,8 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
   const weekTaskMap = new Map(weekKeys.map((k) => [k, c.plannedTasksOn(k, { includeDone: true })] as const));
   const weekTasks = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
   const monthTasks = dayKeys.flatMap((k) => c.plannedTasksOn(k, { includeDone: true }));
+  /** 待排：还没定日期的未完成任务，底部抽屉里当作拖拽源 */
+  const unplanned = c.openTasks().filter((t) => !t.plannedDate);
 
   const catList: { id: string | null; name: string; accent: string }[] = [
     ...c.slots.map((s) => ({ id: s.id, name: s.name, accent: s.accent })),
@@ -132,26 +134,41 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
     return ((d.getHours() * 60 + d.getMinutes()) / 1440) * 100;
   })();
 
-  const dropAt = (e: DragEvent<HTMLElement>, key: string) => {
+  /**
+   * 落点排期：日/周按横向位置定时间（15 分钟取整）；
+   * 月视图格子太窄定不了时间，保留原时间，只改日期。
+   */
+  const dropAt = (e: DragEvent<HTMLElement>, key: string, keepTime = false) => {
     e.preventDefault();
     setDragOver(null);
     const id = e.dataTransfer.getData("text/plain");
     const t = id ? c.getTask(id) : undefined;
     if (!t) return;
-    // 横向落点决定当天的时间：按 15 分钟取整，拖到哪排到哪
+    if (keepTime) {
+      c.planTask(t.id, key, t.plannedMin ?? null);
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
     const min = Math.max(0, Math.min(1439, Math.round((ratio * 1440) / 15) * 15));
     c.planTask(t.id, key, min);
   };
 
-  const dragProps = (t: Task) => ({
+  const accentOf = (t: Task) =>
+    (t.categoryId ? c.getSlot(t.categoryId)?.accent : undefined) ?? "var(--text-dim)";
+
+  /** 拖拽源：待排签和甘特条共用 */
+  const dragSource = (t: Task) => ({
     draggable: true,
     onDragStart: (e: DragEvent<HTMLElement>) => {
       e.dataTransfer.setData("text/plain", t.id);
       e.dataTransfer.effectAllowed = "move";
     },
     onDragEnd: () => setDragOver(null),
+  });
+
+  const dragProps = (t: Task) => ({
+    ...dragSource(t),
     onClick: (e: ReactMouseEvent) => {
       e.stopPropagation();
       tapTaskAction(c, ui, t.id);
@@ -167,7 +184,7 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
   const bar = (t: Task, dayKey: string, opts: { mini?: boolean; index?: number } = {}) => {
     const dayStart = startMsOf(dayKey);
     const overdue = c.isTaskOverdue(t, nowMs);
-    const accent = (t.categoryId ? c.getSlot(t.categoryId)?.accent : undefined) ?? "var(--text-dim)";
+    const accent = accentOf(t);
     const estMin = t.estimateMin != null && t.estimateMin > 0 ? t.estimateMin : 0;
     const segs = c.taskSegmentsOn(t.id, dayKey);
     const segMin = segs.map((r) => ({
@@ -255,7 +272,7 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
 
   /* ── 日：24 小时 × 任务行 ───────────────────────────────── */
   const dayView = dayTasks.length === 0 ? (
-    empty("这一天还没有排期。可以在「周」里把任务拖过来，或点任务行的「排期」。")
+    empty("这一天还没有排期。把下面「待排」里的任务拖进日历，或点任务行的「排期」。")
   ) : (
     <div className="gantt scale-day">
       <div className="gantt-head day">
@@ -296,7 +313,7 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
 
   /* ── 周：7 天 × 任务行 / 分类泳道 ───────────────────────── */
   const weekView = weekTasks.length === 0 ? (
-    empty("这一周还没有排期。点任务行的「排期」，或把任务拖到下面任意一天。")
+    empty("这一周还没有排期。把下面「待排」里的任务拖到任意一天，或点任务行的「排期」。")
   ) : lane === "category" ? (
     <div className="gantt scale-week">
       <div className="gantt-head">
@@ -455,10 +472,19 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
               return (
                 <div
                   key={key}
-                  className={`gantt-cell load${key === todayKey ? " is-today" : ""}${over ? " over" : ""}`}
+                  className={`gantt-cell load${key === todayKey ? " is-today" : ""}${over ? " over" : ""}${
+                    dragOver === key ? " drop" : ""
+                  }`}
                   style={{ ["--load-pct" as string]: `${pct}%` }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOver !== key) setDragOver(key);
+                  }}
+                  onDragLeave={() => setDragOver((k) => (k === key ? null : k))}
+                  onDrop={(e) => dropAt(e, key, true)}
                   onClick={() => zoomTo("week", key)}
-                  title={monthTooltip(cat.id, key)}
+                  title={`${monthTooltip(cat.id, key)}\n拖任务到这里可排到 ${key}`}
                 >
                   {load.plannedMin > 0 && (
                     <span className="gantt-load">
@@ -480,10 +506,19 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
         {dayKeys.map((key, i) => (
           <div
             key={key}
-            className={`gantt-cell load total${monthDayTotals[i] > DAY_FULL_MIN ? " over" : ""}`}
+            className={`gantt-cell load total${monthDayTotals[i] > DAY_FULL_MIN ? " over" : ""}${
+              dragOver === key ? " drop" : ""
+            }`}
             style={{ ["--load-pct" as string]: `${Math.min(100, (monthDayTotals[i] / DAY_FULL_MIN) * 100)}%` }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dragOver !== key) setDragOver(key);
+            }}
+            onDragLeave={() => setDragOver((k) => (k === key ? null : k))}
+            onDrop={(e) => dropAt(e, key, true)}
             onClick={() => zoomTo("week", key)}
-            title={`${key} · 当天合计 ${fmtEstimate(monthDayTotals[i]) || "0m"}`}
+            title={`${key} · 当天合计 ${fmtEstimate(monthDayTotals[i]) || "0m"}\n拖任务到这里可排到这一天`}
           >
             {monthDayTotals[i] > 0 && <span className="gantt-load">{fmtEstimate(monthDayTotals[i])}</span>}
           </div>
@@ -530,12 +565,43 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
 
       {scale === "day" ? dayView : scale === "week" ? weekView : monthView}
 
+      {unplanned.length > 0 && (
+        <div className="plan-tray">
+          <span className="plan-tray-label">待排 {unplanned.length}</span>
+          <div className="plan-tray-list">
+            {unplanned.map((t) => (
+              <span
+                key={t.id}
+                className="plan-chip"
+                style={{ ["--bar-accent" as string]: accentOf(t) }}
+                title={`${t.text}${t.estimateMin ? ` · ~${fmtEstimate(t.estimateMin)}` : ""}\n拖到上面的任意一天即可排期 · 点击开始计时 · 右键精确调整`}
+                {...dragSource(t)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  tapTaskAction(c, ui, t.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  ui.openPlanTask(t.id);
+                }}
+              >
+                <i className="plan-chip-dot" />
+                <span className="plan-chip-name">{t.text}</span>
+                {t.estimateMin ? <em>{fmtEstimate(t.estimateMin)}</em> : null}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="plan-hint">
         {scale === "day"
           ? "横向位置 = 当天时间，实心块 = 已计时；拖动任务条可改具体时间（15 分钟取整），右键精确调整。"
           : scale === "week"
-            ? "点日期表头进到当天；拖到任意一天即可改日期，落点决定时间（15 分钟取整）。实心块是实际计时，虚线框是计划。"
-            : "格子 = 当天该分类的计划总时长，越深越满，超过 8 小时标红；点格子进到那一周。"}
+            ? "点日期表头进到当天；把「待排」拖到任意一天即可排期，落点决定时间（15 分钟取整）。实心块是实际计时，虚线框是计划。"
+            : "格子 = 当天该分类的计划总时长，越深越满，超过 8 小时标红；点格子进到那一周，把任务拖进格子只改日期。"
+        }
       </div>
     </div>
   );

@@ -3709,6 +3709,43 @@ select.field:focus {
 .plan-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
 .plan-hint { font-size: 10.5px; color: var(--text-muted); }
 
+/* 待排抽屉：没定日期的任务放这里，拖到任意一天即排期 */
+.plan-tray {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+.plan-tray-label {
+  flex-shrink: 0;
+  padding-top: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.plan-tray-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 74px; overflow: auto; }
+.plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 190px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 10.5px;
+  color: var(--text);
+  cursor: grab;
+}
+.plan-chip:hover { border-color: color-mix(in srgb, var(--bar-accent, var(--run)) 60%, var(--line-strong)); }
+.plan-chip:active { cursor: grabbing; }
+.plan-chip-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--bar-accent, var(--text-dim)); }
+.plan-chip-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plan-chip em { flex-shrink: 0; font-style: normal; font-family: var(--mono); font-size: 9px; color: var(--text-dim); }
+
 .gantt {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -3942,6 +3979,10 @@ select.field:focus {
 .gantt-cell.load:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
 .gantt-cell.load.is-today { box-shadow: inset 0 0 0 1px var(--accent-green-line); }
 .gantt-cell.load.over { background-color: color-mix(in srgb, var(--accent-amber-line) 55%, transparent); }
+.gantt-cell.load.drop {
+  background-color: var(--accent-green-bg);
+  box-shadow: inset 0 0 0 2px var(--run);
+}
 .gantt-load { font-family: var(--mono); font-size: 9px; color: var(--text); white-space: nowrap; }
 .gantt-load em { display: block; font-style: normal; font-size: 8px; color: var(--text-dim); }
 .gantt-row.total { background: var(--surface-raised); }

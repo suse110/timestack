@@ -111,6 +111,7 @@ run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "PlanGantt", "Plan
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染甘特图", m.cases.PlanGantt().includes("gantt-dayhead"), "PlanGantt"],
+  ["计划视图有待排抽屉", m.cases.PlanGantt().includes("plan-tray") && m.cases.PlanGantt().includes("plan-chip"), "PlanGantt"],
   ["日视图渲染小时刻度", m.cases.PlanDay().includes("gantt-hours"), "PlanDay"],
   ["月视图渲染负载格", m.cases.PlanMonth().includes("gantt-cell load"), "PlanMonth"],
   ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
