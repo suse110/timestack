@@ -1524,6 +1524,7 @@ export function App({
 
 function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
+  const [settingsTab, setSettingsTab] = useState<"general" | "appearance" | "devices" | "data" | "advanced">("general");
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
@@ -1643,8 +1644,21 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             ×
           </button>
         </div>
-        <div className="modal-body">
-          <div className="field">
+        <div className="seg settings-tabs">
+          {([
+            ["general", "常规"],
+            ["appearance", "外观与布局"],
+            ["devices", "设备与同步"],
+            ["data", "数据与账号"],
+            ["advanced", "高级"],
+          ] as ["general" | "appearance" | "devices" | "data" | "advanced", string][]).map(([id, label]) => (
+            <button key={id} className={settingsTab === id ? "on" : ""} onClick={() => setSettingsTab(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="modal-body settings-body" data-tab={settingsTab}>
+          <div className="field" data-tab="general">
             模板（勾选 = 启用，启用的模板出现在顶栏「模板…」快速切换里；应用会整体替换方块，历史记录保留）
             <div className="tpl-list">
               {allTemplates.map((t) => {
@@ -1701,7 +1715,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </button>
             </div>
           </div>
-          <label className="chk">
+          <label className="chk" data-tab="general">
             <input
               type="checkbox"
               checked={settings.autoTemplate.enabled}
@@ -1710,7 +1724,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             按星期自动切换（周一至周五用工作日模板，周六日用休息日模板；当天首次打开时应用）
           </label>
           {settings.autoTemplate.enabled && (
-            <div className="row">
+            <div className="row" data-tab="general">
               <label className="field">
                 工作日模板
                 <select className="input" value={settings.autoTemplate.weekday} onChange={(e) => setAuto({ weekday: e.target.value })}>
@@ -1732,7 +1746,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </div>
           )}
           {canDesktopSettings && (
-            <div className="field">
+            <div className="field" data-tab="appearance">
               主题
               <div className="theme-row">
               {(
@@ -1760,12 +1774,12 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </div>
           )}
           {canDesktopSettings && (
-            <label className="chk">
+            <label className="chk" data-tab="appearance">
               <input type="checkbox" checked={settings.sound} onChange={(e) => set({ sound: e.target.checked })} />
               操作音效
             </label>
           )}
-          <label className="chk">
+          <label className="chk" data-tab="general">
             <input
               type="checkbox"
               checked={settings.idle.enabled}
@@ -1774,7 +1788,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             离座检测（键鼠无输入超过阈值，归来后询问这段时间怎么算；仅桌面版可用）
           </label>
           {settings.idle.enabled && (
-            <label className="field">
+            <label className="field" data-tab="general">
               离开多久后询问
               <select
                 className="input"
@@ -1789,13 +1803,13 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </select>
             </label>
           )}
-          <div className="field">
+          <div className="field" data-tab="general">
             全局快捷键（固定）
             <span className="muted" style={{ lineHeight: 1.7 }}>
               Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止当前计时（有挂起则自动恢复上一项）
             </span>
           </div>
-          <div className="field">
+          <div className="field" data-tab="devices">
             Jira 只读同步（分配给我的未完成工单 → 收件箱任务；token 只存本机）
             <div className="row" style={{ gap: 6 }}>
               <input className="input" style={{ flex: 2 }} placeholder="https://your.atlassian.net" value={settings.jira.baseUrl} onChange={(e) => setJira({ baseUrl: e.target.value })} />
@@ -1813,7 +1827,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               {jiraMsg && <span className="muted" style={{ fontSize: 11 }}>{jiraMsg}</span>}
             </div>
           </div>
-          <label className="field check">
+          <label className="field check" data-tab="general">
             <input
               type="checkbox"
               checked={settings.longRun.enabled}
@@ -1822,7 +1836,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             长时提醒（同一个任务连续跑太久时发系统通知提醒休息或切换；休息方块不提醒）
           </label>
           {settings.longRun.enabled && (
-            <label className="field">
+            <label className="field" data-tab="general">
               连续运行多久提醒
               <select
                 className="input"
@@ -1837,7 +1851,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </select>
             </label>
           )}
-          <label className="field check">
+          <label className="field check" data-tab="devices">
             <input
               type="checkbox"
               checked={settings.companion.enabled}
@@ -1846,7 +1860,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             手机外屏（同一 Wi-Fi 下用手机浏览器打开下方地址；桌面是唯一数据源，手机只显示和发指令）
           </label>
           {settings.companion.enabled && (
-            <div className="field">
+            <div className="field" data-tab="devices">
               外屏地址
               <span className="muted" style={{ lineHeight: 1.7 }}>
                 {companionUrl ?? "启动中…（端口被占用会自动顺延）"}
@@ -1879,7 +1893,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
           )}
           {settings.companion.enabled && (
             <>
-              <div className="field">
+              <div className="field" data-tab="devices">
                 外屏防误触（按住时长，0 = 点按即生效）
                 <div style={{ display: "flex", gap: 12, marginTop: 6 }}>
                   <label style={{ flex: 1, minWidth: 0 }}>
@@ -1914,7 +1928,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                   </label>
                 </div>
               </div>
-              <div className="field">
+              <div className="field" data-tab="devices">
                 外屏手势（双击/三击启用后，单击会等 0.28 秒再执行）
                 {([
                   ["single", "点按"],
@@ -1943,9 +1957,11 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </>
           )}
           {!host && accountId === OWNER_ID && isTauri() && (
-            <FamilyAccounts toast={toast} ownerCompanionUrl={companionUrl} />
+            <div data-tab="data">
+              <FamilyAccounts toast={toast} ownerCompanionUrl={companionUrl} />
+            </div>
           )}
-          <label className="field check">
+          <label className="field check" data-tab="data">
             <input
               type="checkbox"
               checked={settings.appUsage.enabled}
@@ -1953,7 +1969,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             />
             程序使用记录（每 2 秒记录前台程序，报表里出「程序使用」统计；离座时段自动排除）
           </label>
-          <label className="field">
+          <label className="field" data-tab="data">
             补时浮条弹出时机
             <select
               className="input"
@@ -1968,7 +1984,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </select>
           </label>
           {settings.appUsage.enabled && (
-            <label className="field check">
+            <label className="field check" data-tab="data">
               <input
                 type="checkbox"
                 checked={settings.appUsage.recordTitles}
@@ -1977,7 +1993,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               同时记录窗口标题（仅存本地；关闭则只记录程序名，更省隐私）
             </label>
           )}
-          <div className="field">
+          <div className="field" data-tab="appearance">
             方块与布局
             <div className="seg" style={{ marginBottom: 8 }}>
               {([[150, "紧凑"], [200, "标准"], [260, "宽松"]] as [number, string][]).map(([w, label]) => (
@@ -2009,7 +2025,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               <i style={{ width: `${Math.round(settings.tileMinWidth / 4)}px` }} />
             </div>
           </div>
-          <div className="field">
+          <div className="field" data-tab="appearance">
             每日计划容量
             <div className="row">
               <input
@@ -2029,7 +2045,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </span>
             </div>
           </div>
-          <div className="field">
+          <div className="field" data-tab="appearance">
             方块左右滑
             {([
               ["left", "左滑"],
@@ -2057,7 +2073,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               只在方块主体上生效；任务行和按钮上的滑动不会触发。
             </span>
           </div>
-          <div className="field">
+          <div className="field" data-tab="advanced">
             AI 接口（OpenAI 兼容，第二期功能会用到）
             <input className="input" value={settings.ai.baseUrl} onChange={(e) => setAi({ baseUrl: e.target.value })} placeholder="http://公司模型地址:8000/v1" />
             <input className="input" value={settings.ai.model} onChange={(e) => setAi({ model: e.target.value })} placeholder="模型名，如 deepseek-v3 / qwen2.5-72b-instruct / glm-4" />
@@ -2067,7 +2083,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               允许把备注原文发给模型
             </label>
           </div>
-          <div className="field">
+          <div className="field" data-tab="data">
             数据
             <button
               className="mini"
@@ -2098,7 +2114,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </span>
           </div>
           {onStartDemo && (
-            <div className="field">
+            <div className="field" data-tab="data">
               演示
               <button className="mini" onClick={onStartDemo}>
                 打开演示模式

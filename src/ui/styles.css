@@ -4664,3 +4664,17 @@ button.task-est:hover { color: var(--text); }
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   object-fit: contain;
 }
+
+/* ---------- ÉèÖÃÒ³·ÖÀà ---------- */
+.settings-tabs {
+  margin: 10px 16px 0;
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+.settings-body[data-tab="general"] > :not([data-tab="general"]),
+.settings-body[data-tab="appearance"] > :not([data-tab="appearance"]),
+.settings-body[data-tab="devices"] > :not([data-tab="devices"]),
+.settings-body[data-tab="data"] > :not([data-tab="data"]),
+.settings-body[data-tab="advanced"] > :not([data-tab="advanced"]) {
+  display: none !important;
+}
