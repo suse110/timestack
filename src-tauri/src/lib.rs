@@ -23,6 +23,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub type DbHandle = Arc<Mutex<Connection>>;
@@ -485,8 +486,7 @@ fn attachment_cleanup(
 
 /// 前端启动时调用：把三张表拼回一份快照
 #[tauri::command]
-fn db_load(
-    window: tauri::WebviewWindow,
+fn db_load(    window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
 ) -> Result<Value, String> {
@@ -569,6 +569,68 @@ fn db_load(
         "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
         "sessionSeq": runtime.get("sessionSeq").cloned().unwrap_or(json!(0)),
     }))
+}
+
+/// 只读查询某个时间范围内的片段：报表/历史页不必把全部记录搬进前端。
+#[tauri::command]
+fn db_segments_range(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    init_db(&conn).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments
+             FROM segments WHERE end_ms > ?1 AND start_ms < ?2 ORDER BY start_ms",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![start_ms, end_ms], |r| {
+            Ok(SegRow {
+                id: r.get(0)?,
+                start_ms: r.get(1)?,
+                end_ms: r.get(2)?,
+                slot_id: r.get(3)?,
+                slot_name: r.get(4)?,
+                item_name: r.get(5)?,
+                session_id: r.get(6)?,
+                note: r.get(7)?,
+                ai_meta: r.get(8)?,
+                attachments: r.get(9)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut segments: Vec<Value> = Vec::new();
+    for row in rows {
+        let s = row.map_err(|e| e.to_string())?;
+        let ai_meta: Value = s
+            .ai_meta
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(Value::Null);
+        let attachments: Value = s
+            .attachments
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| json!([]));
+        segments.push(json!({
+            "id": s.id,
+            "startMs": s.start_ms,
+            "endMs": s.end_ms,
+            "slotId": s.slot_id,
+            "slotName": s.slot_name,
+            "itemName": s.item_name,
+            "sessionId": s.session_id,
+            "note": s.note,
+            "attachments": attachments,
+            "aiMeta": ai_meta,
+        }));
+    }
+    Ok(json!(segments))
 }
 
 /// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行。
@@ -1415,6 +1477,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main, export_text_file,
+            db_segments_range,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
@@ -1444,6 +1507,10 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
         .run(tauri::generate_context!())
         .expect("error while running TimeStack");
 }

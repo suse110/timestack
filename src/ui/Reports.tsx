@@ -34,6 +34,7 @@ export function Reports({ accountId }: { accountId: string }) {
   const [noteFocus, setNoteFocus] = useState<{ slotId: string; itemName: string } | null>(null);
   const [catView, setCatView] = useState<"bars" | "donut">("bars");
   const [noteLimit, setNoteLimit] = useState(80);
+  const [dbSegments, setDbSegments] = useState<Segment[] | null>(null);
   const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
@@ -68,11 +69,36 @@ export function Reports({ accountId }: { accountId: string }) {
   })();
 
   const sliceEnd = Math.min(range.endMs, now + 1);
+  const isLiveRange = range.startMs <= now && now < range.endMs;
   const version = core.getVersion();
-  const segments = useMemo(
+  const coreSegments = useMemo(
     () => core.allSegmentsInRange(range.startMs, sliceEnd),
     [core, range.startMs, sliceEnd, version],
   );
+  useEffect(() => {
+    if (!isTauri() || accountId === "demo" || isLiveRange) {
+      setDbSegments(null);
+      return;
+    }
+    let dead = false;
+    setDbSegments(null);
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke<Segment[]>("db_segments_range", {
+          accountId,
+          startMs: range.startMs,
+          endMs: sliceEnd,
+        }),
+      )
+      .then((rows) => {
+        if (!dead) setDbSegments(rows);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, [accountId, range.startMs, sliceEnd, isLiveRange]);
+  const segments = dbSegments ?? coreSegments;
   const statSegments = useMemo(
     () => clipRestToWorkWindows(segments, range.startMs, sliceEnd),
     [segments, range.startMs, sliceEnd],

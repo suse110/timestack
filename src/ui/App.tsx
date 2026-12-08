@@ -91,6 +91,8 @@ interface Settings {
   tileSwipe: TileSwipeMap;
   /** 每日计划容量（分钟），默认 480 = 8 小时 */
   dailyCapacityMin: number;
+  /** 桌面版开机自启动，默认开启 */
+  autoStart: boolean;
   /** 主题 */
   theme: ThemeName;
   ai: typeof DEFAULT_AI_CONFIG;
@@ -129,6 +131,7 @@ const DEFAULT_SETTINGS: Settings = {
   tileMinWidth: 200,
   tileSwipe: { ...DEFAULT_TILE_SWIPE },
   dailyCapacityMin: 480,
+  autoStart: true,
   theme: "graphite",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
@@ -248,6 +251,14 @@ export function App({
   }, [accountId, demo]);
   useEffect(() => setSoundEnabled(!host && settings.sound), [host, settings.sound]);
   useEffect(() => writeSettingsRaw(accountId, JSON.stringify(settings)), [accountId, settings]);
+  // 桌面版开机自启动；开发预览和演示模式不碰系统启动项
+  useEffect(() => {
+    const devPreview = location.port === "5179" || location.hostname === "127.0.0.1";
+    if (host || demo || accountId !== OWNER_ID || !isTauri() || devPreview) return;
+    void import("@tauri-apps/plugin-autostart")
+      .then(({ enable, disable }) => (settings.autoStart ? enable() : disable()))
+      .catch(() => {});
+  }, [accountId, host, demo, settings.autoStart]);
   // 加任务占位提示轮播：聚焦或正在输入时暂停，避免打断
   useEffect(() => {
     if (quickFocused || quickAdd.trim()) return;
@@ -1779,6 +1790,14 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               操作音效
             </label>
           )}
+          <label className="chk" data-tab="general">
+            <input
+              type="checkbox"
+              checked={settings.autoStart}
+              onChange={(e) => set({ autoStart: e.target.checked })}
+            />
+            开机自启动（桌面版，默认开启）
+          </label>
           <label className="chk" data-tab="general">
             <input
               type="checkbox"
