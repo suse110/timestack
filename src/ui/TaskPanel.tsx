@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { Task } from "../core/types";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
 import { addDays, dateKey, startOfWeek } from "../core/format";
@@ -65,7 +65,7 @@ export function TaskPanel({
   const weekStartMs = addDays(startOfWeek(baseMs), weekOffset * 7);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStartMs, i));
   const weekKeys = weekDays.map((ms) => dateKey(ms));
-  const weekTasks = c.openTasks().filter((t) => !!t.plannedDate && weekKeys.includes(t.plannedDate));
+  const weekTasks = weekKeys.flatMap((key) => c.plannedTasks(key));
   const weekEstimate = weekTasks.reduce((s, t) => s + (t.estimateMin ?? 0), 0);
   const weekRange = `${dateKey(weekStartMs)} ~ ${dateKey(addDays(weekStartMs, 6))}`;
 
@@ -112,28 +112,51 @@ export function TaskPanel({
     </>
   ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
 
-  const weekChip = (t: Task) => {
+  const weekDrop = (e: DragEvent<HTMLDivElement>, key: string) => {
+    e.preventDefault();
+    setDragOver(null);
+    const id = e.dataTransfer.getData("text/plain");
+    const t = id ? c.getTask(id) : undefined;
+    if (!t) return;
+    // 横向落点决定当天的时间：按 15 分钟取整，拖到哪排到哪
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
+    const min = Math.max(0, Math.min(1439, Math.round((ratio * 1440) / 15) * 15));
+    c.planTask(t.id, key, min);
+  };
+
+  const nowPct = (() => {
+    const d = new Date(nowMs);
+    return ((d.getHours() * 60 + d.getMinutes()) / 1440) * 100;
+  })();
+
+  const ganttBar = (t: Task) => {
     const overdue = c.isTaskOverdue(t);
+    const accent = (t.categoryId ? c.getSlot(t.categoryId)?.accent : undefined) ?? "var(--text-dim)";
+    const estMin = t.estimateMin != null && t.estimateMin > 0 ? t.estimateMin : null;
+    const widthPct = t.plannedMin == null ? 100 : Math.max(estMin ? (estMin / 1440) * 100 : 14, 14);
+    const rawLeft = t.plannedMin == null ? 0 : (t.plannedMin / 1440) * 100;
+    const leftPct = Math.max(0, Math.min(rawLeft, 100 - widthPct));
     return (
       <div
-        key={t.id}
-        className={`week-task${overdue ? " overdue" : ""}`}
+        className={`gantt-bar${overdue ? " overdue" : ""}${t.plannedMin == null ? " allday" : ""}`}
+        style={{ left: `${leftPct}%`, width: `${widthPct}%`, ["--bar-accent" as string]: accent }}
         draggable
         onDragStart={(e) => {
           e.dataTransfer.setData("text/plain", t.id);
           e.dataTransfer.effectAllowed = "move";
         }}
+        onDragEnd={() => setDragOver(null)}
         onClick={() => tapTaskAction(c, ui, t.id)}
-        title={`${fmtPlanMin(t.plannedMin) || "不排点"} · ${t.text}${
-          t.estimateMin ? ` · 预计 ~${fmtEstimate(t.estimateMin)}` : ""
-        }${overdue ? " · 已逾期" : ""}`}
-      >
-        <span className="week-task-time">{fmtPlanMin(t.plannedMin) || "—"}</span>
-        <span className="week-task-name">{t.text}</span>
-        {t.estimateMin ? <span className="week-task-est">~{fmtEstimate(t.estimateMin)}</span> : null}
-        {t.recur && <span className="week-task-badge">↻</span>}
-        {overdue && <span className="week-task-badge warn">逾期</span>}
-      </div>
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          ui.openPlanTask(t.id);
+        }}
+        title={`${t.text} · ${t.plannedMin != null ? fmtPlanMin(t.plannedMin) : "全天"}${
+          estMin ? ` · ~${fmtEstimate(estMin)}` : ""
+        }${overdue ? " · 已逾期" : ""}\n点击开始计时 · 右键调整排期`}
+      />
     );
   };
 
@@ -148,35 +171,60 @@ export function TaskPanel({
           {weekTasks.length} 项{weekEstimate > 0 ? ` · 预计 ${fmtEstimate(weekEstimate)}` : ""}
         </span>
       </div>
-      <div className="week-board">
-        {weekDays.map((ms, i) => {
-          const key = dateKey(ms);
-          const tasks = c.plannedTasks(key);
-          return (
-            <div
-              key={key}
-              className={`week-col${key === todayKey ? " today" : ""}${dragOver === key ? " over" : ""}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-              }}
-              onDragEnter={() => setDragOver(key)}
-              onDragLeave={() => setDragOver((d) => (d === key ? null : d))}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(null);
-                const id = e.dataTransfer.getData("text/plain");
-                const t = id ? c.getTask(id) : undefined;
-                if (t) c.planTask(t.id, key, t.plannedMin ?? null);
-              }}
-            >
-              <div className="week-col-head"><b>{WEEK_HEAD[i]}</b><span>{key.slice(5)}</span></div>
-              <div className="week-col-body">{tasks.map(weekChip)}</div>
+
+      {weekTasks.length === 0 ? (
+        <div className="task-empty"><span>本周还没有排期。点任务行的「排期」，或把任务拖到下面任意一天。</span></div>
+      ) : (
+        <div className="gantt">
+          <div className="gantt-head">
+            <div className="gantt-corner">任务</div>
+            {weekDays.map((ms, i) => {
+              const key = dateKey(ms);
+              return (
+                <div key={key} className={`gantt-dayhead${key === todayKey ? " today" : ""}`}>
+                  <b>{WEEK_HEAD[i]}</b>
+                  <span>{key.slice(5)}</span>
+                </div>
+              );
+            })}
+          </div>
+          {weekTasks.map((t) => (
+            <div key={t.id} className="gantt-row">
+              <div className="gantt-label">
+                <button className="gantt-name" onClick={() => tapTaskAction(c, ui, t.id)} title="点击开始计时">
+                  {t.text}
+                </button>
+                <span className="gantt-meta">
+                  {t.plannedMin != null ? fmtPlanMin(t.plannedMin) : "全天"}
+                  {t.estimateMin ? ` · ~${fmtEstimate(t.estimateMin)}` : ""}
+                  {t.recur ? " · ↻" : ""}
+                </span>
+                <button className="gantt-edit" onClick={() => ui.openPlanTask(t.id)} title="精确调整日期和时间">✎</button>
+              </div>
+              {weekDays.map((ms) => {
+                const key = dateKey(ms);
+                return (
+                  <div
+                    key={key}
+                    className={`gantt-cell${key === todayKey ? " today" : ""}${dragOver === key ? " over" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOver !== key) setDragOver(key);
+                    }}
+                    onDrop={(e) => weekDrop(e, key)}
+                  >
+                    {key === todayKey && <i className="gantt-now" style={{ left: `${nowPct}%` }} />}
+                    {t.plannedDate === key && ganttBar(t)}
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
-      </div>
-      <div className="week-hint">拖到另一列即可改日期，原计划时间保留；多天任务是每天一条独立任务，可分别拖动。到点未完成会标逾期。</div>
+          ))}
+        </div>
+      )}
+
+      <div className="week-hint">横向位置 = 当天时间（0–24 点），长度按预计耗时（过短按最小宽度显示）；拖到任意一天即可改日期，落点决定时间（15 分钟取整）。多天任务是每天一条，可分别拖；右键任务可精确调整。</div>
     </div>
   );
 
@@ -235,7 +283,11 @@ export function TaskPanel({
         </div>
       )}
 
-      {open && <div className="task-panel-body">{content}</div>}
+      {open && (
+        <div className={`task-panel-body${variant === "grid" && tab === "week" ? " week" : ""}`}>
+          {content}
+        </div>
+      )}
     </section>
   );
 }

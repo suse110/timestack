@@ -2,6 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { core } from "../store";
 import { longPressSlot, tapSlot } from "../store/actions";
 import { fmtClock, fmtDur, fmtDurShort } from "../core/format";
+import { fmtPlanMin } from "../core/plan";
 import { sfx } from "../core/sound";
 import type { Slot } from "../core/types";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
@@ -129,7 +130,8 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
 
     const down = (e: PointerEvent) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
-      if ((e.target as HTMLElement).closest("button")) return; // 底栏按钮自己处理点击
+      // 任务列表 / 表单控件自己处理点击与滚动，不启动方块手势
+      if ((e.target as HTMLElement).closest("button, input, select, textarea, .tile-tasks")) return;
       pid = e.pointerId;
       x0 = e.clientX;
       y0 = e.clientY;
@@ -252,6 +254,8 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
     };
 
     const wheel = (e: WheelEvent) => {
+      // 指针在方块内的任务列表上时交给原生滚动，任务再多也能滚
+      if ((e.target as HTMLElement).closest(".tile-tasks")) return;
       e.preventDefault();
       const t = performance.now();
       if (t - lastWheel < 110) return;
@@ -365,7 +369,8 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   dragRef.current = drag;
   const g = useGestures(slotId, dragRef);
   const [tasksExpanded, setTasksExpanded] = useState(false);
-  const tasks = core.tasksForCategory(slot.id);
+  const tasks = core.tileTasks(slot.id);
+  const futureTasks = core.futureTasksForCategory(slot.id);
   const shownTasks = tasksExpanded ? tasks : tasks.slice(0, 2);
 
   const active = core.active;
@@ -515,7 +520,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
             ))}
           </div>
         </div>
-        {tasks.length > 0 && (
+        {(tasks.length > 0 || futureTasks.length > 0) && (
           <div className={`tile-tasks${tasksExpanded ? " open" : ""}`}>
             {shownTasks.map((t) => (
               <TaskRow key={t.id} task={t} variant="tile" />
@@ -530,6 +535,14 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
               >
                 {tasksExpanded ? "收起待办" : `还有 ${tasks.length - 2} 条 · 查看全部`}
               </button>
+            )}
+            {futureTasks.length > 0 && (
+              <span
+                className="tile-future"
+                title={futureTasks.map((t) => `${t.plannedDate}${t.plannedMin != null ? ` ${fmtPlanMin(t.plannedMin)}` : ""} ${t.text}`).join("\n")}
+              >
+                未来 {futureTasks.length} 项计划
+              </span>
             )}
           </div>
         )}

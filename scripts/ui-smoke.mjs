@@ -107,7 +107,7 @@ await m.seed();
 run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "WeekPlan", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "Reports", "MiniBar"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
-  ["本周视图有 7 列提示", m.cases.WeekPlan().includes("拖到另一列"), "WeekPlan"],
+  ["本周视图渲染甘特图", m.cases.WeekPlan().includes("gantt-dayhead"), "WeekPlan"],
   ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
   ["今日计划展示逾期任务", m.cases.TodayPlan().includes("逾期未做"), "TodayPlan"],
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],

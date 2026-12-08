@@ -459,6 +459,20 @@ check("多天估时按天分摊且总量不变", rangeEsts.reduce((s, x) => s + 
 check("多天任务保留同一计划时间", rangeDays.every((d) => cm.plannedTasks(d)[0].plannedMin === 540));
 console.log("multi-day plan ok");
 
+// 31c. 方块内待办只算「未排期 + 今天 + 逾期」，未来计划不塞进方块
+const ctile = new m.TimeStackCore(() => clock);
+ctile.load(m.emptySnapshot());
+ctile.addTask({ text: "今天归类", categoryId: "dev", plannedDate: "2026-12-02" });
+const futureTile = ctile.addTask({ text: "未来归类", categoryId: "dev", plannedDate: "2026-12-05" });
+ctile.addTask({ text: "未排归类", categoryId: "dev" });
+check("方块待办包含今天与未排期", ctile.tileTasks("dev").length === 2);
+check("未来计划不在方块待办里", ctile.tileTasks("dev").every((t) => t.id !== futureTile.id));
+check(
+  "未来计划单独统计",
+  ctile.futureTasksForCategory("dev").length === 1 && ctile.futureTasksForCategory("dev")[0].id === futureTile.id,
+);
+console.log("tile task split ok");
+
 // 32. 任务计时：分类/未分类、打断、挂起恢复、完成
 const ctask = new m.TimeStackCore(() => clock);
 ctask.load(m.emptySnapshot());

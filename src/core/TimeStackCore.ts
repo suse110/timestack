@@ -324,6 +324,26 @@ export class TimeStackCore {
     return this.sortTasks(this.openTasks().filter((t) => (t.categoryId ?? null) === categoryId));
   }
 
+  /** 方块内只展示「未排期 + 今天 + 逾期」的待办；未来计划留给周视图，避免把方块挤满 */
+  tileTasks(categoryId: string | null): Task[] {
+    const today = dateKey(this.now());
+    return this.sortTasks(
+      this.openTasks().filter(
+        (t) => (t.categoryId ?? null) === categoryId && (!t.plannedDate || t.plannedDate <= today),
+      ),
+    );
+  }
+
+  /** 已归到这个方块、但排在未来的任务；方块里只显示一个计数提示 */
+  futureTasksForCategory(categoryId: string | null): Task[] {
+    const today = dateKey(this.now());
+    return this.sortTasks(
+      this.openTasks().filter(
+        (t) => (t.categoryId ?? null) === categoryId && !!t.plannedDate && t.plannedDate > today,
+      ),
+    );
+  }
+
   /** 任务实际耗时：taskId 片段合计 + 正在计时的当前段（用于计划 vs 实际对比） */
   taskActualMs(taskId: string): number {
     let ms = this.segments

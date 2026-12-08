@@ -726,6 +726,11 @@ select {
   grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
   gap: 1px 24px;
 }
+/* 周视图是甘特图，需要比任务列表更高的可视区；纵向滚动交给这个浮层 */
+.grid-view > .task-panel .task-panel-body.week {
+  max-height: min(64vh, calc(100vh - 210px));
+  overflow: auto;
+}
 @keyframes task-sheet-in {
   from {
     opacity: 0;
@@ -1035,8 +1040,9 @@ select {
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   max-height: 62px;
   overflow-y: auto;
+  touch-action: pan-y;
 }
-.tile-tasks.open { max-height: 96px; }
+.tile-tasks.open { max-height: 112px; }
 .tile-tasks-empty {
   padding: 3px 0;
   font-size: 10.5px;
@@ -1052,6 +1058,14 @@ select {
   cursor: pointer;
 }
 .tile-more:hover { color: var(--text); }
+.tile-future {
+  padding: 2px 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @media (max-width: 900px) {
   .tile-tasks { max-height: 48px; }
   .tile-tasks .task-row:nth-child(n + 2) { display: none; }
@@ -3680,41 +3694,123 @@ select.field:focus {
 .week-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); }
 .week-range { font-family: var(--mono); }
 .week-sum { margin-left: auto; font-variant-numeric: tabular-nums; }
-.week-board { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
-.week-col {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-height: 110px;
-  padding: 5px;
+/* 本周甘特图：每行一条任务，7 天为列；落点决定日期与时间 */
+.gantt {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--well);
-  transition: border-color 0.12s, background 0.12s;
 }
-.week-col.today { border-color: var(--accent-green-line); }
-.week-col.over { border-color: var(--run); background: var(--accent-green-bg); }
-.week-col-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-size: 10.5px; color: var(--text-dim); }
-.week-col-head b { font-size: 11px; color: var(--text); }
-.week-col-head span { font-family: var(--mono); }
-.week-col-body { display: flex; flex-direction: column; gap: 4px; min-height: 70px; }
-.week-task {
+.gantt-head,
+.gantt-row {
+  display: grid;
+  grid-template-columns: 196px repeat(7, minmax(86px, 1fr));
+  min-width: 800px;
+}
+.gantt-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--line-strong);
+}
+.gantt-corner {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  background: var(--surface-raised);
+  border-right: 1px solid var(--line-strong);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.gantt-dayhead {
   display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: 4px;
-  padding: 4px 5px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--surface);
+  padding: 6px 7px;
+  border-left: 1px solid var(--line);
   font-size: 10.5px;
-  cursor: grab;
+  color: var(--text-dim);
+}
+.gantt-dayhead b { font-size: 11px; color: var(--text); }
+.gantt-dayhead span { font-family: var(--mono); }
+.gantt-dayhead.today { color: var(--accent-green-text); background: var(--accent-green-bg); }
+.gantt-row { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.gantt-row:hover .gantt-label { background: var(--surface-raised); }
+.gantt-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 6px 4px 8px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+}
+.gantt-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.gantt-name:hover { color: var(--run); }
+.gantt-meta { flex-shrink: 0; font-family: var(--mono); font-size: 9.5px; color: var(--text-dim); }
+.gantt-edit {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.gantt-edit:hover { color: var(--text); background: var(--veil-2); }
+.gantt-cell {
+  position: relative;
+  min-height: 30px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--line) 32%, transparent) 1px, transparent 1px);
+  background-size: 25% 100%;
   overflow: hidden;
 }
-.week-task:hover { border-color: var(--line-strong); }
-.week-task.overdue { border-color: var(--accent-amber-line); }
-.week-task-time { flex-shrink: 0; font-family: var(--mono); color: var(--text-muted); }
-.week-task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.week-task-est { flex-shrink: 0; color: var(--text-dim); }
-.week-task-badge { flex-shrink: 0; color: var(--text-dim); }
-.week-task-badge.warn { color: var(--accent-amber-text); font-weight: 600; }
+.gantt-cell.today { background-color: color-mix(in srgb, var(--accent-green-bg) 45%, transparent); }
+.gantt-cell.over { background-color: var(--accent-green-bg); box-shadow: inset 0 0 0 1px var(--run); }
+.gantt-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--run);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.gantt-bar {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  border: 1px solid color-mix(in srgb, var(--bar-accent, var(--run)) 55%, var(--line-strong));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bar-accent, var(--run)) 78%, var(--surface));
+  cursor: grab;
+}
+.gantt-bar:hover { filter: brightness(1.15); }
+.gantt-bar:active { cursor: grabbing; }
+.gantt-bar.overdue { background: var(--accent-amber-bg); border-color: var(--accent-amber-line); }
+.gantt-bar.allday { opacity: 0.55; border-style: dashed; }
 .week-hint { font-size: 10.5px; color: var(--text-muted); }
