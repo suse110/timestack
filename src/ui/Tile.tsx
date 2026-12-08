@@ -360,13 +360,13 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
   return { ref, ...g };
 }
 
-export const Tile = memo(function Tile({ slotId, tileSwipe }: { slotId: string; tileSwipe: TileSwipeMap }) {
+export const Tile = memo(function Tile({ slotId, tileSwipe, legacyMajor }: { slotId: string; tileSwipe: TileSwipeMap; legacyMajor: boolean }) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} tileSwipe={tileSwipe} />;
+  return <TileBody slot={slot} tileSwipe={tileSwipe} legacyMajor={legacyMajor} />;
 });
 
-function TileBody({ slot, tileSwipe }: { slot: Slot; tileSwipe: TileSwipeMap }) {
+function TileBody({ slot, tileSwipe, legacyMajor }: { slot: Slot; tileSwipe: TileSwipeMap; legacyMajor: boolean }) {
   const slotId = slot.id;
   /** 方块编号按 core.slots 当前顺序派生（不写入数据），加任务时可用「编号 任务」直达 */
   const slotNo = core.slots.findIndex((s) => s.id === slotId) + 1;
@@ -383,6 +383,8 @@ function TileBody({ slot, tileSwipe }: { slot: Slot; tileSwipe: TileSwipeMap }) 
 
   const active = core.active;
   const running = active?.slotId === slotId;
+  const isLarge = slot.size ? slot.size === "large" : legacyMajor && slot.isMajor;
+  const isWide = slot.size ? slot.size === "wide" : !!slot.wide;
   const stackIdx = core.findInStack(slotId);
   const suspended = stackIdx !== -1;
   const items = core.visibleItems(slot);
@@ -432,8 +434,8 @@ function TileBody({ slot, tileSwipe }: { slot: Slot; tileSwipe: TileSwipeMap }) 
 
   const wrapCls = [
     "tile-wrap",
-    slot.isMajor && "major",
-    !slot.isMajor && slot.wide && "wide",
+    isLarge && "major",
+    isWide && "wide",
     isSource && "is-dragging-source",
     isAbsorb && "is-drop-absorb",
     justReceived && "just-received",
@@ -461,9 +463,9 @@ function TileBody({ slot, tileSwipe }: { slot: Slot; tileSwipe: TileSwipeMap }) 
       style={{
         ["--accent" as string]: slot.accent,
         ["--accent-bg" as string]: slot.accentBg,
-        ...(slot.isMajor
+        ...(isLarge
           ? { gridColumn: "span 2", gridRow: "span 2" }
-          : slot.wide
+          : isWide
             ? { gridColumn: "span 2" }
             : {}),
       }}
@@ -802,7 +804,7 @@ function shortRejectBadge(code: "running" | "missing" | "duplicate" | "last_item
   return "不可移入";
 }
 
-export function TileGrid({ tileMinWidth, tileSwipe }: { tileMinWidth: number; tileSwipe: TileSwipeMap }) {
+export function TileGrid({ tileMinWidth, tileSwipe, legacyMajor }: { tileMinWidth: number; tileSwipe: TileSwipeMap; legacyMajor: boolean }) {
   const ui = useUi();
   const uiRef = useRef(ui);
   uiRef.current = ui;
@@ -1248,7 +1250,7 @@ export function TileGrid({ tileMinWidth, tileSwipe }: { tileMinWidth: number; ti
           s.spread === "h" || s.spread === "v" ? (
             <SpreadGroup key={s.id} slot={s} dir={s.spread} />
           ) : (
-            <Tile key={s.id} slotId={s.id} tileSwipe={tileSwipe} />
+            <Tile key={s.id} slotId={s.id} tileSwipe={tileSwipe} legacyMajor={legacyMajor} />
           ),
         )}
       </div>

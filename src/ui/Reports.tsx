@@ -1,6 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
+import { clipRestToWorkWindows } from "../core/workTime";
 import { DAY, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "../core/format";
 import { fmtActualMs, fmtEstimate } from "../core/plan";
 import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
@@ -59,8 +60,9 @@ export function Reports({ accountId }: { accountId: string }) {
 
   const sliceEnd = Math.min(range.endMs, now + 1);
   const segments = core.allSegmentsInRange(range.startMs, sliceEnd);
+  const statSegments = clipRestToWorkWindows(segments, range.startMs, sliceEnd);
   const report = buildRangeReport(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
-  const insight = buildInterruptInsight(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
+  const insight = buildInterruptInsight(statSegments, core.slots, range.startMs, sliceEnd, core.stack.length);
   const maxDay = Math.max(1, ...report.days.map((d) => d.totalMs));
   const isYear = mode === "year";
   const kw = search.trim();
@@ -441,7 +443,7 @@ export function Reports({ accountId }: { accountId: string }) {
         <div className="box">
           <div className="box-title">
             <span>分类投入分布</span>
-            <span className="muted">{report.slotTotals.length ? `按${noun}累计` : ""}</span>
+            <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
           </div>
           {report.slotTotals.map((s) => (
             <div key={s.slotId} className="bar-row">

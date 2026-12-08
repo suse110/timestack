@@ -58,10 +58,12 @@ export interface Slot {
   name: string;
   accent: string;
   accentBg: string;
-  /** 大格：占 2×2 */
+  /** 大格：占 2×2（旧字段，配合旧布局设置使用；新选择请写 size） */
   isMajor: boolean;
   /** 宽版：占 2 列 × 1 行；与 isMajor 互斥 */
   wide?: boolean;
+  /** 显式尺寸：新界面选择后写入，优先于旧的 isMajor/wide */
+  size?: "normal" | "wide" | "large";
   /** 每周目标分钟数，null 表示不设目标 */
   weeklyGoalMin: number | null;
   /** 子项拆分展示：none=单个滚轮方块；h=拆成横排独立方块；v=拆成竖排独立方块 */

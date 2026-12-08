@@ -31,7 +31,7 @@ writeFileSync(
    const ui = new Proxy({ closeModal() {}, go() {} }, { get: (t, k) => t[k] ?? (() => {}) });
    export const cases = {
      App: () => renderToString(createElement(App)),
-     Grid: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { tileMinWidth: 200, tileSwipe: { left: "complete", right: "note" } }))),
+     Grid: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { tileMinWidth: 200, tileSwipe: { left: "complete", right: "note" }, legacyMajor: false }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid" }))),
      PlanGantt: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid", initialTab: "plan" }))),

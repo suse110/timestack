@@ -1,6 +1,7 @@
 import { Segment, Slot, UNCATEGORIZED_ID, UNCATEGORIZED_NAME } from "./types";
 import { DAY, MIN, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "./format";
 import { countInterrupts } from "./insight";
+import { clipRestToWorkWindows, isRestSegment } from "./workTime";
 
 export type RangeMode = "day" | "week" | "month" | "year" | "custom";
 
@@ -74,7 +75,11 @@ export function buildRangeReport(
 ): RangeReport {
   const slotName = (id: string) =>
     slots.find((s) => s.id === id)?.name ?? (id === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : id);
-  const list = segments.filter((r) => r.endMs > startMs && r.startMs < endMs);
+  const list = clipRestToWorkWindows(
+    segments.filter((r) => r.endMs > startMs && r.startMs < endMs),
+    startMs,
+    endMs,
+  );
   const sessions = new Map<string, number>();
 
   const dayMap = new Map<string, DayStat>();
@@ -88,7 +93,7 @@ export function buildRangeReport(
   for (const r of list) {
     const d = clip(r, startMs, endMs);
     totalMs += d;
-    if (r.slotId !== "rest") maxFocusMs = Math.max(maxFocusMs, d);
+    if (!isRestSegment(r)) maxFocusMs = Math.max(maxFocusMs, d);
     bySlot.set(r.slotId, (bySlot.get(r.slotId) ?? 0) + d);
     sessions.set(r.sessionId, (sessions.get(r.sessionId) ?? 0) + 1);
     // 跨零点的片段按天切分

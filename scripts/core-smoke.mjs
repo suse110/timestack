@@ -18,7 +18,8 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";
-   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";`,
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/workTime";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
 const built = readdirSync(dir).find((f) => /\.(m?js)$/.test(f));
@@ -325,6 +326,35 @@ const jiaAfter = c11.segments.find((r) => r.itemName === "甲");
 check("clearRange 跨界段截短保留区间外", !!jiaAfter && jiaAfter.startMs === clock - 50 * MIN && jiaAfter.endMs === clock - 45 * MIN);
 check("clearRange 区间外整段保留", c11.segments.filter((r) => r.itemName === "长段").length === 2);
 check("clearRange 可撤销", typeof c11.peekUndo()?.label === "string");
+
+// 24b. 休息只统计「上班到下班」之间：按当天第一段/最后一段非休息推断
+const day0 = new Date(2026, 11, 7, 0, 0, 0, 0).getTime();
+const workClock = new Date(2026, 11, 7, 20, 0, 0, 0).getTime();
+const cw = new m.TimeStackCore(() => workClock);
+cw.load(m.emptySnapshot());
+const at = (h, mnt = 0) => new Date(2026, 11, 7, h, mnt, 0, 0).getTime();
+cw.insertSegment({ startMs: at(8), endMs: at(9), slotId: "rest", itemName: "睡懒觉" });
+cw.insertSegment({ startMs: at(9), endMs: at(10), slotId: "dev", itemName: "上午开发" });
+cw.insertSegment({ startMs: at(10), endMs: at(10, 30), slotId: "rest", itemName: "喝水" });
+cw.insertSegment({ startMs: at(10, 30), endMs: at(12), slotId: "dev", itemName: "继续开发" });
+cw.insertSegment({ startMs: at(12), endMs: at(13), slotId: "rest", itemName: "午休" });
+cw.insertSegment({ startMs: at(13), endMs: at(18), slotId: "dev", itemName: "下午开发" });
+cw.insertSegment({ startMs: at(18), endMs: at(20), slotId: "rest", itemName: "下班后" });
+const dayStats = cw.statsInRange(day0, day0 + 24 * 60 * MIN);
+check(
+  "休息只算上班到下班之间",
+  dayStats.bySlot.get("rest") === 90 * MIN &&
+    dayStats.totalMs === (7.5 * 60 + 90) * MIN &&
+    dayStats.maxFocusMs === 5 * 60 * MIN,
+  `${Math.round((dayStats.bySlot.get("rest") ?? 0) / MIN)}m rest`,
+);
+const dayReport = m.buildRangeReport(cw.segments, cw.slots, day0, day0 + 24 * 60 * MIN);
+check(
+  "报表里下班后的休息也不计入",
+  dayReport.totalMs === (7.5 * 60 + 90) * MIN &&
+    dayReport.slotTotals.find((s) => s.slotId === "rest")?.ms === 90 * MIN,
+);
+check("模板休息方块也能识别", m.isRestSegment({ slotId: "t_休息放空_ab", slotName: "休息放空" }));
 
 // 25. tapItem：按「方块 + 子项」精确启动/恢复（迷你条多级菜单）
 const c12 = new m.TimeStackCore(() => clock);

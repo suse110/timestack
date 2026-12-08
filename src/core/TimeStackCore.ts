@@ -15,6 +15,7 @@ import {
 } from "./types";
 import { MIN, addDays, dateKey, fmtClock } from "./format";
 import { isTaskOverdueAt, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
+import { clipRestToWorkWindows, isRestSegment } from "./workTime";
 import { countInterrupts } from "./insight";
 
 export const uid = (prefix = ""): string =>
@@ -815,14 +816,15 @@ export class TimeStackCore {
   }
 
   statsInRange(startMs: number, endMs: number): Stats {
-    const list = this.allSegmentsInRange(startMs, endMs);
+    // 休息只统计「上班到下班」之间：按当天实际记录推断工作时段
+    const list = clipRestToWorkWindows(this.allSegmentsInRange(startMs, endMs), startMs, endMs);
     const bySlot = new Map<string, number>();
     let totalMs = 0;
     let maxFocusMs = 0;
     for (const r of list) {
       const d = Math.max(0, Math.min(endMs, r.endMs) - Math.max(startMs, r.startMs));
       totalMs += d;
-      if (r.slotId !== "rest") maxFocusMs = Math.max(maxFocusMs, d);
+      if (!isRestSegment(r)) maxFocusMs = Math.max(maxFocusMs, d);
       bySlot.set(r.slotId, (bySlot.get(r.slotId) ?? 0) + d);
     }
     // 打断次数与报表同口径：countInterrupts（session 分段 + 挂起栈）
@@ -1371,7 +1373,7 @@ export class TimeStackCore {
     return true;
   }
 
-  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; wide?: boolean; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
+  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; wide?: boolean; size?: Slot["size"]; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
     const slot: Slot = {
       id: uid("slot_"),
       name: input.name.trim() || "新方块",
@@ -1379,6 +1381,7 @@ export class TimeStackCore {
       accentBg: input.accentBg,
       isMajor: !!input.isMajor,
       wide: input.isMajor ? false : !!input.wide,
+      size: input.size ?? (input.isMajor ? "large" : input.wide ? "wide" : "normal"),
       weeklyGoalMin: input.weeklyGoalMin ?? null,
       spread: input.spread ?? "none",
       items: (input.items?.length ? input.items : [input.name]).map((text) => ({
@@ -1395,11 +1398,17 @@ export class TimeStackCore {
     return slot;
   }
 
-  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "wide" | "weeklyGoalMin" | "spread">>) {
+  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "wide" | "size" | "weeklyGoalMin" | "spread">>) {
     const slot = this.getSlot(slotId);
     if (!slot) return;
     const nameChanged = patch.name !== undefined && patch.name.trim() && patch.name.trim() !== slot.name;
     Object.assign(slot, patch, patch.name !== undefined ? { name: patch.name.trim() || slot.name } : {});
+    if (patch.size) {
+      slot.isMajor = patch.size === "large";
+      slot.wide = patch.size === "wide";
+    } else if (patch.isMajor !== undefined || patch.wide !== undefined) {
+      slot.size = slot.isMajor ? "large" : slot.wide ? "wide" : "normal";
+    }
     if (slot.isMajor) slot.wide = false;
     if (patch.wide) slot.isMajor = false;
     if (nameChanged) {

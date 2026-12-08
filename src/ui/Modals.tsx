@@ -65,7 +65,7 @@ function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
   );
 }
 
-export function Modals({ state }: { state: ModalState }) {
+export function Modals({ state, legacyMajor = false }: { state: ModalState; legacyMajor?: boolean }) {
   if (!state) return null;
   switch (state.kind) {
     case "note":
@@ -73,7 +73,7 @@ export function Modals({ state }: { state: ModalState }) {
     case "editseg":
       return <EditSegModal segId={state.segId} />;
     case "slot":
-      return <SlotModal slotId={state.slotId} />;
+      return <SlotModal slotId={state.slotId} legacyMajor={legacyMajor} />;
     case "item":
       return <ItemModal slotId={state.slotId} />;
     case "import":
@@ -377,6 +377,7 @@ function TemplateModal({ name, fromCurrent, slots, existingNames }: {
               accent: p.accent,
               accentBg: p.bg,
               isMajor: false,
+              size: "normal" as const,
               weeklyGoalMin: null,
               spread: "none" as const,
               items: (lines.length ? lines : [t.name.trim()]).map((text) => ({ id: `tpli_${Math.random().toString(36).slice(2, 8)}`, text, done: false, source: "manual" as const, createdAt: Date.now() })),
@@ -727,14 +728,14 @@ function ItemModal({ slotId }: { slotId: string }) {
   );
 }
 
-function SlotModal({ slotId }: { slotId: string | null }) {
+function SlotModal({ slotId, legacyMajor }: { slotId: string | null; legacyMajor: boolean }) {
   const ui = useUi();
   const slot = slotId ? core.getSlot(slotId) : undefined;
   const isNew = !slot;
   const [name, setName] = useState(slot?.name ?? "");
   const [color, setColor] = useState(slot ? { accent: slot.accent, bg: slot.accentBg } : PALETTE[core.slots.length % PALETTE.length]);
   const [size, setSize] = useState<"normal" | "wide" | "large">(
-    slot?.isMajor ? "large" : slot?.wide ? "wide" : "normal",
+    slot?.size ?? (slot?.isMajor && legacyMajor ? "large" : slot?.wide ? "wide" : "normal"),
   );
   const [spread, setSpread] = useState<Slot["spread"]>(slot?.spread ?? "none");
   const [goal, setGoal] = useState(slot?.weeklyGoalMin?.toString() ?? "");
@@ -759,7 +760,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
     }
     const weeklyGoalMin = goal.trim() ? Math.max(1, Number(goal) || 0) : null;
     if (isNew) {
-      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", spread, weeklyGoalMin });
+      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, size: spread === "none" ? size : "normal", isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", spread, weeklyGoalMin });
       ui.toast(`已新增「${n}」`);
     } else {
       // 同名行复用旧对象（保留完成状态以外的信息）；被删掉的行若正在计时/挂起则拒绝保存
@@ -772,7 +773,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
       }
       const next = lines.map((t) => old.get(t) ?? item(t));
       slot!.items = [...next, ...slot!.items.filter((it) => it.done)];
-      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", weeklyGoalMin, spread });
+      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, size: spread === "none" ? size : "normal", isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", weeklyGoalMin, spread });
       // 编辑后滚轮停回正在运行的那条；没有运行项则停在原来的位置
       core.syncSlotToItem(slotId!, core.active?.slotId === slotId ? core.active.itemName : next[Math.min(slot!.index, next.length - 1)].text);
       ui.toast(`已更新「${n}」`);

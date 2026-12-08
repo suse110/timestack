@@ -3,6 +3,7 @@ import { core } from "../store";
 import { tapTaskAction } from "../store/actions";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay } from "../core/format";
 import { fmtEstimate, fmtPlanMin } from "../core/plan";
+import { clipRestToWorkWindows } from "../core/workTime";
 import type { Segment } from "../core/types";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
@@ -35,9 +36,10 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
   const isToday = dayStart === startOfDay(now);
   const rangeEnd = isToday ? now : dayStart + DAY;
   const list = c.allSegmentsInRange(dayStart, rangeEnd);
+  const statList = clipRestToWorkWindows(list, dayStart, rangeEnd);
   const gaps = findGaps(list, list[0]?.startMs ?? dayStart, rangeEnd);
   const gapMs = gaps.reduce((s, g) => s + (g.endMs - g.startMs), 0);
-  const recorded = list.reduce((s, r) => s + (r.endMs - r.startMs), 0);
+  const recorded = statList.reduce((s, r) => s + (r.endMs - r.startMs), 0);
   const spanStart = list[0]?.startMs ?? dayStart;
   const span = Math.max(60000, rangeEnd - spanStart);
   const pct = (a: number, b: number) => ({
@@ -49,7 +51,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
 
   // 按事项合并；同一 session 被切成多段说明被打断过
   const groups = new Map<string, { seg: Segment; ms: number; count: number; notes: string[]; sessions: Map<string, number>; lastEnd: number }>();
-  for (const r of list) {
+  for (const r of statList) {
     const k = r.slotId + "|" + r.itemName;
     const g = groups.get(k) ?? { seg: r, ms: 0, count: 0, notes: [] as string[], sessions: new Map<string, number>(), lastEnd: r.endMs };
     g.ms += r.endMs - r.startMs;
@@ -62,7 +64,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
   }
   const interruptsOf = (g: { sessions: Map<string, number> }) => [...g.sessions.values()].reduce((s, n) => s + Math.max(0, n - 1), 0);
   const bySlot = new Map<string, number>();
-  for (const r of list) bySlot.set(r.slotId, (bySlot.get(r.slotId) ?? 0) + (r.endMs - r.startMs));
+  for (const r of statList) bySlot.set(r.slotId, (bySlot.get(r.slotId) ?? 0) + (r.endMs - r.startMs));
   const slotOrder = [...bySlot.entries()].sort((a, b) => b[1] - a[1]);
 
   const jump = (id: string) => {

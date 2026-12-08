@@ -71,6 +71,7 @@ function buildTemplateSlots(raw: unknown): Template["slots"] {
       accentBg: typeof o.accentBg === "string" ? o.accentBg : p.bg,
       isMajor: !!o.isMajor,
       wide: !o.isMajor && !!o.wide,
+      size: o.size === "wide" || o.size === "large" || o.size === "normal" ? o.size : o.isMajor ? "large" : o.wide ? "wide" : "normal",
       weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
       spread: o.spread === "h" || o.spread === "v" ? o.spread : "none",
       items: (lines.length ? lines : [name]).map((text) => item(text)),
@@ -660,6 +661,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               accentBg: s.accentBg,
               isMajor: s.isMajor,
               wide: s.wide,
+              size: s.size,
               spread: s.spread,
               weeklyGoalMin: s.weeklyGoalMin,
               items: core.visibleItems(s).map((it) => it.text),
@@ -1027,6 +1029,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 accentBg: sl.accentBg,
                 isMajor: sl.isMajor,
                 wide: sl.wide,
+                size: sl.size,
                 spread: sl.spread,
                 weeklyGoalMin: sl.weeklyGoalMin,
                 items: sl.items.filter((it) => !it.done).map((it) => it.text),
@@ -1388,7 +1391,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           {view === "grid" && (
             <div className="grid-view">
               <TaskPanel date={dateKey(now)} variant="grid" />
-              <TileGrid tileMinWidth={settings.tileMinWidth} tileSwipe={settings.tileSwipe} />
+              <TileGrid tileMinWidth={settings.tileMinWidth} tileSwipe={settings.tileSwipe} legacyMajor={settings.layout === "asym"} />
             </div>
           )}
           {view === "today" && (
@@ -1419,7 +1422,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
 
         {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
-        {modal && <Modals state={modal} />}
+        {modal && <Modals state={modal} legacyMajor={settings.layout === "asym"} />}
 
         {ctx && (
           <div
