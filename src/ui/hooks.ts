@@ -34,6 +34,8 @@ export interface UiApi {
   openNote(segId: string): void;
   /** 编辑既有记录：归属方块、事项名、起止时间与备注 */
   openSegEdit(segId: string): void;
+  /** 安排任务：日期、时间、持续天数（多天 = 每天一条独立任务） */
+  openPlanTask(taskId: string): void;
   openSlotEditor(slotId: string | null): void;
   openImport(prefill?: string): void;
   /** 编辑模板；name 为 null 表示新建（fromCurrent= true 时用当前方块做初始内容） */

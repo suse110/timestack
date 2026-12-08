@@ -336,6 +336,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
       },
       openNote: (segId) => setModal({ kind: "note", segId }),
       openSegEdit: (segId) => setModal({ kind: "editseg", segId }),
+      openPlanTask: (taskId) => setModal({ kind: "plan", taskId }),
       openSlotEditor: (slotId) => setModal({ kind: "slot", slotId }),
       openItemAdd: (slotId) => setModal({ kind: "item", slotId }),
       startWithBackfill: (slotId) => {

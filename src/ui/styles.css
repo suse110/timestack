@@ -3583,7 +3583,18 @@ select.field:focus {
   font-size: 10.5px;
   text-align: center;
 }
-.task-time { cursor: pointer; }
+.task-time { cursor: pointer; min-width: 48px; white-space: nowrap; }
+.task-time.unplanned { color: var(--text-dim); border-style: dashed; }
+.plan-preview {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent-green-line);
+  border-radius: 8px;
+  background: var(--accent-green-bg);
+  color: var(--accent-green-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .task-name {
   flex: 1;
   min-width: 0;
@@ -3624,7 +3635,7 @@ select.field:focus {
   padding: 1px 0;
   gap: 5px;
 }
-.tile-task-row .task-time { width: 42px; }
+.tile-task-row .task-time { width: 42px; min-width: 42px; }
 .tile-task-row .task-name { font-size: 11px; }
 .tile-task-row .task-check { width: 18px; height: 18px; }
 

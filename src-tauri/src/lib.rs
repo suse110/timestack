@@ -441,6 +441,7 @@ fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
+        .disable_drag_drop_handler()
         .build()
 }
 
@@ -926,6 +927,7 @@ fn ensure_account_window(app: &tauri::AppHandle, account_id: &str) -> Result<(),
         .visible(false)
         .skip_taskbar(true)
         .inner_size(480.0, 320.0)
+        .disable_drag_drop_handler()
         .build();
     match built {
         Ok(_) => Ok(()),

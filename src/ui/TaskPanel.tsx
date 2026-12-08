@@ -176,7 +176,7 @@ export function TaskPanel({
           );
         })}
       </div>
-      <div className="week-hint">拖到另一列即可改日期，原计划时间保留；到点未完成会标逾期。</div>
+      <div className="week-hint">拖到另一列即可改日期，原计划时间保留；多天任务是每天一条独立任务，可分别拖动。到点未完成会标逾期。</div>
     </div>
   );
 
@@ -223,7 +223,6 @@ export function TaskPanel({
           {variant === "grid" && (
             <button className="mini" onClick={() => setOpen((v) => !v)}>{open ? "收起" : "展开"}</button>
           )}
-          <button className="mini accent" onClick={() => ui.focusQuickAdd()}>＋</button>
         </div>
       </div>
 

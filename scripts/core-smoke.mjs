@@ -440,6 +440,25 @@ ct2.load(snapTasks);
 check("任务随快照持久化", ct2.tasks.length === snapTasks.tasks.length && ct2.tasks.every((t) => snapTasks.tasks.some((x) => x.id === t.id)));
 console.log("task crud ok");
 
+// 31b. 多天任务：每天一条独立任务，估时按天分摊
+const cm = new m.TimeStackCore(() => clock);
+cm.load(m.emptySnapshot());
+const rangeTask = cm.addTask({ text: "集中写方案", categoryId: "dev", estimateMin: 120, plannedDate: "2026-12-09", plannedMin: 540 });
+const created = cm.planTaskRange(rangeTask.id, "2026-12-09", 540, 3);
+const rangeDays = ["2026-12-09", "2026-12-10", "2026-12-11"];
+check(
+  "多天任务每天生成一条",
+  created === 3 && rangeDays.every((d) => cm.plannedTasks(d).length === 1),
+);
+check(
+  "多天任务是各自独立的 id",
+  new Set(rangeDays.map((d) => cm.plannedTasks(d)[0].id)).size === 3,
+);
+const rangeEsts = rangeDays.map((d) => cm.plannedTasks(d)[0].estimateMin ?? 0);
+check("多天估时按天分摊且总量不变", rangeEsts.reduce((s, x) => s + x, 0) === 120);
+check("多天任务保留同一计划时间", rangeDays.every((d) => cm.plannedTasks(d)[0].plannedMin === 540));
+console.log("multi-day plan ok");
+
 // 32. 任务计时：分类/未分类、打断、挂起恢复、完成
 const ctask = new m.TimeStackCore(() => clock);
 ctask.load(m.emptySnapshot());

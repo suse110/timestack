@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from "react";
+import type { MouseEvent } from "react";
 import { dateKey } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, fmtRecur, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
@@ -9,27 +9,16 @@ import { useCore, useUi, type CtxItem } from "./hooks";
 export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "full" | "tile" }) {
   const c = useCore();
   const ui = useUi();
-  const [editingTime, setEditingTime] = useState(false);
   const today = dateKey(Date.now());
-  const planDate = task.plannedDate ?? today;
   const active = c.active?.taskId === task.id;
   const overdue = c.isTaskOverdue(task);
   const remindOn = c.taskReminderOn(task);
-
-  const saveTime = (value: string) => {
-    setEditingTime(false);
-    if (!value) {
-      c.planTask(task.id, planDate, null);
-      return;
-    }
-    const [h, m] = value.split(":").map(Number);
-    c.planTask(task.id, planDate, Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null);
-  };
-
-  const editTime = () => {
-    if (!task.plannedDate) c.planTask(task.id, today, null);
-    setEditingTime(true);
-  };
+  const planTime = fmtPlanMin(task.plannedMin);
+  const planLabel = !task.plannedDate
+    ? variant === "tile" ? "—" : "排期"
+    : variant === "tile"
+      ? planTime || task.plannedDate.slice(5)
+      : `${task.plannedDate === today ? "今天" : task.plannedDate.slice(5)}${planTime ? ` ${planTime}` : ""}`;
 
   const ctx = (e: MouseEvent) => {
     e.preventDefault();
@@ -75,23 +64,16 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
 
       <button className="task-check" title="完成任务" onClick={() => markTaskDoneAction(c, ui, task.id)}>○</button>
 
-      {editingTime ? (
-        <input
-          type="time"
-          className="task-time-input"
-          autoFocus
-          defaultValue={fmtPlanMin(task.plannedMin)}
-          onBlur={(e) => saveTime(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-            if (e.key === "Escape") setEditingTime(false);
-          }}
-        />
-      ) : (
-        <button className="task-time" title="计划时间" onClick={editTime}>
-          {fmtPlanMin(task.plannedMin) || "—"}
-        </button>
-      )}
+      <button
+        className={`task-time${task.plannedDate ? "" : " unplanned"}`}
+        title={task.plannedDate ? "调整日期与时间（可连排多天）" : "安排日期与时间（可连排多天）"}
+        onClick={(e) => {
+          e.stopPropagation();
+          ui.openPlanTask(task.id);
+        }}
+      >
+        {planLabel}
+      </button>
 
       <button
         className="task-name"
@@ -133,7 +115,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         </button>
       )}
 
-      {active ? <span className="task-live">●</span> : <button className="task-play" title="开始计时" onClick={() => tapTaskAction(c, ui, task.id)}>▶</button>}
+      {active && <span className="task-live" title="正在计时">●</span>}
 
       {variant === "full" && task.plannedDate && (
         <button className="task-remove" title="移出今日计划" onClick={() => c.planTask(task.id, null)}>×</button>

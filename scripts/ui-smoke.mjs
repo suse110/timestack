@@ -39,6 +39,7 @@ writeFileSync(
      TaskRow: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_demo", text: "写周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: false, createdAt: Date.now() } }))),
      TaskRowDone: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_done", text: "已完成的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: true, createdAt: Date.now() } }))),
      TaskRowRepeat: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_rep", text: "每周复盘", categoryId: "dev", plannedDate: todayKey, plannedMin: 600, estimateMin: 60, recur: { kind: "weekly", weekdays: [5] }, done: false, createdAt: Date.now() } }))),
+     TaskRowInbox: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_inbox", text: "预约体检", categoryId: null, done: false, createdAt: Date.now() } }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
@@ -103,7 +104,7 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "WeekPlan", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "WeekPlan", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "Reports", "MiniBar"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["本周视图有 7 列提示", m.cases.WeekPlan().includes("拖到另一列"), "WeekPlan"],
@@ -112,6 +113,8 @@ const expect = [
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],
   ["任务行显示实际耗时", m.cases.TaskRowDone().includes("实际"), "TaskRowDone"],
   ["任务行显示每周重复", m.cases.TaskRowRepeat().includes("每周五"), "TaskRowRepeat"],
+  ["任务行显示日期与时间", m.cases.TaskRow().includes("今天 14:00"), "TaskRow"],
+  ["收件箱任务显示排期入口", m.cases.TaskRowInbox().includes("排期"), "TaskRowInbox"],
 ];
 for (const [name, ok, from] of expect) {
   console.log(`${ok ? "ok  " : "FAIL"} 文案 / ${name}  (${from})`);

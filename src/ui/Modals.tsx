@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { core } from "../store";
 import { PALETTE, item } from "../core/defaults";
-import { fmtClock, fmtDur } from "../core/format";
+import { fmtClock, fmtDur, addDays, dateKey } from "../core/format";
+import { fmtEstimate, fmtPlanMin } from "../core/plan";
 import { parseTasks, type ImportRow } from "../core/import";
 import type { Slot } from "../core/types";
 import { sfx } from "../core/sound";
@@ -16,6 +17,7 @@ export type ModalState =
   | { kind: "gap"; startMs: number; endMs: number }
   | { kind: "idle"; awayBeganAt: number; returnAt: number; minutes: number }
   | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[]; existingNames?: string[] }
+  | { kind: "plan"; taskId: string }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -82,6 +84,8 @@ export function Modals({ state }: { state: ModalState }) {
       return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} existingNames={state.existingNames} />;
     case "idle":
       return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} />;
+    case "plan":
+      return <PlanModal taskId={state.taskId} />;
   }
 }
 
@@ -143,6 +147,102 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
         </div>
       </div>
     </div>
+  );
+}
+
+/** 安排任务：日期 + 时间 + 持续天数。多天按「每天一条独立任务」生成。 */
+function PlanModal({ taskId }: { taskId: string }) {
+  const ui = useUi();
+  const task = core.getTask(taskId);
+  const today = dateKey(Date.now());
+  const [date, setDate] = useState(task?.plannedDate ?? today);
+  const [time, setTime] = useState(fmtPlanMin(task?.plannedMin));
+  const [days, setDays] = useState("1");
+  if (!task) return null;
+
+  const dayCount = Math.max(1, Math.min(14, Math.floor(Number(days) || 1)));
+  const startMs = date ? new Date(`${date}T00:00:00`).getTime() : NaN;
+  const previewDates = Number.isFinite(startMs)
+    ? Array.from({ length: dayCount }, (_, i) => dateKey(addDays(startMs, i)))
+    : [];
+  const est = task.estimateMin != null && task.estimateMin > 0 ? task.estimateMin : null;
+  const perDay = est != null ? Math.max(1, Math.round(est / dayCount)) : null;
+
+  const removePlan = () => {
+    core.planTask(taskId, null);
+    sfx.done();
+    ui.toast(`已移出计划：${task.text}`);
+    ui.closeModal();
+  };
+
+  return (
+    <Modal
+      title="安排任务"
+      desc="可只排日期，也可连排多天。多天会按「每天一条独立任务」生成，各自完成、各自计时，估时按天分摊。"
+      saveText={dayCount > 1 ? `排 ${dayCount} 天` : "保存安排"}
+      footer={task.plannedDate ? <button className="mini" onClick={removePlan}>移出计划</button> : undefined}
+      onSave={() => {
+        if (!date) {
+          removePlan();
+          return;
+        }
+        const matched = /^(\d{1,2}):(\d{2})$/.exec(time);
+        const min = matched ? Number(matched[1]) * 60 + Number(matched[2]) : null;
+        if (min != null && (min < 0 || min > 1439)) {
+          ui.toast("时间不合法，请重新选择");
+          return false;
+        }
+        if (dayCount > 1) {
+          core.planTaskRange(taskId, date, min, dayCount);
+          sfx.done();
+          ui.toast(
+            `已安排 ${date} 起 ${dayCount} 天，每天一条「${task.text}」${min != null ? ` ${fmtPlanMin(min)}` : ""}`,
+          );
+        } else {
+          core.planTask(taskId, date, min);
+          sfx.done();
+          ui.toast(`已安排 ${date}${min != null ? ` ${fmtPlanMin(min)}` : "（当天做，不排点）"}：${task.text}`);
+        }
+      }}
+    >
+      <div className="field">
+        日期
+        <input
+          type="date"
+          className="input"
+          value={date}
+          onChange={(e) => {
+            setDate(e.target.value);
+            if (!e.target.value) setDays("1");
+          }}
+        />
+      </div>
+      <div className="field">
+        开始时间（留空 = 当天做，但不排具体时间）
+        <input type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} step={60} />
+      </div>
+      <div className="field">
+        持续天数
+        <div className="row">
+          <input
+            type="number"
+            className="input"
+            min={1}
+            max={14}
+            value={days}
+            onChange={(e) => setDays(e.target.value)}
+            style={{ maxWidth: 90 }}
+          />
+          <span className="muted" style={{ alignSelf: "center" }}>天（1–14）</span>
+        </div>
+      </div>
+      {dayCount > 1 && previewDates.length > 0 && (
+        <div className="plan-preview">
+          将生成 {dayCount} 条独立任务：{previewDates.map((d) => (d === today ? "今天" : d.slice(5))).join("、")}
+          {perDay != null ? `；预计约 ${fmtEstimate(perDay)}/天` : ""}
+        </div>
+      )}
+    </Modal>
   );
 }
 

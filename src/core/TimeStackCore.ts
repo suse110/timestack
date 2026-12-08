@@ -13,7 +13,7 @@ import {
   UNCATEGORIZED_ID,
   UNCATEGORIZED_NAME,
 } from "./types";
-import { MIN, dateKey, fmtClock } from "./format";
+import { MIN, addDays, dateKey, fmtClock } from "./format";
 import { isTaskOverdueAt, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
 import { countInterrupts } from "./insight";
 
@@ -547,6 +547,43 @@ export class TimeStackCore {
     }
     this.emit();
     return true;
+  }
+
+  /**
+   * 把任务排到 date 起连续 days 天：原任务留在第一天，其余每天复制一条独立任务。
+   * 每条任务各自开始/完成/计时，不再有「同一条任务跨多天」的联动；
+   * 估时按天平均分摊，除不尽的余数优先给前几天。
+   */
+  planTaskRange(id: string, date: string, min: number | null, days: number): number {
+    const task = this.getTask(id);
+    if (!task) return 0;
+    const n = Math.max(1, Math.min(14, Math.floor(days)));
+    const startMs = new Date(`${date}T00:00:00`).getTime();
+    if (!Number.isFinite(startMs)) return 0;
+    const est = task.estimateMin != null && task.estimateMin > 0 ? task.estimateMin : null;
+    const base = est != null ? Math.floor(est / n) : null;
+    const rem = est != null && base != null ? est - base * n : 0;
+    const plannedMin = typeof min === "number" ? Math.max(0, Math.min(1439, Math.round(min))) : null;
+
+    task.plannedDate = date;
+    task.plannedMin = plannedMin;
+    if (base != null) task.estimateMin = base + (rem > 0 ? 1 : 0);
+
+    for (let i = 1; i < n; i++) {
+      this.tasks.push({
+        id: uid("tk_"),
+        text: task.text,
+        note: task.note,
+        categoryId: task.categoryId,
+        plannedDate: dateKey(addDays(startMs, i)),
+        plannedMin,
+        estimateMin: base != null ? base + (i < rem ? 1 : 0) : task.estimateMin,
+        done: false,
+        createdAt: this.now(),
+      });
+    }
+    this.emit();
+    return n;
   }
 
   markTaskDone(id: string): Task | null {
