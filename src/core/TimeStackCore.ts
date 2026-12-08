@@ -1,5 +1,6 @@
 import {
   ActiveTask,
+  Attachment,
   BackfillPlan,
   Segment,
   Slot,
@@ -592,6 +593,16 @@ export class TimeStackCore {
     return true;
   }
 
+  /** 任务备注的图片附件；空数组表示清空 */
+  setTaskAttachments(id: string, attachments: Attachment[]): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (attachments.length) task.attachments = attachments;
+    else delete task.attachments;
+    this.emit();
+    return true;
+  }
+
   /** 到点提醒是否开启：排了时间且没被手动关掉 */
   taskReminderOn(task: Task): boolean {
     return reminderEnabled(task);
@@ -698,6 +709,7 @@ export class TimeStackCore {
         estimateMin: base != null ? base + (i < rem ? 1 : 0) : task.estimateMin,
         done: false,
         createdAt: this.now(),
+        attachments: task.attachments,
       });
     }
     this.emit();
@@ -901,6 +913,7 @@ export class TimeStackCore {
       suspendedAt: now,
       taskId: cur.taskId,
       note: cur.note,
+      attachments: cur.attachments,
     });
   }
 
@@ -913,6 +926,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: entry.accumulatedMs,
       note: entry.note ?? "",
+      attachments: entry.attachments,
       suspendedAt: entry.suspendedAt,
       taskId: entry.taskId,
     };
@@ -936,6 +950,7 @@ export class TimeStackCore {
       itemName: this.active.itemName,
       sessionId: this.active.sessionId,
       note: this.active.note,
+      attachments: this.active.attachments,
       taskId: this.active.taskId,
     };
     this.segments.push(rec);
@@ -1133,6 +1148,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: 0,
       note: "",
+      attachments: [],
     };
   }
 
@@ -1909,6 +1925,21 @@ export class TimeStackCore {
     else {
       const rec = this.segments.find((r) => r.id === segId);
       if (rec) rec.note = clean;
+    }
+    this.emit();
+  }
+
+  /** 时间段备注的图片附件；ACTIVE 表示当前计时段；空数组表示清空 */
+  setNoteAttachments(segId: string, attachments: Attachment[]) {
+    if (segId === "ACTIVE" && this.active) {
+      if (attachments.length) this.active.attachments = attachments;
+      else delete this.active.attachments;
+    } else {
+      const rec = this.segments.find((r) => r.id === segId);
+      if (rec) {
+        if (attachments.length) rec.attachments = attachments;
+        else delete rec.attachments;
+      }
     }
     this.emit();
   }

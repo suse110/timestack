@@ -4589,3 +4589,78 @@ button.task-est:hover { color: var(--text); }
   font-size: 10px;
   white-space: nowrap;
 }
+
+/* ---------- ±¸×¢Í¼Æ¬¸½¼þ ---------- */
+.attach-editor {
+  margin-top: 8px;
+  padding: 7px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+.attach-grid, .attach-gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attach-gallery { margin-top: 6px; }
+.attach-thumb {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface);
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+.attach-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.attach-ph { font-size: 10px; color: var(--text-dim); }
+.attach-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 13px;
+  line-height: 15px;
+  text-align: center;
+  cursor: pointer;
+}
+.attach-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  font-size: 10px;
+}
+.attach-actions .muted { font-size: 10px; }
+.attach-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.78);
+  cursor: zoom-out;
+}
+.attach-lightbox img {
+  max-width: min(1100px, 92vw);
+  max-height: 88vh;
+  border-radius: 8px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  object-fit: contain;
+}

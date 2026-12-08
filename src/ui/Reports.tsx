@@ -8,6 +8,7 @@ import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type 
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 import { saveText } from "./save";
+import { AttachmentGallery } from "./attachments";
 import { OWNER_ID } from "../account";
 import { UNCATEGORIZED_ID, type Segment } from "../core/types";
 
@@ -150,7 +151,7 @@ export function Reports({ accountId }: { accountId: string }) {
   const taskNoteOf = (slotId: string, itemName: string) => {
     const cat = slotId === UNCATEGORIZED_ID ? null : slotId;
     return core.tasks.find(
-      (t) => t.text === itemName && (t.categoryId ?? null) === cat && !!t.note?.trim(),
+      (t) => t.text === itemName && (t.categoryId ?? null) === cat && (!!t.note?.trim() || !!t.attachments?.length),
     );
   };
   const matchKw = (text: string) => !kw || text.includes(kw);
@@ -190,10 +191,10 @@ export function Reports({ accountId }: { accountId: string }) {
       notes: g.notes.filter((s) => matchKw(s.note) || matchKw(s.itemName) || matchKw(s.slotName)),
       task: taskNoteOf(g.slotId, g.itemName),
     }))
-    .filter((g) => g.notes.length > 0 || !!g.task?.note)
+    .filter((g) => g.notes.length > 0 || !!g.task)
     .filter((g) => !noteFocus || (g.it.slotId === noteFocus.slotId && g.it.itemName === noteFocus.itemName))
     .filter((g) => !kw || g.notes.length > 0 || matchKw(g.it.itemName) || matchKw(g.it.slotName) || matchKw(g.task?.note ?? ""));
-  const noteEntryCount = noteSegments.length + noteItemGroups.filter((g) => !!g.task?.note).length;
+  const noteEntryCount = noteSegments.length + noteItemGroups.filter((g) => !!g.task).length;
   useEffect(() => {
     if (!realOwner || !("__TAURI_INTERNALS__" in window)) return;
     let dead = false;
@@ -739,7 +740,7 @@ export function Reports({ accountId }: { accountId: string }) {
                       <span>{day}</span>
                       <span className="muted">{rows.length} 条</span>
                     </div>
-                    {rows.map((s) => <NoteRow key={s.id} seg={s} showDate={false} />)}
+                    {rows.map((s) => <NoteRow key={s.id} seg={s} showDate={false} accountId={accountId} />)}
                   </section>
                 ));
               })()
@@ -751,14 +752,15 @@ export function Reports({ accountId }: { accountId: string }) {
                     <span>{g.it.slotName} / {g.it.itemName}</span>
                     <b>{fmtDur(g.it.totalMs)}</b>
                   </div>
-                  {g.task?.note && (
+                  {(g.task?.note || g.task?.attachments?.length) && (
                     <div className="task-note-block">
                       <span className="task-note-label">任务备注</span>
-                      <p>{g.task.note}</p>
+                      {g.task?.note && <p>{g.task.note}</p>}
+                      <AttachmentGallery attachments={g.task?.attachments} accountId={accountId} />
                       <button className="mini" onClick={() => ui.openTaskNote(g.task!.id)}>编辑</button>
                     </div>
                   )}
-                  {g.notes.map((s) => <NoteRow key={s.id} seg={s} showDate />)}
+                  {g.notes.map((s) => <NoteRow key={s.id} seg={s} showDate accountId={accountId} />)}
                 </section>
               ))
             )}
@@ -771,7 +773,7 @@ export function Reports({ accountId }: { accountId: string }) {
   );
 }
 
-function NoteRow({ seg, showDate }: { seg: Segment; showDate: boolean }) {
+function NoteRow({ seg, showDate, accountId }: { seg: Segment; showDate: boolean; accountId: string }) {
   const core = useCore();
   const ui = useUi();
   const [editing, setEditing] = useState(false);
@@ -809,7 +811,9 @@ function NoteRow({ seg, showDate }: { seg: Segment; showDate: boolean }) {
       ) : (
         <>
           <span className="note-text">{seg.note}</span>
+          <AttachmentGallery attachments={seg.attachments} accountId={accountId} />
           <button className="mini note-edit-btn" onClick={() => { setVal(seg.note); setEditing(true); }}>编辑</button>
+          <button className="mini" onClick={() => ui.openNote(seg.id)}>图片</button>
           <button className="mini" onClick={() => ui.go("today", startOfDay(seg.startMs))}>当天</button>
         </>
       )}

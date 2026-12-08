@@ -612,6 +612,13 @@ ctn.setNote("ACTIVE", "这一段的具体工作");
 check("时间段备注独立保存", ctn.active?.note === "这一段的具体工作" && ctn.getTask(nt.id).note === "等后端联调");
 ctn.setTaskNote(nt.id, "");
 check("任务备注可清空", ctn.getTask(nt.id).note === undefined);
+const att = { id: "att1", name: "图.png", mime: "image/png", size: 123, file: "a.png" };
+ctn.setTaskAttachments(nt.id, [att]);
+check("任务图片附件可保存", ctn.getTask(nt.id).attachments?.[0]?.id === "att1");
+ctn.setNoteAttachments("ACTIVE", [att]);
+check("时间段图片附件可保存", ctn.active?.attachments?.[0]?.id === "att1");
+ctn.setNoteAttachments("ACTIVE", []);
+check("时间段图片附件可清空", ctn.active?.attachments === undefined);
 
 // 31b. 多天任务：每天一条独立任务，估时按天分摊
 const cm = new m.TimeStackCore(() => clock);

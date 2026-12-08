@@ -25,11 +25,28 @@ export interface TaskRecur {
   weekdays: number[];
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  width?: number;
+  height?: number;
+  /** Tauri 本地文件方案：附件目录下的文件名 */
+  file?: string;
+  thumb?: string;
+  /** 浏览器 / 演示模式：直接内嵌 data URL */
+  dataUrl?: string;
+  thumbDataUrl?: string;
+}
+
 export interface Task {
   id: string;
   text: string;
   /** 捕获时用 #备注 写入；开始计时后随片段落盘 */
   note?: string;
+  /** 任务备注的图片附件 */
+  attachments?: Attachment[];
   /** null = 未分类 */
   categoryId: string | null;
   /** 计划日期（本地 YYYY-MM-DD）；不排期则不存在 */
@@ -83,6 +100,7 @@ export interface Segment {
   /** 被打断后恢复的片段共用同一个 session */
   sessionId: string;
   note: string;
+  attachments?: Attachment[];
   /** 任务来源；常用动作片段没有这个字段 */
   taskId?: string;
   /** 预留给 AI 模块（分类、扩写结果等），核心状态机不读不写 */
@@ -98,6 +116,7 @@ export interface ActiveTask {
   /** 同一 session 之前片段的累计时长 */
   accumulatedMs: number;
   note: string;
+  attachments?: Attachment[];
   /** 本次运行前的挂起开始时刻（供恢复横幅显示「挂起了多久」）；直接点开的不存在 */
   suspendedAt?: number;
   /** 任务来源；常用动作没有这个字段 */
@@ -116,6 +135,7 @@ export interface StackEntry {
   taskId?: string;
   /** 挂起时的备注快照，恢复后继续带到片段 */
   note?: string;
+  attachments?: Attachment[];
 }
 
 export interface Snapshot {

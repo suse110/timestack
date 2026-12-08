@@ -11,9 +11,13 @@ use auth::{Account, Auth};
 use companion::CompanionRegistry;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -47,6 +51,10 @@ impl DbRegistry {
         } else {
             self.dir.join("accounts").join(format!("{account_id}.db"))
         }
+    }
+
+    fn attachment_dir(&self, account_id: &str) -> PathBuf {
+        self.dir.join("attachments").join(account_id)
     }
 
     fn get(&self, account_id: &str) -> Result<DbHandle, String> {
@@ -160,6 +168,17 @@ struct SegRow {
     session_id: String,
     note: String,
     ai_meta: Option<String>,
+    attachments: Option<String>,
+}
+
+static ATTACH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn safe_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name.len() <= 180
 }
 
 fn str(v: &Value, key: &str) -> String {
@@ -187,7 +206,8 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             item_name TEXT NOT NULL,
             session_id TEXT NOT NULL,
             note TEXT NOT NULL,
-            ai_meta TEXT
+            ai_meta TEXT,
+            attachments TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_segments_start ON segments(start_ms);
         CREATE TABLE IF NOT EXISTS runtime_state(
@@ -208,7 +228,13 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             data TEXT NOT NULL
         );
         "#,
-    )
+    )?;
+    // 旧库升级：忽略「列已存在」错误
+    let _ = conn.execute(
+        "ALTER TABLE segments ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
+    Ok(())
 }
 
 /// 导出文本到系统下载目录，重名自动加序号，返回完整路径。
@@ -235,6 +261,172 @@ fn export_text_file(app: tauri::AppHandle, name: String, content: String) -> Res
     }
     std::fs::write(&path, content.as_bytes()).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+fn attachment_ext(ext: &str) -> Result<&'static str, String> {
+    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "png" => Ok("png"),
+        "jpg" | "jpeg" => Ok("jpg"),
+        "webp" => Ok("webp"),
+        _ => Err("只支持 png / jpg / webp 图片".into()),
+    }
+}
+
+#[tauri::command]
+fn attachment_save(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    ext: String,
+    bytes: Vec<u8>,
+    thumb: Vec<u8>,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    let ext = attachment_ext(&ext)?;
+    if bytes.is_empty() || bytes.len() > 25 * 1024 * 1024 {
+        return Err("图片为空或超过 25MB".into());
+    }
+    if thumb.len() > 4 * 1024 * 1024 {
+        return Err("缩略图过大".into());
+    }
+    let dir = db.attachment_dir(&account_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ATTACH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = format!("{stamp}_{seq}");
+    let file = format!("{base}.{ext}");
+    let thumb_file = format!("{base}_thumb.{ext}");
+    std::fs::write(dir.join(&file), &bytes).map_err(|e| e.to_string())?;
+    if !thumb.is_empty() {
+        std::fs::write(dir.join(&thumb_file), &thumb).map_err(|e| e.to_string())?;
+    }
+    Ok(json!({
+        "file": file,
+        "thumb": if thumb.is_empty() { Value::Null } else { Value::String(thumb_file) },
+        "size": bytes.len(),
+    }))
+}
+
+#[tauri::command]
+fn attachment_read(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    file: String,
+) -> Result<String, String> {
+    require_caller(&window, &account_id)?;
+    if !safe_file_name(&file) {
+        return Err("附件路径不合法".into());
+    }
+    let path = db.attachment_dir(&account_id).join(&file);
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(B64.encode(data))
+}
+
+#[tauri::command]
+fn attachment_delete(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    file: String,
+    thumb: Option<String>,
+) -> Result<(), String> {
+    require_caller(&window, &account_id)?;
+    if !safe_file_name(&file) {
+        return Err("附件路径不合法".into());
+    }
+    let dir = db.attachment_dir(&account_id);
+    let _ = std::fs::remove_file(dir.join(&file));
+    if let Some(t) = thumb.filter(|t| safe_file_name(t)) {
+        let _ = std::fs::remove_file(dir.join(t));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn export_backup_zip(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    snapshot: Value,
+    name: String,
+) -> Result<String, String> {
+    require_caller(&window, &account_id)?;
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .map_err(|e| e.to_string())?;
+    let base = Path::new(&name);
+    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("timestack-backup");
+    let mut path = dir.join(&name);
+    for i in 2..1000 {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("{stem} ({i}).zip"));
+    }
+    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::FileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("data.json", opts).map_err(|e| e.to_string())?;
+    zip.write_all(snapshot.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let att_dir = db.attachment_dir(&account_id);
+    if let Ok(entries) = std::fs::read_dir(&att_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+            if !safe_file_name(name) {
+                continue;
+            }
+            zip.start_file(format!("attachments/{name}"), opts)
+                .map_err(|e| e.to_string())?;
+            let data = std::fs::read(&p).map_err(|e| e.to_string())?;
+            zip.write_all(&data).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn restore_backup_zip(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut snapshot: Option<Value> = None;
+    let dir = db.attachment_dir(&account_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().to_string();
+        if name == "data.json" {
+            let mut text = String::new();
+            entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+            snapshot = Some(serde_json::from_str(&text).map_err(|e| e.to_string())?);
+        } else if let Some(rest) = name.strip_prefix("attachments/") {
+            if !safe_file_name(rest) {
+                continue;
+            }
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(rest), data).map_err(|e| e.to_string())?;
+        }
+    }
+    snapshot.ok_or_else(|| "备份里没有 data.json".to_string())
 }
 
 /// 前端启动时调用：把三张表拼回一份快照
@@ -265,7 +457,7 @@ fn db_load(
     let mut segments: Vec<Value> = Vec::new();
     {
         let mut stmt = conn
-            .prepare("SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta FROM segments ORDER BY start_ms")
+            .prepare("SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments FROM segments ORDER BY start_ms")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -279,6 +471,7 @@ fn db_load(
                     session_id: r.get(6)?,
                     note: r.get(7)?,
                     ai_meta: r.get(8)?,
+                    attachments: r.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -288,6 +481,10 @@ fn db_load(
                 .ai_meta
                 .and_then(|raw| serde_json::from_str(&raw).ok())
                 .unwrap_or(Value::Null);
+            let attachments: Value = s
+                .attachments
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| json!([]));
             segments.push(json!({
                 "id": s.id,
                 "startMs": s.start_ms,
@@ -297,6 +494,7 @@ fn db_load(
                 "itemName": s.item_name,
                 "sessionId": s.session_id,
                 "note": s.note,
+                "attachments": attachments,
                 "aiMeta": ai_meta,
             }));
         }
@@ -350,14 +548,20 @@ fn db_save(
     if let Some(segs) = s.get("segments").and_then(Value::as_array) {
         for seg in segs {
             let ai = seg.get("aiMeta").filter(|v| !v.is_null()).map(Value::to_string);
+            let attachments = seg
+                .get("attachments")
+                .filter(|v| !v.is_null())
+                .map(Value::to_string)
+                .unwrap_or_else(|| "[]".to_string());
             tx.execute(
-                "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                     start_ms = excluded.start_ms, end_ms = excluded.end_ms,
                     slot_id = excluded.slot_id, slot_name = excluded.slot_name,
                     item_name = excluded.item_name, session_id = excluded.session_id,
-                    note = excluded.note, ai_meta = excluded.ai_meta",
+                    note = excluded.note, ai_meta = excluded.ai_meta,
+                    attachments = excluded.attachments",
                 params![
                     str(seg, "id"),
                     num(seg, "startMs"),
@@ -367,7 +571,8 @@ fn db_save(
                     str(seg, "itemName"),
                     str(seg, "sessionId"),
                     str(seg, "note"),
-                    ai
+                    ai,
+                    attachments
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1156,6 +1361,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main, export_text_file,
+            attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,

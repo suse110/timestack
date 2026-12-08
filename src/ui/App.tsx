@@ -1485,7 +1485,7 @@ export function App({
 
         {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} onStartDemo={demo ? undefined : onStartDemo} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} onStartDemo={demo ? undefined : onStartDemo} />}
-        {modal && <Modals state={modal} legacyMajor={settings.layout === "asym"} />}
+        {modal && <Modals state={modal} legacyMajor={settings.layout === "asym"} accountId={accountId} />}
 
         {ctx && (
           <div
@@ -1534,16 +1534,46 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const setJira = (patch: Partial<Settings["jira"]>) => onChange({ ...settings, jira: { ...settings.jira, ...patch } });
   const restoreInput = useRef<HTMLInputElement>(null);
-  const restoreFromFile = async (file: File) => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(await file.text());
-    } catch {
-      toast("备份文件不是有效的 JSON");
-      return;
+  const exportBackup = async (): Promise<string | null> => {
+    const snap = core.toSnapshot();
+    const stem = `timestack-backup-${dateKey(Date.now())}`;
+    if (isTauri() && accountId !== "demo") {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return await invoke<string>("export_backup_zip", {
+        accountId,
+        snapshot: snap,
+        name: `${stem}.zip`,
+      });
     }
-    const raw = parsed as Record<string, unknown>;
-    const candidate = (raw && typeof raw.snapshot === "object" && raw.snapshot ? raw.snapshot : raw) as Partial<Snapshot>;
+    return await saveText(`${stem}.json`, JSON.stringify(snap, null, 2), "application/json");
+  };
+  const restoreFromFile = async (file: File) => {
+    const zip = /\.zip$/i.test(file.name) || file.type.includes("zip");
+    let candidate: Partial<Snapshot> | null = null;
+    if (zip) {
+      if (!isTauri() || accountId === "demo") {
+        toast("ZIP 恢复需要桌面版真实账号");
+        return;
+      }
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+        candidate = await invoke<Snapshot>("restore_backup_zip", { accountId, bytes });
+      } catch (err) {
+        toast(`ZIP 恢复失败：${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    } else {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await file.text());
+      } catch {
+        toast("备份文件不是有效的 JSON");
+        return;
+      }
+      const raw = parsed as Record<string, unknown>;
+      candidate = (raw && typeof raw.snapshot === "object" && raw.snapshot ? raw.snapshot : raw) as Partial<Snapshot>;
+    }
     if (!candidate || !Array.isArray(candidate.slots) || !Array.isArray(candidate.tasks) || !Array.isArray(candidate.segments)) {
       toast("这不是 TimeStack 的完整备份文件");
       return;
@@ -1552,11 +1582,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
     if (!window.confirm(`将用备份覆盖当前账号的数据。\n\n文件：${file.name}\n内容：${counts}\n\n恢复前会先把当前数据备份一份。继续？`)) return;
     let backupPath: string | null = null;
     try {
-      backupPath = await saveText(
-        `timestack-before-restore-${dateKey(Date.now())}.json`,
-        JSON.stringify(core.toSnapshot(), null, 2),
-        "application/json",
-      );
+      backupPath = await exportBackup();
     } catch {
       /* 自动备份失败也允许继续，但下面会在提示里说明 */
     }
@@ -2034,14 +2060,12 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             <button
               className="mini"
               onClick={() => {
-                const snap = core.toSnapshot();
-                const name = `timestack-backup-${dateKey(Date.now())}.json`;
-                void saveText(name, JSON.stringify(snap, null, 2), "application/json")
+                void exportBackup()
                   .then((path) => toast(path ? `已备份到 ${path}` : "已开始下载"))
                   .catch((err) => toast(`备份失败：${err}`));
               }}
             >
-              立即备份全部数据（JSON）
+              立即备份全部数据（ZIP）
             </button>
             <button className="mini" onClick={() => restoreInput.current?.click()}>
               从备份恢复…
@@ -2049,7 +2073,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             <input
               ref={restoreInput}
               type="file"
-              accept=".json,application/json"
+              accept=".json,.zip,application/json,application/zip"
               style={{ display: "none" }}
               onChange={(e) => {
                 const f = e.currentTarget.files?.[0];
@@ -2058,7 +2082,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               }}
             />
             <span className="muted" style={{ fontSize: 11 }}>
-              恢复会覆盖当前账号；恢复前会自动备份现有数据。支持本应用导出的 JSON，以及带 snapshot 字段的备份。
+              恢复会覆盖当前账号；恢复前会自动备份现有数据。支持本应用导出的 ZIP、旧版 JSON，以及带 snapshot 字段的备份。
             </span>
           </div>
           {onStartDemo && (

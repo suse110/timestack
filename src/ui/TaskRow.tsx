@@ -107,17 +107,18 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   })();
 
   const remind = remindOn ? <span className="task-remind" title="到点提醒">🔔</span> : null;
-  const taskNote = task.note?.trim()
+  const taskNoteCount = (task.note?.trim() ? 1 : 0) + (task.attachments?.length ?? 0);
+  const taskNote = taskNoteCount > 0
     ? (
         <button
           className="task-note-mark"
-          title={`任务备注：${task.note}`}
+          title={`任务备注${task.attachments?.length ? ` · ${task.attachments.length} 张图片` : ""}${task.note ? `：${task.note}` : ""}`}
           onClick={(e) => {
             e.stopPropagation();
             ui.openTaskNote(task.id);
           }}
         >
-          📝
+          📝{taskNoteCount > 1 ? ` ${taskNoteCount}` : ""}
         </button>
       )
     : null;

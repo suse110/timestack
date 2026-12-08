@@ -7,6 +7,7 @@ import { parseTasks, type ImportRow } from "../core/import";
 import type { Slot } from "../core/types";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
+import { AttachmentEditor } from "./attachments";
 
 export type ModalState =
   | { kind: "note"; segId: string }
@@ -67,11 +68,11 @@ function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
   );
 }
 
-export function Modals({ state, legacyMajor = false }: { state: ModalState; legacyMajor?: boolean }) {
+export function Modals({ state, legacyMajor = false, accountId = "owner" }: { state: ModalState; legacyMajor?: boolean; accountId?: string }) {
   if (!state) return null;
   switch (state.kind) {
     case "note":
-      return <NoteModal segId={state.segId} />;
+      return <NoteModal segId={state.segId} accountId={accountId} />;
     case "editseg":
       return <EditSegModal segId={state.segId} />;
     case "slot":
@@ -91,7 +92,7 @@ export function Modals({ state, legacyMajor = false }: { state: ModalState; lega
     case "renametask":
       return <RenameTaskModal taskId={state.taskId} />;
     case "tasknote":
-      return <TaskNoteModal taskId={state.taskId} />;
+      return <TaskNoteModal taskId={state.taskId} accountId={accountId} />;
   }
 }
 
@@ -351,19 +352,22 @@ function RenameTaskModal({ taskId }: { taskId: string }) {
 }
 
 /** 任务备注跟任务走，不写进时间流水；洞察的「按事项」里显示。 */
-function TaskNoteModal({ taskId }: { taskId: string }) {
+function TaskNoteModal({ taskId, accountId }: { taskId: string; accountId: string }) {
   const ui = useUi();
   const task = core.getTask(taskId);
   const [text, setText] = useState(task?.note ?? "");
+  const [atts, setAtts] = useState(task?.attachments ?? []);
   if (!task) return null;
   return (
     <Modal
       title={`任务备注：${task.text}`}
       desc="这条备注跟着任务走，不会写进时间流水；洞察页切到「按事项」时显示在事项顶部。"
       saveText="保存备注"
+      wide
       onSave={() => {
         core.setTaskNote(taskId, text);
-        ui.toast(text.trim() ? "任务备注已保存" : "任务备注已清空");
+        core.setTaskAttachments(taskId, atts);
+        ui.toast(text.trim() || atts.length ? "任务备注已保存" : "任务备注已清空");
       }}
     >
       <textarea
@@ -374,6 +378,7 @@ function TaskNoteModal({ taskId }: { taskId: string }) {
         onChange={(e) => setText(e.target.value)}
         placeholder="例如：等后端联调 / 依赖设计确认 / 下周继续跟进"
       />
+      <AttachmentEditor accountId={accountId} value={atts} onChange={setAtts} />
     </Modal>
   );
 }
@@ -488,40 +493,47 @@ function TemplateModal({ name, fromCurrent, slots, existingNames }: {
   );
 }
 
-function NoteModal({ segId }: { segId: string }) {
+function NoteModal({ segId, accountId }: { segId: string; accountId: string }) {
   const ui = useUi();
   const live = segId === "ACTIVE";
   const seg = live ? null : core.segments.find((r) => r.id === segId);
   const init = live ? core.active?.note ?? "" : seg?.note ?? "";
+  const initAtt = live ? core.active?.attachments ?? [] : seg?.attachments ?? [];
   const name = live ? core.active?.itemName : seg?.itemName;
   const [val, setVal] = useState(init);
+  const [atts, setAtts] = useState(initAtt);
+  const save = () => {
+    core.setNote(segId, val);
+    core.setNoteAttachments(segId, atts);
+    ui.toast("备注已保存");
+  };
 
   return (
     <Modal
       title={`备注：${name ?? ""}`}
-      desc={live ? "趁还记得，记几句关键上下文；每行一条，可写多条" : seg ? `${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）` : undefined}
+      desc={live ? "趁还记得，记几句关键上下文；可以只写文字、也可以只放图片" : seg ? `${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）` : undefined}
       saveText="保存备注"
+      wide
       onSave={() => {
-        core.setNote(segId, val);
-        ui.toast("备注已保存");
+        save();
       }}
     >
       <textarea
         className="textarea"
         autoFocus
-        rows={3}
+        rows={5}
         value={val}
         onChange={(e) => setVal(e.target.value)}
         placeholder="可写多行，例如：&#10;定位到 DMA 抢占根因&#10;已验证 3 种复现场景"
         onKeyDown={(e) => {
           // Ctrl/Cmd+Enter = 保存并关闭；普通 Enter 用来换行
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            core.setNote(segId, val);
-            ui.toast("备注已保存");
+            save();
             ui.closeModal();
           }
         }}
       />
+      <AttachmentEditor accountId={accountId} value={atts} onChange={setAtts} />
     </Modal>
   );
 }
