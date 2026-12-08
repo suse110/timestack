@@ -587,6 +587,8 @@ export class TimeStackCore {
     const task = this.getTask(id);
     if (!task) return false;
     const clean = note.trim();
+    if ((task.note ?? "") === clean) return true;
+    this.snapshotUndoable("修改任务备注");
     if (clean) task.note = clean;
     else delete task.note;
     this.emit();
@@ -597,6 +599,36 @@ export class TimeStackCore {
   setTaskAttachments(id: string, attachments: Attachment[]): boolean {
     const task = this.getTask(id);
     if (!task) return false;
+    if (JSON.stringify(task.attachments ?? []) === JSON.stringify(attachments)) return true;
+    this.snapshotUndoable("修改任务附件");
+    if (attachments.length) task.attachments = attachments;
+    else delete task.attachments;
+    this.emit();
+    return true;
+  }
+
+  /** 时间段备注 + 图片一起保存：只记一次撤销快照 */
+  setNoteBundle(segId: string, note: string, attachments: Attachment[]) {
+    const rec = segId === "ACTIVE" ? this.active : this.segments.find((r) => r.id === segId);
+    if (!rec) return;
+    const clean = note.trim();
+    if ((rec.note ?? "") === clean && JSON.stringify(rec.attachments ?? []) === JSON.stringify(attachments)) return;
+    this.snapshotUndoable("修改备注");
+    rec.note = clean;
+    if (attachments.length) rec.attachments = attachments;
+    else delete rec.attachments;
+    this.emit();
+  }
+
+  /** 任务备注 + 图片一起保存：只记一次撤销快照 */
+  setTaskNoteBundle(id: string, note: string, attachments: Attachment[]): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    const clean = note.trim();
+    if ((task.note ?? "") === clean && JSON.stringify(task.attachments ?? []) === JSON.stringify(attachments)) return true;
+    this.snapshotUndoable("修改任务备注");
+    if (clean) task.note = clean;
+    else delete task.note;
     if (attachments.length) task.attachments = attachments;
     else delete task.attachments;
     this.emit();
@@ -1921,26 +1953,21 @@ export class TimeStackCore {
 
   setNote(segId: string, note: string) {
     const clean = note.trim();
-    if (segId === "ACTIVE" && this.active) this.active.note = clean;
-    else {
-      const rec = this.segments.find((r) => r.id === segId);
-      if (rec) rec.note = clean;
-    }
+    const rec = segId === "ACTIVE" ? this.active : this.segments.find((r) => r.id === segId);
+    if (!rec || (rec.note ?? "") === clean) return;
+    this.snapshotUndoable("修改备注");
+    rec.note = clean;
     this.emit();
   }
 
   /** 时间段备注的图片附件；ACTIVE 表示当前计时段；空数组表示清空 */
   setNoteAttachments(segId: string, attachments: Attachment[]) {
-    if (segId === "ACTIVE" && this.active) {
-      if (attachments.length) this.active.attachments = attachments;
-      else delete this.active.attachments;
-    } else {
-      const rec = this.segments.find((r) => r.id === segId);
-      if (rec) {
-        if (attachments.length) rec.attachments = attachments;
-        else delete rec.attachments;
-      }
-    }
+    const rec = segId === "ACTIVE" ? this.active : this.segments.find((r) => r.id === segId);
+    if (!rec) return;
+    if (JSON.stringify(rec.attachments ?? []) === JSON.stringify(attachments)) return;
+    this.snapshotUndoable("修改备注附件");
+    if (attachments.length) rec.attachments = attachments;
+    else delete rec.attachments;
     this.emit();
   }
 

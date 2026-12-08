@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { clipRestToWorkWindows } from "../core/workTime";
@@ -33,6 +33,7 @@ export function Reports({ accountId }: { accountId: string }) {
   const [noteGroup, setNoteGroup] = useState<"date" | "item">("date");
   const [noteFocus, setNoteFocus] = useState<{ slotId: string; itemName: string } | null>(null);
   const [catView, setCatView] = useState<"bars" | "donut">("bars");
+  const [noteLimit, setNoteLimit] = useState(80);
   const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
@@ -257,6 +258,19 @@ export function Reports({ accountId }: { accountId: string }) {
     .filter((g) => !noteFocus || (g.it.slotId === noteFocus.slotId && g.it.itemName === noteFocus.itemName))
     .filter((g) => !kw || g.notes.length > 0 || matchKw(g.it.itemName) || matchKw(g.it.slotName) || matchKw(g.task?.note ?? ""));
   const noteEntryCount = noteSegments.length + noteItemGroups.filter((g) => !!g.task).length;
+  const filteredNoteTotal = noteItemGroups.reduce((n, g) => n + g.notes.length, 0);
+  const pagedNotes = filteredNotes.slice(0, noteLimit);
+  let itemBudget = noteLimit;
+  const pagedItemGroups = noteItemGroups.flatMap((g) => {
+    if (itemBudget <= 0) return [];
+    const notes = g.notes.slice(0, itemBudget);
+    itemBudget -= notes.length;
+    return [{ ...g, notes }];
+  });
+  const hasMoreNotes = noteGroup === "date" ? filteredNotes.length > noteLimit : noteEntryCount > noteLimit;
+  useEffect(() => {
+    setNoteLimit(80);
+  }, [kw, noteFocus, noteGroup, mode, anchor]);
   useEffect(() => {
     if (!realOwner || !("__TAURI_INTERNALS__" in window)) return;
     let dead = false;
@@ -765,7 +779,7 @@ export function Reports({ accountId }: { accountId: string }) {
             {noteGroup === "date" ? (
               (() => {
                 const days = new Map<string, Segment[]>();
-                for (const s of filteredNotes) {
+                for (const s of pagedNotes) {
                   const k = dateKey(s.startMs);
                   const arr = days.get(k) ?? [];
                   arr.push(s);
@@ -777,12 +791,12 @@ export function Reports({ accountId }: { accountId: string }) {
                       <span>{day}</span>
                       <span className="muted">{rows.length} 条</span>
                     </div>
-                    {rows.map((s) => <NoteRow key={s.id} seg={s} showDate={false} accountId={accountId} />)}
+                    {rows.map((s) => <NoteRow key={s.id} seg={s} showDate={false} accountId={accountId} kw={kw} />)}
                   </section>
                 ));
               })()
             ) : (
-              noteItemGroups.map((g) => (
+              pagedItemGroups.map((g) => (
                 <section className="note-item-group" key={g.it.slotId + "|" + g.it.itemName}>
                   <div className="note-item-head">
                     <i style={{ background: core.getSlot(g.it.slotId)?.accent ?? "var(--text-dim)" }} />
@@ -792,14 +806,19 @@ export function Reports({ accountId }: { accountId: string }) {
                   {(g.task?.note || g.task?.attachments?.length) && (
                     <div className="task-note-block">
                       <span className="task-note-label">任务备注</span>
-                      {g.task?.note && <p>{g.task.note}</p>}
+                      {g.task?.note && <p>{highlightText(g.task.note, kw)}</p>}
                       <AttachmentGallery attachments={g.task?.attachments} accountId={accountId} />
                       <button className="mini" onClick={() => ui.openTaskNote(g.task!.id)}>编辑</button>
                     </div>
                   )}
-                  {g.notes.map((s) => <NoteRow key={s.id} seg={s} showDate accountId={accountId} />)}
+                  {g.notes.map((s) => <NoteRow key={s.id} seg={s} showDate accountId={accountId} kw={kw} />)}
                 </section>
               ))
+            )}
+            {hasMoreNotes && (
+              <button className="mini task-done-more" onClick={() => setNoteLimit((n) => n + 80)}>
+                显示更多备注（还有 {Math.max(0, (noteGroup === "date" ? filteredNotes.length : filteredNoteTotal) - noteLimit)} 条）
+              </button>
             )}
             {noteGroup === "date" && !filteredNotes.length && <div className="muted pad">这段时间还没有备注</div>}
             {noteGroup === "item" && !noteItemGroups.length && <div className="muted pad">这段时间还没有备注</div>}
@@ -810,7 +829,16 @@ export function Reports({ accountId }: { accountId: string }) {
   );
 }
 
-function NoteRow({ seg, showDate, accountId }: { seg: Segment; showDate: boolean; accountId: string }) {
+function highlightText(text: string, kw: string): ReactNode {
+  if (!kw) return text;
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
+  return parts.map((part, i) =>
+    part.toLowerCase() === kw.toLowerCase() ? <mark key={i}>{part}</mark> : part,
+  );
+}
+
+function NoteRow({ seg, showDate, accountId, kw }: { seg: Segment; showDate: boolean; accountId: string; kw: string }) {
   const core = useCore();
   const ui = useUi();
   const [editing, setEditing] = useState(false);
@@ -847,7 +875,7 @@ function NoteRow({ seg, showDate, accountId }: { seg: Segment; showDate: boolean
         </div>
       ) : (
         <>
-          <span className="note-text">{seg.note}</span>
+          <span className="note-text">{highlightText(seg.note, kw)}</span>
           <AttachmentGallery attachments={seg.attachments} accountId={accountId} />
           <button className="mini note-edit-btn" onClick={() => { setVal(seg.note); setEditing(true); }}>编辑</button>
           <button className="mini" onClick={() => ui.openNote(seg.id)}>图片</button>

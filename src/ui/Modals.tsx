@@ -365,8 +365,7 @@ function TaskNoteModal({ taskId, accountId }: { taskId: string; accountId: strin
       saveText="保存备注"
       wide
       onSave={() => {
-        core.setTaskNote(taskId, text);
-        core.setTaskAttachments(taskId, atts);
+        core.setTaskNoteBundle(taskId, text, atts);
         ui.toast(text.trim() || atts.length ? "任务备注已保存" : "任务备注已清空");
       }}
     >
@@ -503,8 +502,7 @@ function NoteModal({ segId, accountId }: { segId: string; accountId: string }) {
   const [val, setVal] = useState(init);
   const [atts, setAtts] = useState(initAtt);
   const save = () => {
-    core.setNote(segId, val);
-    core.setNoteAttachments(segId, atts);
+    core.setNoteBundle(segId, val, atts);
     ui.toast("备注已保存");
   };
 

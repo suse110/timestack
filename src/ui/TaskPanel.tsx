@@ -23,9 +23,18 @@ export function TaskPanel({
   const c = useCore();
   const nowMs = useNow(30000);
   const [tab, setTab] = useState<Tab>(initialTab);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<"smart" | "estimate" | "created">("smart");
   const [showDone, setShowDone] = useState(false);
   const [showDoneAll, setShowDoneAll] = useState(false);
   const [doneLimit, setDoneLimit] = useState(50);
+  const [onboarding, setOnboarding] = useState(() => {
+    try {
+      return localStorage.getItem("timestack.onboarded.v1") !== "1";
+    } catch {
+      return false;
+    }
+  });
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
   const [open, setOpen] = useState(variant === "today" || initialTab !== "today");
   // 方块面板里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
@@ -57,7 +66,6 @@ export function TaskPanel({
   const todayCount = planned.length + carried.length;
   const doneToday = c.tasks.filter((t) => t.done && t.plannedDate === date);
   const doneAll = c.doneTasks();
-  const shownDoneAll = doneAll.slice(0, doneLimit);
   const estimateMin = c.plannedEstimateMin(date);
   const actualMs = c.plannedActualMs(date);
   const isToday = date === todayKey;
@@ -68,9 +76,31 @@ export function TaskPanel({
 
   const plannedCount = all.filter((t) => !!t.plannedDate).length;
 
+  const kw = query.trim();
+  const matches = (t: Task) =>
+    !kw ||
+    t.text.includes(kw) ||
+    (t.note ?? "").includes(kw) ||
+    (c.getSlot(t.categoryId ?? "")?.name ?? "").includes(kw);
+  const sorted = (tasks: Task[]) => {
+    const out = tasks.filter(matches);
+    if (sort === "estimate") {
+      out.sort((a, b) => (b.estimateMin ?? -1) - (a.estimateMin ?? -1));
+    } else if (sort === "created") {
+      out.sort((a, b) => b.createdAt - a.createdAt);
+    }
+    return out;
+  };
+  const inboxShown = sorted(inbox);
+  const plannedShown = sorted(planned);
+  const carriedShown = sorted(carried);
+  const doneTodayShown = sorted(doneToday);
+  const doneAllShown = sorted(doneAll);
+  const shownDoneAll = doneAllShown.slice(0, doneLimit);
+
   const groups = [
-    ...c.slots.map((s) => ({ key: s.id, name: s.name, accent: s.accent, tasks: c.tasksForCategory(s.id) })),
-    { key: "__none__", name: "未分类", accent: "var(--text-dim)", tasks: c.tasksForCategory(null) },
+    ...c.slots.map((s) => ({ key: s.id, name: s.name, accent: s.accent, tasks: sorted(c.tasksForCategory(s.id)) })),
+    { key: "__none__", name: "未分类", accent: "var(--text-dim)", tasks: sorted(c.tasksForCategory(null)) },
   ].filter((g) => g.tasks.length);
 
   const empty = (msg: string) => (
@@ -85,34 +115,34 @@ export function TaskPanel({
     </div>
   );
 
-  const todayContent = planned.length || doneToday.length || carried.length ? (
+  const todayContent = plannedShown.length || doneTodayShown.length || carriedShown.length ? (
     <>
-      {carried.length > 0 && (
+      {carriedShown.length > 0 && (
         <div className="task-carry-group">
           <div className="task-group-head warn">
             <i style={{ background: "var(--accent-amber-text)" }} />
             逾期未做
-            <span>{carried.length}</span>
+            <span>{carriedShown.length}</span>
           </div>
-          {list(carried)}
+          {list(carriedShown)}
         </div>
       )}
-      {planned.length ? list(planned) : carried.length ? null : (
-        <div className="task-empty"><span>今天的计划都完成了。</span></div>
+      {plannedShown.length ? list(plannedShown) : carriedShown.length ? null : (
+        <div className="task-empty"><span>{kw ? "没有匹配的今日任务。" : "今天的计划都完成了。"}</span></div>
       )}
-      {doneToday.length > 0 && (
+      {doneTodayShown.length > 0 && (
         <button className="mini task-done-toggle" onClick={() => setShowDone((v) => !v)}>
-          {showDone ? "收起已完成" : `已完成 ${doneToday.length}`}
+          {showDone ? "收起已完成" : `已完成 ${doneTodayShown.length}`}
         </button>
       )}
-      {showDone && doneToday.map((t) => (
+      {showDone && doneTodayShown.map((t) => (
         <DoneTaskRow key={t.id} task={t} />
       ))}
     </>
-  ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
+  ) : empty(kw ? "没有匹配的任务。" : "今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
 
   const content = variant === "today" ? todayContent : tab === "inbox" ? (
-    inbox.length ? list(inbox) : empty("收件箱是空的。在上方输入框写一件事，回车就先放这里。")
+    inboxShown.length ? list(inboxShown) : empty(kw ? "收件箱没有匹配任务。" : "收件箱是空的。在上方输入框写一件事，回车就先放这里。")
   ) : tab === "today" ? (
     todayContent
   ) : tab === "plan" ? (
@@ -125,17 +155,17 @@ export function TaskPanel({
           {list(g.tasks)}
         </div>
       ))}
-      {doneAll.length > 0 && (
+      {doneAllShown.length > 0 && (
         <div className="task-done-group">
           <button className="mini task-done-toggle" onClick={() => setShowDoneAll((v) => !v)}>
-            {showDoneAll ? "收起已完成" : `已完成 ${doneAll.length}`}
+            {showDoneAll ? "收起已完成" : `已完成 ${doneAllShown.length}`}
           </button>
           {showDoneAll && (
             <>
               <div className="task-list">
                 {shownDoneAll.map((t) => <DoneTaskRow key={t.id} task={t} showDate />)}
               </div>
-              {shownDoneAll.length < doneAll.length && (
+              {shownDoneAll.length < doneAllShown.length && (
                 <button className="mini task-done-more" onClick={() => setDoneLimit((n) => n + 50)}>
                   再显示 50 条
                 </button>
@@ -144,7 +174,7 @@ export function TaskPanel({
           )}
         </div>
       )}
-      {!groups.length && !doneAll.length && empty("还没有任务。")}
+      {!groups.length && !doneAllShown.length && empty(kw ? "没有匹配的任务。" : "还没有任务。")}
     </div>
   ) : empty("还没有任务。");
 
@@ -186,10 +216,50 @@ export function TaskPanel({
         </div>
       )}
 
-      {open && (
-        <div className={`task-panel-body${variant === "grid" && tab === "plan" ? " plan" : ""}`}>
-          {content}
+      {open && variant === "grid" && onboarding && c.tasks.length === 0 && (
+        <div className="task-onboard">
+          <div>
+            <b>第一次用？三步开始</b>
+            <span>① 在上方输入框写任务并按 F2 / 回车　② 点方块开始计时　③ 右滑方块补工作备注</span>
+          </div>
+          <button
+            className="mini"
+            onClick={() => {
+              setOnboarding(false);
+              try {
+                localStorage.setItem("timestack.onboarded.v1", "1");
+              } catch {
+                /* ignore */
+              }
+            }}
+          >
+            知道了
+          </button>
         </div>
+      )}
+
+      {open && (
+        <>
+          {tab !== "plan" && (
+            <div className="task-search-row">
+              <input
+                className="search"
+                type="search"
+                placeholder="搜索任务、备注或分类…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <select className="input" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} title="排序方式">
+                <option value="smart">默认顺序</option>
+                <option value="estimate">估时优先</option>
+                <option value="created">最近创建</option>
+              </select>
+            </div>
+          )}
+          <div className={`task-panel-body${variant === "grid" && tab === "plan" ? " plan" : ""}`}>
+            {content}
+          </div>
+        </>
       )}
     </section>
   );

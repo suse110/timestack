@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { DAY, addDays, dateKey, startOfWeek } from "../core/format";
-import { fmtActualMs, fmtEstimate, fmtPlanMin } from "../core/plan";
+import { fmtActualMs, fmtEstimate, fmtPlanMin, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
 import { tapTaskAction } from "../store/actions";
 import { useCore, useNow, useUi } from "./hooks";
@@ -80,6 +80,20 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
 
   const est = (list: Task[]) => list.reduce((s, t) => s + (t.estimateMin ?? 0), 0);
   const unestimated = (list: Task[]) => list.filter((t) => !t.done && !(t.estimateMin && t.estimateMin > 0)).length;
+  /** 重复任务在未来的预计负载：只为负载计算，不创建真实任务/卡片 */
+  const recurEstimate = (key: string) => {
+    const existing = c.plannedTasksOn(key, { includeDone: true });
+    return c.openTasks()
+      .filter((t) => {
+        if (!t.recur?.weekdays.length) return false;
+        if (t.plannedDate && t.plannedDate > key) return false;
+        if (!t.recur.weekdays.includes(isoWeekdayOfKey(key))) return false;
+        return !existing.some(
+          (x) => x.text === t.text && (x.categoryId ?? null) === (t.categoryId ?? null),
+        );
+      })
+      .reduce((s, t) => s + (t.estimateMin ?? 0), 0);
+  };
   const doneCount = (list: Task[]) => list.filter((t) => t.done).length;
 
   const actualMsOn = (key: string) => {
@@ -211,7 +225,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const empty = (msg: string) => <div className="task-empty"><span>{msg}</span></div>;
 
   /* ── 日：当天执行清单 ──────────────────────────────────── */
-  const dayTotal = est(dayTasks);
+  const dayTotal = est(dayTasks) + recurEstimate(anchorKey);
   const dayActual = actualMsOn(anchorKey);
   const dayOver = dayTotal > DAY_FULL_MIN;
   const dayView = dayTasks.length === 0 ? (
@@ -271,7 +285,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   /* ── 周：7 列 × 当天任务卡 ─────────────────────────────── */
   const dayColumns = weekKeys.map((key, i) => {
     const list = weekTaskMap.get(key) ?? [];
-    const total = est(list);
+    const total = est(list) + recurEstimate(key);
     const actual = actualMsOn(key);
     const over = total > DAY_FULL_MIN;
     // 按分类时先按分类聚一下，扫的时候能看出这天被哪类事占满
@@ -328,7 +342,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
 
   /* ── 月：分类行 × 天列，只看负载 ────────────────────────── */
   const monthDayTotals = dayKeys.map((key) =>
-    monthCats.reduce((sum, cat) => sum + loadOf(cat.id, key).plannedMin, 0),
+    monthCats.reduce((sum, cat) => sum + loadOf(cat.id, key).plannedMin, 0) + recurEstimate(key),
   );
   const overloadDays = monthDayTotals.filter((m) => m > DAY_FULL_MIN).length;
   const monthCols = `148px repeat(${dayKeys.length}, minmax(26px, 1fr))`;
