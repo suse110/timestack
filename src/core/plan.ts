@@ -24,6 +24,24 @@ export function fmtPlanMin(min?: number | null): string {
   return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 }
 
+/** 估时输入解析：45 / 45m / 1h / 1h30 / 1h30m / 1.5h。
+ *  空串或 0 返回 null（= 不估时）；看不懂的写法也返回 null，由界面提示。 */
+export function parseEstimateInput(raw: string): number | null {
+  const s = raw.trim().toLowerCase().replace(/\s+/g, "");
+  if (!s) return null;
+  let m = /^(\d{1,2}(?:\.\d+)?)h(?:(\d{1,2})m?)?$/.exec(s);
+  if (m) {
+    const total = Math.round(Number(m[1]) * 60 + (m[2] ? Number(m[2]) : 0));
+    return total > 0 && total < 24 * 60 ? total : null;
+  }
+  m = /^(\d{1,4})m?$/.exec(s);
+  if (m) {
+    const total = Number(m[1]);
+    return total > 0 && total < 24 * 60 ? total : null;
+  }
+  return null;
+}
+
 /** 估时分钟 → "30m" / "1h" / "1h30m"；非法返回空串 */
 export function fmtEstimate(min?: number | null): string {
   if (typeof min !== "number" || !Number.isFinite(min) || min <= 0) return "";

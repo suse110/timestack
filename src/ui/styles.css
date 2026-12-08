@@ -3503,6 +3503,16 @@ select.field:focus {
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+button.task-est { padding: 0; border: none; background: transparent; cursor: pointer; }
+button.task-est:hover { color: var(--text); }
+.task-est.empty {
+  padding: 0 5px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.task-est.empty:hover { border-color: var(--run); color: var(--text); }
 .task-actual {
   flex-shrink: 0;
   font-size: 10.5px;

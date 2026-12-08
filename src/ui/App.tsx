@@ -1277,8 +1277,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 value={quickAdd}
                 onChange={(e) => setQuickAdd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && submitQuickAdd()}
-                placeholder="加任务：写作 · 1 写作 · 1 写作 14:00"
-                title="回车加入收件箱/分类待办/今日计划（F2）"
+                placeholder="加任务：1 写周报 ~1h30 明天"
+                title="回车加入收件箱/分类待办/今日计划；末尾写 ~1h30 就是估时（F2）"
               />
               <span className="kbd quick-kbd">F2</span>
             </div>

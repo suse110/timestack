@@ -84,7 +84,32 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       </button>
 
       {task.estimateMin != null && task.estimateMin > 0 && (
-        <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
+        variant === "full" ? (
+          <button
+            className="task-est"
+            title="修改估时"
+            onClick={(e) => {
+              e.stopPropagation();
+              ui.openPlanTask(task.id);
+            }}
+          >
+            ~{fmtEstimate(task.estimateMin)}
+          </button>
+        ) : (
+          <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
+        )
+      )}
+      {variant === "full" && !(task.estimateMin != null && task.estimateMin > 0) && (
+        <button
+          className="task-est empty"
+          title="估算要多久"
+          onClick={(e) => {
+            e.stopPropagation();
+            ui.openPlanTask(task.id);
+          }}
+        >
+          估时
+        </button>
       )}
       {task.recur && (
         <span className="task-recur" title={fmtRecur(task.recur)}>↻ {fmtRecur(task.recur)}</span>

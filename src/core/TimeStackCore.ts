@@ -544,6 +544,16 @@ export class TimeStackCore {
     return isTaskOverdueAt(task, nowMs);
   }
 
+  /** 改估时（分钟）；null / <=0 表示清空。估时只影响负载与偏差，不参与计时。 */
+  setTaskEstimate(id: string, estimateMin: number | null): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    if (estimateMin == null || estimateMin <= 0) delete task.estimateMin;
+    else task.estimateMin = Math.round(estimateMin);
+    this.emit();
+    return true;
+  }
+
   /** 到点提醒是否开启：排了时间且没被手动关掉 */
   taskReminderOn(task: Task): boolean {
     return reminderEnabled(task);

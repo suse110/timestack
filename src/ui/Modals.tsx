@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { core } from "../store";
 import { PALETTE, item } from "../core/defaults";
 import { fmtClock, fmtDur, addDays, dateKey } from "../core/format";
-import { fmtEstimate, fmtPlanMin } from "../core/plan";
+import { fmtEstimate, fmtPlanMin, parseEstimateInput } from "../core/plan";
 import { parseTasks, type ImportRow } from "../core/import";
 import type { Slot } from "../core/types";
 import { sfx } from "../core/sound";
@@ -150,13 +150,15 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
   );
 }
 
-/** 安排任务：日期 + 时间 + 持续天数。多天按「每天一条独立任务」生成。 */
+/** 估时 + 排期：默认只排到天；固定时间留给会议 / 约好的事。 */
 function PlanModal({ taskId }: { taskId: string }) {
   const ui = useUi();
   const task = core.getTask(taskId);
   const today = dateKey(Date.now());
-  const [date, setDate] = useState(task?.plannedDate ?? today);
-  const [time, setTime] = useState(fmtPlanMin(task?.plannedMin));
+  const [date, setDate] = useState(task?.plannedDate ?? "");
+  const [estimate, setEstimate] = useState(task?.estimateMin ? fmtEstimate(task.estimateMin) : "");
+  const [fixed, setFixed] = useState(task?.plannedMin != null);
+  const [time, setTime] = useState(task?.plannedMin != null ? fmtPlanMin(task.plannedMin) : "09:00");
   const [days, setDays] = useState("1");
   if (!task) return null;
 
@@ -165,8 +167,8 @@ function PlanModal({ taskId }: { taskId: string }) {
   const previewDates = Number.isFinite(startMs)
     ? Array.from({ length: dayCount }, (_, i) => dateKey(addDays(startMs, i)))
     : [];
-  const est = task.estimateMin != null && task.estimateMin > 0 ? task.estimateMin : null;
-  const perDay = est != null ? Math.max(1, Math.round(est / dayCount)) : null;
+  const estMin = estimate.trim() ? parseEstimateInput(estimate) : null;
+  const perDay = estMin != null ? Math.max(1, Math.round(estMin / dayCount)) : null;
 
   const removePlan = () => {
     core.planTask(taskId, null);
@@ -177,21 +179,33 @@ function PlanModal({ taskId }: { taskId: string }) {
 
   return (
     <Modal
-      title="安排任务"
-      desc="可只排日期，也可连排多天。多天会按「每天一条独立任务」生成，各自完成、各自计时，估时按天分摊。"
-      saveText={dayCount > 1 ? `排 ${dayCount} 天` : "保存安排"}
+      title="估时与排期"
+      desc="排期按天：只选日期就行，当天几点做由你临场决定。日期不填 = 先只记估时、不排期；固定时间只有会议 / 约好的事才需要。"
+      saveText={dayCount > 1 && date ? `排 ${dayCount} 天` : "保存"}
       footer={task.plannedDate ? <button className="mini" onClick={removePlan}>移出计划</button> : undefined}
       onSave={() => {
+        if (estimate.trim() && estMin == null) {
+          ui.toast("估时看不懂，用 45m / 1h30 / 90 这样的写法");
+          return false;
+        }
         if (!date) {
-          removePlan();
+          core.setTaskEstimate(taskId, estMin);
+          sfx.done();
+          if (task.plannedDate) ui.toast(`已移出计划：${task.text}`);
+          else ui.toast(estMin != null ? `已保存估时 ${fmtEstimate(estMin)}：${task.text}` : `已保存：${task.text}`);
           return;
         }
         const matched = /^(\d{1,2}):(\d{2})$/.exec(time);
-        const min = matched ? Number(matched[1]) * 60 + Number(matched[2]) : null;
+        const min = fixed && matched ? Number(matched[1]) * 60 + Number(matched[2]) : null;
+        if (fixed && min == null) {
+          ui.toast("固定时间没填好，请重新选择");
+          return false;
+        }
         if (min != null && (min < 0 || min > 1439)) {
           ui.toast("时间不合法，请重新选择");
           return false;
         }
+        core.setTaskEstimate(taskId, estMin);
         if (dayCount > 1) {
           core.planTaskRange(taskId, date, min, dayCount);
           sfx.done();
@@ -201,12 +215,16 @@ function PlanModal({ taskId }: { taskId: string }) {
         } else {
           core.planTask(taskId, date, min);
           sfx.done();
-          ui.toast(`已安排 ${date}${min != null ? ` ${fmtPlanMin(min)}` : "（当天做，不排点）"}：${task.text}`);
+          ui.toast(
+            `已安排 ${date}${min != null ? ` ${fmtPlanMin(min)}` : "（当天做，不排点）"}${
+              estMin != null ? ` · 估时 ${fmtEstimate(estMin)}` : ""
+            }：${task.text}`,
+          );
         }
       }}
     >
       <div className="field">
-        日期
+        日期（不填 = 先不排期，只记估时）
         <input
           type="date"
           className="input"
@@ -218,11 +236,29 @@ function PlanModal({ taskId }: { taskId: string }) {
         />
       </div>
       <div className="field">
-        开始时间（留空 = 当天做，但不排具体时间）
-        <input type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} step={60} />
+        估时（做这件事大概要多久）
+        <div className="row">
+          <input
+            className="input"
+            value={estimate}
+            onChange={(e) => setEstimate(e.target.value)}
+            placeholder="如 45m / 1h30 / 90"
+            style={{ maxWidth: 180 }}
+          />
+          {[30, 60, 90, 120].map((m) => (
+            <button key={m} type="button" className="mini" onClick={() => setEstimate(fmtEstimate(m))}>
+              {fmtEstimate(m)}
+            </button>
+          ))}
+          {estimate && (
+            <button type="button" className="mini" onClick={() => setEstimate("")}>
+              清空
+            </button>
+          )}
+        </div>
       </div>
       <div className="field">
-        持续天数
+        持续天数（选了日期才生效）
         <div className="row">
           <input
             type="number"
@@ -230,12 +266,33 @@ function PlanModal({ taskId }: { taskId: string }) {
             min={1}
             max={14}
             value={days}
+            disabled={!date}
             onChange={(e) => setDays(e.target.value)}
             style={{ maxWidth: 90 }}
           />
           <span className="muted" style={{ alignSelf: "center" }}>天（1–14）</span>
         </div>
       </div>
+      {date && (
+        <label className="chk">
+          <input
+            type="checkbox"
+            checked={fixed}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setFixed(on);
+              if (on && !time) setTime("09:00");
+            }}
+          />
+          固定时间（只有会议 / 约好的事才需要）
+        </label>
+      )}
+      {date && fixed && (
+        <div className="field">
+          固定时间
+          <input type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} step={60} />
+        </div>
+      )}
       {dayCount > 1 && previewDates.length > 0 && (
         <div className="plan-preview">
           将生成 {dayCount} 条独立任务：{previewDates.map((d) => (d === today ? "今天" : d.slice(5))).join("、")}

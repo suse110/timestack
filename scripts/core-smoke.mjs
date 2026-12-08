@@ -403,6 +403,12 @@ assert.deepEqual(m.parsePlanInput("写报告 25:00"), { text: "写报告 25:00",
 assert.deepEqual(m.parsePlanInput("  "), { text: "", min: null });
 assert.equal(m.fmtPlanMin(840), "14:00");
 assert.equal(m.fmtPlanMin(null), "");
+assert.equal(m.parseEstimateInput("45m"), 45);
+assert.equal(m.parseEstimateInput("1h30"), 90);
+assert.equal(m.parseEstimateInput("1.5h"), 90);
+assert.equal(m.parseEstimateInput("90"), 90);
+assert.equal(m.parseEstimateInput("  "), null);
+assert.equal(m.parseEstimateInput("abc"), null);
 console.log("plan parse ok");
 
 // 30. 唯一加任务输入解析
@@ -439,6 +445,19 @@ const ct2 = new m.TimeStackCore(() => clock);
 ct2.load(snapTasks);
 check("任务随快照持久化", ct2.tasks.length === snapTasks.tasks.length && ct2.tasks.every((t) => snapTasks.tasks.some((x) => x.id === t.id)));
 console.log("task crud ok");
+
+// 31a2. 估时可单独设置 / 清空，不影响排期
+const ce = new m.TimeStackCore(() => clock);
+ce.load(m.emptySnapshot());
+const et = ce.addTask({ text: "估时任务", plannedDate: "2026-12-09" });
+ce.setTaskEstimate(et.id, 90);
+check(
+  "估时可单独设置",
+  ce.getTask(et.id).estimateMin === 90 && ce.getTask(et.id).plannedDate === "2026-12-09",
+);
+ce.setTaskEstimate(et.id, null);
+check("估时可清空", ce.getTask(et.id).estimateMin === undefined);
+console.log("task estimate ok");
 
 // 31b. 多天任务：每天一条独立任务，估时按天分摊
 const cm = new m.TimeStackCore(() => clock);
