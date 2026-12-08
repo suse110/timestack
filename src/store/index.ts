@@ -1,5 +1,6 @@
 import { TimeStackCore } from "../core/TimeStackCore";
 import { emptySnapshot } from "../core/defaults";
+import { demoSnapshot } from "../core/demo";
 import { OWNER_ID } from "../account";
 import { Snapshot } from "../core/types";
 
@@ -62,6 +63,9 @@ let repo: Repo = new MemoryRepo();
 let knownSegmentIds = new Set<string>();
 let saveTimer: number | undefined;
 let lastError: string | null = null;
+/** 演示模式：只写内存，绝不把演示数据落进真实账号库 */
+let demoMode = false;
+let subscribed = false;
 
 /** 持久化失败的提示（例如数据库目录不可写），UI 会显示出来 */
 export function getStorageError(): string | null {
@@ -70,31 +74,44 @@ export function getStorageError(): string | null {
 
 export async function initStore(
   accountId: string = OWNER_ID,
-): Promise<{ mode: "tauri" | "localStorage"; sanitizeNotes: string[] }> {
-  if ("__TAURI_INTERNALS__" in window) {
+  demo = false,
+): Promise<{ mode: "tauri" | "localStorage" | "demo"; sanitizeNotes: string[] }> {
+  // 切换演示 / 真实账号时，先清掉上一个库的待保存任务，避免把演示快照写进真实库
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
+  demoMode = demo;
+  if (demo) {
+    repo = new MemoryRepo();
+  } else if ("__TAURI_INTERNALS__" in window) {
     const { invoke } = await import("@tauri-apps/api/core");
     repo = new TauriRepo(accountId, invoke);
   } else {
     repo = new LocalStorageRepo(accountId);
   }
-  const snapshot = await repo.load();
-  // 数据库里还没有方块（首次使用或旧版本从未保存成功）时，用默认模板兜底
-  core.load(snapshot && snapshot.slots.length > 0 ? snapshot : emptySnapshot());
+  const snapshot = demo ? demoSnapshot() : await repo.load();
+  core.load(!snapshot || snapshot.slots.length === 0 ? emptySnapshot() : snapshot);
   knownSegmentIds = new Set(core.segments.map((s) => s.id));
-  core.subscribe(schedulePersist);
+  if (!subscribed) {
+    core.subscribe(schedulePersist);
+    subscribed = true;
+  }
   return {
-    mode: repo instanceof TauriRepo ? "tauri" : "localStorage",
+    mode: demo ? "demo" : repo instanceof TauriRepo ? "tauri" : "localStorage",
     // 启动自愈修了什么（重复/无效片段、失效挂起、异常时间），让 UI 提示一句
     sanitizeNotes: core.sanitizeNotes.slice(),
   };
 }
 
 function schedulePersist() {
+  if (demoMode) return;
   if (saveTimer !== undefined) return;
   saveTimer = window.setTimeout(() => void persistNow(), 250);
 }
 
 export async function persistNow(): Promise<void> {
+  if (demoMode) return;
   if (saveTimer !== undefined) {
     clearTimeout(saveTimer);
     saveTimer = undefined;

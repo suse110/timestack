@@ -17,6 +17,7 @@ export function AuthGate() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [demo, setDemo] = useState(false);
 
   useEffect(() => {
     if (!isTauri()) {
@@ -101,7 +102,8 @@ export function AuthGate() {
     }
   };
 
-  if (account) return <App accountId={account.id} />;
+  if (demo) return <App key="demo" accountId="demo" demo onExitDemo={() => setDemo(false)} />;
+  if (account) return <App key={account.id} accountId={account.id} onStartDemo={() => setDemo(true)} />;
 
   return (
     <div className="auth-screen">
@@ -166,6 +168,9 @@ export function AuthGate() {
             <div className="auth-hint">
               主人账号管理电脑上的全部数据。家人账号在设置里创建，用手机输入一次性配对码即可长期使用。
             </div>
+            <button type="button" className="mini auth-demo" onClick={() => setDemo(true)}>
+              先看看演示（不会动真实数据）
+            </button>
           </>
         )}
       </form>

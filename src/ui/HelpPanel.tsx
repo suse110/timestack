@@ -39,7 +39,7 @@ const GROUPS: { title: string; rows: [string, string][] }[] = [
 ];
 
 /** 顶部 `?` 打开的快捷键帮助面板，复用普通弹窗样式。 */
-export function HelpPanel({ onClose }: { onClose: () => void }) {
+export function HelpPanel({ onClose, onStartDemo }: { onClose: () => void; onStartDemo?: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -71,7 +71,14 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         <div className="modal-foot">
-          <span className="muted">按 Esc 或点击背景关闭</span>
+          <div className="row">
+            {onStartDemo && (
+              <button className="mini" onClick={onStartDemo}>
+                先看看演示
+              </button>
+            )}
+            <span className="muted">按 Esc 或点击背景关闭</span>
+          </div>
           <button className="primary" onClick={onClose}>
             知道了
           </button>

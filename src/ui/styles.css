@@ -4280,3 +4280,22 @@ button.task-est:hover { color: var(--text); }
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--well));
 }
+
+/* ---------- ÑÝÊ¾Ä£Ê½ ---------- */
+.demo-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--accent-green-line);
+  background: var(--accent-green-bg);
+  color: var(--accent-green-text);
+  font-size: 11px;
+}
+.demo-bar .spacer { flex: 1; }
+.auth-demo {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px;
+}

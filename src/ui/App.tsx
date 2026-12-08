@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { core, getStorageError, initStore } from "../store";
+import { demoSnapshot } from "../core/demo";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
 import { fmtPlanMin, fmtRecur, taskPlanStartMs } from "../core/plan";
@@ -179,7 +180,19 @@ const QUICK_HINTS = [
   "核心研发 写周报 明天 14:00 ~1h30 #带电脑 → 全部组合",
 ];
 
-export function App({ accountId = OWNER_ID, host = false }: { accountId?: string; host?: boolean }) {
+export function App({
+  accountId = OWNER_ID,
+  host = false,
+  demo = false,
+  onExitDemo,
+  onStartDemo,
+}: {
+  accountId?: string;
+  host?: boolean;
+  demo?: boolean;
+  onExitDemo?: () => void;
+  onStartDemo?: () => void;
+}) {
   useCore();
   const now = useNow();
   const [ready, setReady] = useState(false);
@@ -224,12 +237,12 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const addTaskRef = useRef<(text: string) => boolean>(() => false);
 
   useEffect(() => {
-    void initStore(accountId).then((r) => {
+    void initStore(accountId, demo).then((r) => {
       setReady(true);
       // 启动自愈修复了数据时提示一句，避免「我的记录怎么变了」的困惑
       if (r.sanitizeNotes.length) window.setTimeout(() => toast(`数据自愈：${r.sanitizeNotes.join("；")}`), 400);
     });
-  }, [accountId]);
+  }, [accountId, demo]);
   useEffect(() => setSoundEnabled(!host && settings.sound), [host, settings.sound]);
   useEffect(() => writeSettingsRaw(accountId, JSON.stringify(settings)), [accountId, settings]);
   // 加任务占位提示轮播：聚焦或正在输入时暂停，避免打断
@@ -1237,6 +1250,14 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const reminderTasks = reminderIds
     .map((id) => core.getTask(id))
     .filter((t): t is Task => !!t && !t.done);
+  const resetDemo = () => {
+    core.load(demoSnapshot());
+    setModal(null);
+    setCtx(null);
+    setView("grid");
+    setDayStart(startOfDay(Date.now()));
+    toast("演示数据已重置");
+  };
   const runLabel = active ? (core.stack.length ? `打断 · ${core.stack.length} 项挂起` : `专注中 · ${active.itemName}`) : "空闲";
 
   return (
@@ -1252,6 +1273,15 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           if (!el.closest(".tile, .spread-group, .tile-grid, .today, .reports")) e.preventDefault();
         }}
       >
+        {demo && (
+          <div className="demo-bar">
+            <b>演示模式</b>
+            <span>这些任务和记录只在内存里，不会写进你的真实数据。</span>
+            <span className="spacer" />
+            <button className="mini" onClick={resetDemo}>重置演示数据</button>
+            {onExitDemo && <button className="mini accent" onClick={onExitDemo}>退出演示</button>}
+          </div>
+        )}
         <header className="app-bar">
           <div className="app-bar-inner">
             <div className="brand">
@@ -1449,8 +1479,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
         {pill && <AdjustPill key={pill.kind + (pill.kind === "rollback" ? pill.segId : active?.sessionId ?? "")} state={pill} onClose={() => setPill(null)} />}
         {toastMsg && <div className="toast">{toastMsg}</div>}
 
-        {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} />}
-        {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} />}
+        {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} onStartDemo={demo ? undefined : onStartDemo} />}
+        {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} onStartDemo={demo ? undefined : onStartDemo} />}
         {modal && <Modals state={modal} legacyMajor={settings.layout === "asym"} />}
 
         {ctx && (
@@ -1483,7 +1513,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   );
 }
 
-function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] } }) {
+function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
@@ -1954,6 +1984,17 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               立即备份全部数据（JSON）
             </button>
           </div>
+          {onStartDemo && (
+            <div className="field">
+              演示
+              <button className="mini" onClick={onStartDemo}>
+                打开演示模式
+              </button>
+              <span className="muted" style={{ fontSize: 11 }}>
+                用内存里的示例数据随便点；不会读写你的真实账号，退出或重置都安全。
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>

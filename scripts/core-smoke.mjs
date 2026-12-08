@@ -19,7 +19,8 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";
-   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/workTime";`,
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/workTime";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/demo";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
 const built = readdirSync(dir).find((f) => /\.(m?js)$/.test(f));
@@ -556,6 +557,21 @@ check(
   undoLabel !== null && !!undoSlotAfter && cu2.visibleItems(undoSlotAfter).some((it) => it.id === undoItem.id),
 );
 console.log("task done restore / postpone ok");
+
+// 31a4. 演示快照：任务、计时、历史记录都能正常载入
+const demo = m.demoSnapshot(clock);
+const cdemo = new m.TimeStackCore(() => clock);
+cdemo.load(demo);
+check(
+  "演示数据可直接载入",
+  demo.slots.length >= 8 &&
+    demo.tasks.length >= 6 &&
+    demo.segments.length > 0 &&
+    !!demo.active &&
+    demo.tasks.find((t) => t.id === "demo-task-tomorrow")?.plannedDate === "2026-12-03" &&
+    cdemo.slots.length === demo.slots.length &&
+    cdemo.statsInRange(new Date(2026, 11, 1, 0, 0).getTime(), new Date(2026, 11, 3, 0, 0).getTime()).totalMs > 0,
+);
 
 // 31a2. 估时可单独设置 / 清空，不影响排期
 const ce = new m.TimeStackCore(() => clock);
