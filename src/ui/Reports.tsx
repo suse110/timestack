@@ -6,6 +6,7 @@ import { fmtActualMs, fmtEstimate } from "../core/plan";
 import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
+import { saveText } from "./save";
 import { OWNER_ID } from "../account";
 
 const MODES: { id: RangeMode; label: string }[] = [
@@ -17,14 +18,6 @@ const MODES: { id: RangeMode; label: string }[] = [
 ];
 
 const MODE_LABEL: Record<RangeMode, string> = { day: "今日", week: "本周", month: "本月", year: "今年", custom: "所选区间" };
-
-function download(name: string, content: string, mime: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
 
 export function Reports({ accountId }: { accountId: string }) {
   const ui = useUi();
@@ -88,6 +81,13 @@ export function Reports({ accountId }: { accountId: string }) {
     void copyText(text).then((ok) => ui.toast(ok ? "已复制到剪贴板" : "复制失败，请手动选择文本"));
   };
 
+  /** 导出：桌面端写进下载目录并提示完整路径（WebView2 不认 a[download]），浏览器里退回下载 */
+  const exportFile = (name: string, content: string, mime: string) => {
+    void saveText(name, content, mime)
+      .then((path) => ui.toast(path ? `已导出到 ${path}` : "已开始下载"))
+      .catch((err) => ui.toast(`导出失败：${err}`));
+  };
+
   /** 当前区间的纯文本汇总，适合直接贴到日报 / 站会记录 */
   const intervalSummary = () => {
     const endKey = dateKey(Math.max(range.startMs, sliceEnd - 1));
@@ -108,11 +108,11 @@ export function Reports({ accountId }: { accountId: string }) {
       { label: "📋 复制区间汇总", fn: () => copy(intervalSummary()) },
       {
         label: "↧ 导出 Markdown",
-        fn: () => download(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown"),
+        fn: () => exportFile(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown"),
       },
       {
         label: "↧ 导出 CSV",
-        fn: () => download(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv"),
+        fn: () => exportFile(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv"),
       },
     ]);
   };
@@ -237,13 +237,13 @@ export function Reports({ accountId }: { accountId: string }) {
         >
           复制 Markdown
         </button>
-        <button className="mini" onClick={() => download(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown")} title="含备注流水的详细版">
+        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown")} title="含备注流水的详细版">
           导出 MD
         </button>
-        <button className="mini" onClick={() => download(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv")} title="Excel 可直接打开">
+        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv")} title="Excel 可直接打开">
           导出 CSV
         </button>
-        <button className="mini" onClick={() => download(`timestack-backup-${dateKey(Date.now())}.json`, JSON.stringify(core.toSnapshot(), null, 2), "application/json")} title="全部数据的备份">
+        <button className="mini" onClick={() => exportFile(`timestack-backup-${dateKey(Date.now())}.json`, JSON.stringify(core.toSnapshot(), null, 2), "application/json")} title="全部数据的备份">
           备份 JSON
         </button>
         <button

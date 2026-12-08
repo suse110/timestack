@@ -15,6 +15,7 @@ import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
 import { getAuthToken, isTauri, OWNER_ID } from "../account";
 import { presence } from "./presence";
 import { Modals, type ModalState } from "./Modals";
+import { saveText } from "./save";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
@@ -1837,10 +1838,10 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               className="mini"
               onClick={() => {
                 const snap = core.toSnapshot();
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
-                a.download = `timestack-backup-${dateKey(Date.now())}.json`;
-                a.click();
+                const name = `timestack-backup-${dateKey(Date.now())}.json`;
+                void saveText(name, JSON.stringify(snap, null, 2), "application/json")
+                  .then((path) => toast(path ? `已备份到 ${path}` : "已开始下载"))
+                  .catch((err) => toast(`备份失败：${err}`));
               }}
             >
               立即备份全部数据（JSON）

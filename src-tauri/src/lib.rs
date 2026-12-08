@@ -211,6 +211,32 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// 导出文本到系统下载目录，重名自动加序号，返回完整路径。
+/// WebView2 里 `a[download]` + blob 会被静默吞掉（点了没反应），所以导出统一走后端写文件。
+#[tauri::command]
+fn export_text_file(app: tauri::AppHandle, name: String, content: String) -> Result<String, String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .map_err(|e| e.to_string())?;
+    let base = std::path::Path::new(&name);
+    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
+    let ext = base.extension().and_then(|s| s.to_str());
+    let mut path = dir.join(&name);
+    for i in 2..1000 {
+        if !path.exists() {
+            break;
+        }
+        path = match ext {
+            Some(ext) => dir.join(format!("{stem} ({i}).{ext}")),
+            None => dir.join(format!("{stem} ({i})")),
+        };
+    }
+    std::fs::write(&path, content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// 前端启动时调用：把三张表拼回一份快照
 #[tauri::command]
 fn db_load(
@@ -1129,7 +1155,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            db_load, db_save, db_path, idle_ms, toggle_mini, show_main,
+            db_load, db_save, db_path, idle_ms, toggle_mini, show_main, export_text_file,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,
