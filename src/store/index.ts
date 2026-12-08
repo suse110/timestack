@@ -93,6 +93,13 @@ export async function initStore(
   const snapshot = demo ? demoSnapshot() : await repo.load();
   core.load(!snapshot || snapshot.slots.length === 0 ? emptySnapshot() : snapshot);
   knownSegmentIds = new Set(core.segments.map((s) => s.id));
+  if (!demo && "__TAURI_INTERNALS__" in window) {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke("attachment_cleanup", { accountId, snapshot: core.toSnapshot() }),
+      )
+      .catch(() => {});
+  }
   if (!subscribed) {
     core.subscribe(schedulePersist);
     subscribed = true;

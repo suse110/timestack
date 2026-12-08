@@ -980,6 +980,7 @@ export function App({
             startMs: seg.startMs,
             endMs: seg.endMs,
             note: seg.note,
+            attachments: seg.attachments ?? [],
           }));
         // 报表 KPI + 打断复盘 + 本周目标（桌面 buildRangeReport 算好下发，手机不重复实现）
         const dayRep = buildRangeReport(core.segments, core.slots, dayStart, Date.now() + 1, core.stack.length);
@@ -1003,6 +1004,8 @@ export function App({
                 taskId: core.active.taskId,
                 startMs: core.active.startMs,
                 accumulatedMs: core.active.accumulatedMs,
+                note: core.active.note,
+                attachments: core.active.attachments ?? [],
               }
             : null,
           tasks: core.openTasks()
@@ -1029,6 +1032,8 @@ export function App({
               remind: core.taskReminderOn(t),
               overdue: core.isTaskOverdue(t),
               recurText: fmtRecur(t.recur),
+              note: t.note ?? "",
+              attachments: t.attachments ?? [],
             })),
           stack: core.stack.map((e) => ({
             slotId: e.slotId,
@@ -1588,6 +1593,13 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
     }
     try {
       core.load(candidate as Snapshot);
+      if (isTauri() && accountId !== "demo") {
+        void import("@tauri-apps/api/core")
+          .then(({ invoke }) =>
+            invoke("attachment_cleanup", { accountId, snapshot: core.toSnapshot() }),
+          )
+          .catch(() => {});
+      }
       toast(
         `已恢复：${counts}${backupPath ? `；恢复前数据已备份到 ${backupPath}` : "；恢复前自动备份失败，请手动备份当前数据"}`,
       );

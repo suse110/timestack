@@ -4,6 +4,7 @@
 //! 手机必须先用一次性配对码换长期 token；HTTP `/api/me` 与 WS 都校验 token。
 
 use crate::auth::Auth;
+use crate::{safe_file_name, DbRegistry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,7 +12,7 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tungstenite::{Message, WebSocket};
 
 pub(crate) struct ClientHandle {
@@ -117,6 +118,25 @@ fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &str)
 
 fn respond_json(stream: &mut TcpStream, status: &str, body: Value) {
     respond(stream, status, "application/json", &body.to_string());
+}
+
+fn respond_bytes(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: private, max-age=3600\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn image_mime(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "application/octet-stream",
+    }
 }
 
 /// 读完整请求头 + body（用克隆句柄，原流留给响应）。/ws 不能走这里。
@@ -290,6 +310,33 @@ fn handle_stream(
                 }),
             ),
             Err(e) => respond_json(&mut stream, "400 Bad Request", json!({ "ok": false, "error": e })),
+        }
+        return;
+    }
+
+    if path == "/api/attachment" && method == "GET" {
+        let token = query_param(query, "token");
+        if !auth
+            .token_for_account(&token, &inst.account_id)
+            .unwrap_or(false)
+        {
+            respond_json(
+                &mut stream,
+                "401 Unauthorized",
+                json!({ "ok": false, "error": "登录已失效，请重新配对" }),
+            );
+            return;
+        }
+        let file = query_param(query, "file");
+        if !safe_file_name(&file) {
+            respond_json(&mut stream, "404 Not Found", json!({ "ok": false }));
+            return;
+        }
+        let db = app.state::<DbRegistry>();
+        let path = db.attachment_dir(&inst.account_id).join(&file);
+        match std::fs::read(&path) {
+            Ok(bytes) => respond_bytes(&mut stream, "200 OK", image_mime(&file), &bytes),
+            Err(_) => respond_json(&mut stream, "404 Not Found", json!({ "ok": false })),
         }
         return;
     }

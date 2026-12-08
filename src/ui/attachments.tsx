@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type ClipboardEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { isTauri } from "../account";
 import type { Attachment } from "../core/types";
 import { useUi } from "./hooks";
@@ -205,6 +205,30 @@ export function AttachmentEditor({
     }
   };
 
+  const ingestRef = useRef(ingest);
+  ingestRef.current = ingest;
+
+  // 备注 textarea 和附件区是兄弟节点，粘贴事件不会冒泡到附件区；
+  // 编辑器打开期间监听 document，保证截图粘贴在输入框里也能被接住。
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const items = Array.from(dt.items)
+        .map((i) => i.getAsFile())
+        .filter((f): f is File => !!f);
+      const files = [...items, ...Array.from(dt.files)];
+      const unique = Array.from(
+        new Map(files.map((f) => [`${f.name}|${f.size}|${f.type}`, f] as const)).values(),
+      ).filter((f) => f.type.startsWith("image/"));
+      if (!unique.length) return;
+      e.preventDefault();
+      void ingestRef.current(unique);
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
+
   const remove = (att: Attachment) => {
     onChange(value.filter((x) => x.id !== att.id));
     if (att.file && accountId !== "demo" && isTauri()) {
@@ -220,18 +244,8 @@ export function AttachmentEditor({
     void ingest(Array.from(e.dataTransfer.files));
   };
 
-  const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
-    const files = Array.from(e.clipboardData.items)
-      .map((i: DataTransferItem) => i.getAsFile())
-      .filter((f): f is File => !!f);
-    if (files.length) {
-      e.preventDefault();
-      void ingest(files);
-    }
-  };
-
   return (
-    <div className="attach-editor" onPaste={onPaste} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+    <div className="attach-editor" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       {value.length > 0 && (
         <div className="attach-grid">
           {value.map((att) => (

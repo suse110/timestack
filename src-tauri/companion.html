@@ -290,6 +290,9 @@
       .seg-name { flex: 1; word-break: break-all; }
       .seg-name small { color: var(--muted); }
       .seg-dur { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+      .seg-imgs { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 5px; padding-top: 5px; }
+      .seg-imgs a { display: block; width: 56px; height: 56px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line2); }
+      .seg-imgs img { width: 100%; height: 100%; object-fit: cover; display: block; }
       .stat-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
       .stat-line { display: flex; justify-content: space-between; font-size: 13px; }
       .stat-line .nm { word-break: break-all; }
@@ -1436,6 +1439,28 @@
             `<span class="seg-dur">${dur}</span>`;
           const small = row.querySelector("small");
           if (small && note) small.textContent = "· " + note;
+          const atts = (s.attachments || []).filter((a) => a && (a.file || a.thumb || a.dataUrl));
+          if (atts.length) {
+            const wrap = document.createElement("div");
+            wrap.className = "seg-imgs";
+            for (const a of atts) {
+              const f = encodeURIComponent(a.file || "");
+              const th = encodeURIComponent(a.thumb || a.file || "");
+              const full = a.dataUrl || `/api/attachment?token=${encodeURIComponent(token)}&file=${f}`;
+              const src = a.dataUrl || a.thumbDataUrl || `/api/attachment?token=${encodeURIComponent(token)}&file=${th}`;
+              const link = document.createElement("a");
+              link.href = full;
+              link.target = "_blank";
+              link.rel = "noopener";
+              const img = document.createElement("img");
+              img.src = src;
+              img.loading = "lazy";
+              img.alt = a.name || "图片";
+              link.appendChild(img);
+              wrap.appendChild(link);
+            }
+            row.appendChild(wrap);
+          }
           list.appendChild(row);
         }
       }

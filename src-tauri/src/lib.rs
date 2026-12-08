@@ -53,10 +53,9 @@ impl DbRegistry {
         }
     }
 
-    fn attachment_dir(&self, account_id: &str) -> PathBuf {
+    pub(crate) fn attachment_dir(&self, account_id: &str) -> PathBuf {
         self.dir.join("attachments").join(account_id)
     }
-
     fn get(&self, account_id: &str) -> Result<DbHandle, String> {
         if !valid_account_id(account_id) {
             return Err("账号不存在".into());
@@ -173,7 +172,7 @@ struct SegRow {
 
 static ATTACH_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn safe_file_name(name: &str) -> bool {
+pub(crate) fn safe_file_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
         && !name.contains('\\')
@@ -427,6 +426,61 @@ fn restore_backup_zip(
         }
     }
     snapshot.ok_or_else(|| "备份里没有 data.json".to_string())
+}
+
+fn collect_attachment_refs(v: &Value, out: &mut HashSet<String>) {
+    match v {
+        Value::Object(map) => {
+            for (k, val) in map {
+                if k == "file" || k == "thumb" {
+                    if let Some(s) = val.as_str() {
+                        if safe_file_name(s) {
+                            out.insert(s.to_string());
+                        }
+                    }
+                } else {
+                    collect_attachment_refs(val, out);
+                }
+            }
+        }
+        Value::Array(list) => {
+            for v in list {
+                collect_attachment_refs(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 启动时清理未被当前快照引用的附件文件（取消编辑、删任务、恢复备份后的残留）。
+#[tauri::command]
+fn attachment_cleanup(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    snapshot: Value,
+) -> Result<u64, String> {
+    require_caller(&window, &account_id)?;
+    let dir = db.attachment_dir(&account_id);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(0);
+    };
+    let mut refs = HashSet::new();
+    collect_attachment_refs(&snapshot, &mut refs);
+    let mut removed = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !refs.contains(name) {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// 前端启动时调用：把三张表拼回一份快照
@@ -1361,7 +1415,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, toggle_mini, show_main, export_text_file,
-            attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip,
+            attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
             auth_logout, auth_list_accounts, account_create, account_pair_code,

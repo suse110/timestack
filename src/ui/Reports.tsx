@@ -84,7 +84,27 @@ export function Reports({ accountId }: { accountId: string }) {
   const planLine = plan.planned
     ? `计划 vs 实际：完成 ${plan.done}/${plan.planned} · 预计 ${fmtEstimate(plan.estimateMin) || "未估"} · 实际 ${fmtActualMs(plan.actualMs)}${plan.overtime ? ` · 超时 ${plan.overtime} 项` : ""}${planDeviation ? ` · 估时偏差 ${planDeviation}` : ""}`
     : "";
-  const md = [toMarkdown(report, false), planLine].filter(Boolean).join("\n\n");
+  const taskIdsInRange = new Set(
+    segments.map((s) => s.taskId).filter((id): id is string => !!id),
+  );
+  if (core.active?.taskId) taskIdsInRange.add(core.active.taskId);
+  const taskNotes = core.tasks.filter(
+    (t) =>
+      (!!t.note?.trim() || !!t.attachments?.length) &&
+      (taskIdsInRange.has(t.id) ||
+        (!!t.plannedDate && t.plannedDate >= planStart && t.plannedDate <= planEnd)),
+  );
+  const taskNoteMd = taskNotes.length
+    ? [
+        "## 任务备注",
+        ...taskNotes.map((t) => {
+          const att = t.attachments?.length ? `（附件 ${t.attachments.length} 张）` : "";
+          return `- **${t.text}**${att}${t.note?.trim() ? `：${t.note.trim().replace(/\n/g, "\n  ")}` : ""}`;
+        }),
+      ].join("\n")
+    : "";
+  const md = [toMarkdown(report, false), planLine, taskNoteMd].filter(Boolean).join("\n\n");
+  const fullMd = [toMarkdown(report, true), planLine, taskNoteMd].filter(Boolean).join("\n\n");
   const step = mode === "day" ? DAY : mode === "week" ? 7 * DAY : mode === "month" ? 30 * DAY : 365 * DAY;
 
   const copy = (text: string) => {
@@ -118,7 +138,7 @@ export function Reports({ accountId }: { accountId: string }) {
       { label: "📋 复制区间汇总", fn: () => copy(intervalSummary()) },
       {
         label: "↧ 导出 Markdown",
-        fn: () => exportFile(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown"),
+        fn: () => exportFile(`timestack-${dateKey(range.startMs)}.md`, fullMd, "text/markdown"),
       },
       {
         label: "↧ 导出 CSV",
@@ -307,7 +327,7 @@ export function Reports({ accountId }: { accountId: string }) {
         >
           复制 Markdown
         </button>
-        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.md`, toMarkdown(report, true), "text/markdown")} title="含备注流水的详细版">
+        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.md`, fullMd, "text/markdown")} title="含备注流水的详细版">
           导出 MD
         </button>
         <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv")} title="Excel 可直接打开">
