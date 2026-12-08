@@ -1,6 +1,6 @@
 [package]
 name = "time-stack"
-version = "0.1.0"
+version = "0.2.0"
 description = "桌面中断式时间记录"
 edition = "2021"
 
