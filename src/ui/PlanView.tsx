@@ -8,6 +8,7 @@ import { useCore, useNow, useUi } from "./hooks";
 type Scale = "day" | "week" | "month";
 type Lane = "task" | "category";
 type Cat = { id: string | null; name: string; accent: string };
+type PlanTask = Task & { virtual?: boolean; baseId?: string };
 
 const WEEK_HEAD = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const WEEK_SHORT = ["一", "二", "三", "四", "五", "六", "日"];
@@ -65,8 +66,28 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const dayKeys = monthDayKeys(anchorKey);
 
   const dayTasks = c.plannedTasksOn(anchorKey, { includeDone: true });
-  const weekTaskMap = new Map(weekKeys.map((k) => [k, c.plannedTasksOn(k, { includeDone: true })] as const));
-  const weekTasks = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
+  const virtualForDay = (key: string): PlanTask[] => {
+    const existing = c.plannedTasksOn(key, { includeDone: true });
+    return c.openTasks()
+      .filter((t) => {
+        if (!t.recur?.weekdays.length) return false;
+        if (t.plannedDate && t.plannedDate > key) return false;
+        if (!t.recur.weekdays.includes(isoWeekdayOfKey(key))) return false;
+        return !existing.some((x) => x.text === t.text && (x.categoryId ?? null) === (t.categoryId ?? null));
+      })
+      .map((t) => ({
+        ...t,
+        id: `virtual:${t.id}:${key}`,
+        baseId: t.id,
+        plannedDate: key,
+        virtual: true,
+      }));
+  };
+  const dayPlanTasks: PlanTask[] = [...dayTasks, ...virtualForDay(anchorKey)];
+  const weekTaskMap = new Map< string, PlanTask[]>(
+    weekKeys.map((k) => [k, [...c.plannedTasksOn(k, { includeDone: true }), ...virtualForDay(k)] ] as const),
+  );
+  const weekTasks: PlanTask[] = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
   const monthTasks = dayKeys.flatMap((k) => c.plannedTasksOn(k, { includeDone: true }));
   /** 待排：还没定日期的未完成任务，底部抽屉里当作拖拽源 */
   const unplanned = c.openTasks().filter((t) => !t.plannedDate);
@@ -157,8 +178,8 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const accentOf = (t: Task) =>
     (t.categoryId ? c.getSlot(t.categoryId)?.accent : undefined) ?? "var(--text-dim)";
 
-  /** 拖拽源：待排签、任务卡、清单行共用 */
-  const dragSource = (t: Task) => ({
+  /** 拖拽源：待排签、任务卡、清单行共用；重复任务的虚拟实例不可拖 */
+  const dragSource = (t: PlanTask) => t.virtual ? { draggable: false as const } : ({
     draggable: true,
     onDragStart: (e: DragEvent<HTMLElement>) => {
       e.dataTransfer.setData("text/plain", t.id);
@@ -167,7 +188,17 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
     onDragEnd: () => setDragOver(null),
   });
 
-  const dragProps = (t: Task) => ({
+  const dragProps = (t: PlanTask) => t.virtual ? ({
+    onClick: (e: ReactMouseEvent) => {
+      e.stopPropagation();
+      if (t.baseId) ui.openPlanTask(t.baseId);
+    },
+    onContextMenu: (e: ReactMouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (t.baseId) ui.openPlanTask(t.baseId);
+    },
+  }) : ({
     ...dragSource(t),
     onClick: (e: ReactMouseEvent) => {
       e.stopPropagation();
@@ -180,7 +211,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
     },
   });
 
-  const metaOf = (t: Task, key: string) => {
+  const metaOf = (t: PlanTask, key: string) => {
     const actualMs = actualMsOfTask(t, key);
     return {
       actualMs,
@@ -190,18 +221,20 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   };
 
   /** 周视图的一张小卡：名称 + 估时 + 当天实际，底部细条是实际/估时 */
-  const card = (t: Task, key: string) => {
+  const card = (t: PlanTask, key: string) => {
     const { actualMs, estMin, pct } = metaOf(t, key);
-    const overdue = c.isTaskOverdue(t, nowMs);
+    const overdue = !t.virtual && c.isTaskOverdue(t, nowMs);
     return (
       <div
         key={t.id}
         data-task-id={t.id}
-        className={`plan-card${t.done ? " done" : ""}${overdue ? " overdue" : ""}`}
+        className={`plan-card${t.done ? " done" : ""}${overdue ? " overdue" : ""}${t.virtual ? " virtual" : ""}`}
         style={{ ["--bar-accent" as string]: accentOf(t) }}
         title={`${t.text}${t.estimateMin ? ` · ~${fmtEstimate(t.estimateMin)}` : ""}${
           actualMs > 0 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""
-        }${t.done ? " · 已完成" : overdue ? " · 已逾期" : ""}\n点击开始计时 · 右键调整日期`}
+        }${t.done ? " · 已完成" : overdue ? " · 已逾期" : t.virtual ? " · 重复任务（点开调整系列）" : ""}\n${
+          t.virtual ? "这是未来实例，不可直接拖动" : "点击开始计时 · 右键调整日期"
+        }`}
         {...dragProps(t)}
       >
         <span className="plan-card-name">
@@ -225,31 +258,31 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const empty = (msg: string) => <div className="task-empty"><span>{msg}</span></div>;
 
   /* ── 日：当天执行清单 ──────────────────────────────────── */
-  const dayTotal = est(dayTasks) + recurEstimate(anchorKey);
+  const dayTotal = est(dayPlanTasks);
   const dayActual = actualMsOn(anchorKey);
   const dayOver = dayTotal > DAY_FULL_MIN;
-  const dayView = dayTasks.length === 0 ? (
+  const dayView = dayPlanTasks.length === 0 ? (
     empty("这天还没有排期。把下面「待排」里的任务拖进来，或点任务行的「排期」。")
   ) : (
     <div className="plan-agenda">
       <div className="plan-agenda-head">
         <span>计划 {fmtEstimate(dayTotal) || "0m"} / {fmtEstimate(DAY_FULL_MIN)}</span>
-        {unestimated(dayTasks) > 0 && <span className="plan-unest">未估 {unestimated(dayTasks)} 项</span>}
+        {unestimated(dayPlanTasks) > 0 && <span className="plan-unest">未估 {unestimated(dayPlanTasks)} 项</span>}
         {dayActual >= 60000 && <span>实际 {fmtActualMs(dayActual)}</span>}
         <span className={`plan-cap${dayOver ? " over" : ""}`}>
           <i style={{ width: `${Math.min(100, (dayTotal / DAY_FULL_MIN) * 100)}%` }} />
         </span>
         {dayOver && <span className="plan-over">超 {fmtEstimate(dayTotal - DAY_FULL_MIN)}</span>}
       </div>
-      {dayTasks.map((t, i) => {
+      {dayPlanTasks.map((t, i) => {
         const { actualMs } = metaOf(t, anchorKey);
-        const overdue = c.isTaskOverdue(t, nowMs);
+        const overdue = !t.virtual && c.isTaskOverdue(t, nowMs);
         return (
           <div
             key={t.id}
             data-task-id={t.id}
-            className={`plan-item${t.done ? " done" : ""}`}
-            title={`${t.text}\n点击开始计时 · 右键调整日期`}
+            className={`plan-item${t.done ? " done" : ""}${t.virtual ? " virtual" : ""}`}
+            title={t.virtual ? "重复任务未来实例 · 点开调整系列" : `${t.text}\n点击开始计时 · 右键调整日期`}
             {...dragProps(t)}
           >
             <span className="plan-item-no">{i + 1}</span>
@@ -285,7 +318,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   /* ── 周：7 列 × 当天任务卡 ─────────────────────────────── */
   const dayColumns = weekKeys.map((key, i) => {
     const list = weekTaskMap.get(key) ?? [];
-    const total = est(list) + recurEstimate(key);
+    const total = est(list);
     const actual = actualMsOn(key);
     const over = total > DAY_FULL_MIN;
     // 按分类时先按分类聚一下，扫的时候能看出这天被哪类事占满
@@ -453,7 +486,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const weekActual = weekKeys.reduce((s, k) => s + actualMsOn(k), 0);
   const summary =
     scale === "day"
-      ? `${dayTasks.length} 项${doneCount(dayTasks) ? ` · 完成 ${doneCount(dayTasks)}` : ""}${dayTotal ? ` · 预计 ${fmtEstimate(dayTotal)}` : ""}${unestimated(dayTasks) ? ` · 未估 ${unestimated(dayTasks)} 项` : ""}${dayActual >= 60000 ? ` · 实际 ${fmtActualMs(dayActual)}` : ""}`
+      ? `${dayPlanTasks.length} 项${doneCount(dayPlanTasks) ? ` · 完成 ${doneCount(dayPlanTasks)}` : ""}${dayTotal ? ` · 预计 ${fmtEstimate(dayTotal)}` : ""}${unestimated(dayPlanTasks) ? ` · 未估 ${unestimated(dayPlanTasks)} 项` : ""}${dayActual >= 60000 ? ` · 实际 ${fmtActualMs(dayActual)}` : ""}`
       : scale === "week"
         ? `${weekTasks.length} 项${doneCount(weekTasks) ? ` · 完成 ${doneCount(weekTasks)}` : ""}${est(weekTasks) ? ` · 预计 ${fmtEstimate(est(weekTasks))}` : ""}${unestimated(weekTasks) ? ` · 未估 ${unestimated(weekTasks)} 项` : ""}${weekActual >= 60000 ? ` · 实际 ${fmtActualMs(weekActual)}` : ""}`
         : `${monthTasks.length} 项${est(monthTasks) ? ` · 预计 ${fmtEstimate(est(monthTasks))}` : ""}${unestimated(monthTasks) ? ` · 未估 ${unestimated(monthTasks)} 项` : ""}${overloadDays ? ` · 超载 ${overloadDays} 天` : ""}`;

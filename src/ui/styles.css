@@ -4722,3 +4722,15 @@ button.tile-future {
   font: inherit;
 }
 button.tile-future:hover { color: var(--text); }
+
+/* 重复任务的未来实例：可见但不可拖动，点开调整系列 */
+.plan-card.virtual,
+.plan-item.virtual {
+  border-style: dashed;
+  opacity: 0.82;
+  background: color-mix(in srgb, var(--accent-amber-bg) 22%, var(--well));
+}
+.plan-card.virtual { cursor: pointer; }
+.plan-item.virtual { cursor: pointer; }
+.plan-card.virtual .plan-recur,
+.plan-item.virtual .plan-recur { color: var(--accent-amber-text); }
