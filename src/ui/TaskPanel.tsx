@@ -13,10 +13,12 @@ export function TaskPanel({
   date,
   variant,
   initialTab = "today",
+  capacityMin = 480,
 }: {
   date: string;
   variant: "grid" | "today";
   initialTab?: Tab;
+  capacityMin?: number;
 }) {
   const c = useCore();
   const nowMs = useNow(30000);
@@ -114,7 +116,7 @@ export function TaskPanel({
   ) : tab === "today" ? (
     todayContent
   ) : tab === "plan" ? (
-    <PlanView date={date} />
+    <PlanView date={date} capacityMin={capacityMin} />
   ) : tab === "all" ? (
     <div className="task-groups">
       {groups.map((g) => (

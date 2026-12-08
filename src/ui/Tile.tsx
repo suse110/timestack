@@ -385,6 +385,7 @@ function TileBody({ slot, tileSwipe, legacyMajor }: { slot: Slot; tileSwipe: Til
   const running = active?.slotId === slotId;
   const isLarge = slot.size ? slot.size === "large" : legacyMajor && slot.isMajor;
   const isWide = slot.size ? slot.size === "wide" : !!slot.wide;
+  const isTall = slot.size === "tall";
   const stackIdx = core.findInStack(slotId);
   const suspended = stackIdx !== -1;
   const items = core.visibleItems(slot);
@@ -436,6 +437,7 @@ function TileBody({ slot, tileSwipe, legacyMajor }: { slot: Slot; tileSwipe: Til
     "tile-wrap",
     isLarge && "major",
     isWide && "wide",
+    isTall && "tall",
     isSource && "is-dragging-source",
     isAbsorb && "is-drop-absorb",
     justReceived && "just-received",
@@ -467,7 +469,9 @@ function TileBody({ slot, tileSwipe, legacyMajor }: { slot: Slot; tileSwipe: Til
           ? { gridColumn: "span 2", gridRow: "span 2" }
           : isWide
             ? { gridColumn: "span 2" }
-            : {}),
+            : isTall
+              ? { gridRow: "span 2" }
+              : {}),
       }}
     >
       <div className={`swipe-bg ${g.swipe ?? ""}`}>

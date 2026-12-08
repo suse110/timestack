@@ -11,8 +11,7 @@ type Cat = { id: string | null; name: string; accent: string };
 
 const WEEK_HEAD = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const WEEK_SHORT = ["一", "二", "三", "四", "五", "六", "日"];
-/** 一天排满多少分钟算满负荷（8 小时）；月和周的列头共用这个基准 */
-const DAY_FULL_MIN = 480;
+/** 一天排满多少分钟算满负荷；由设置里的每日计划容量控制，默认 8 小时 */
 
 const startMsOf = (key: string) => new Date(`${key}T00:00:00`).getTime();
 
@@ -46,10 +45,11 @@ const dayLabel = (key: string) => {
  * - 月：分类行 × 天列的负载格，看这个月会不会崩
  * 计划 vs 实际：每张卡显示估时与当天实际耗时，卡片底部细条是「实际 / 估时」进度。
  */
-export function PlanView({ date, initialScale = "week" }: { date: string; initialScale?: Scale }) {
+export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { date: string; initialScale?: Scale; capacityMin?: number }) {
   const c = useCore();
   const ui = useUi();
   const nowMs = useNow(30000);
+  const DAY_FULL_MIN = Math.max(60, capacityMin);
   const [scale, setScale] = useState<Scale>(initialScale);
   const [anchorKey, setAnchorKey] = useState(date);
   const [lane, setLane] = useState<Lane>("task");
@@ -79,6 +79,7 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
   const monthCats = catList.filter((cat) => monthTasks.some((t) => (t.categoryId ?? null) === cat.id));
 
   const est = (list: Task[]) => list.reduce((s, t) => s + (t.estimateMin ?? 0), 0);
+  const unestimated = (list: Task[]) => list.filter((t) => !t.done && !(t.estimateMin && t.estimateMin > 0)).length;
   const doneCount = (list: Task[]) => list.filter((t) => t.done).length;
 
   const actualMsOn = (key: string) => {
@@ -218,7 +219,8 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
   ) : (
     <div className="plan-agenda">
       <div className="plan-agenda-head">
-        <span>计划 {fmtEstimate(dayTotal) || "0m"} / 8h</span>
+        <span>计划 {fmtEstimate(dayTotal) || "0m"} / {fmtEstimate(DAY_FULL_MIN)}</span>
+        {unestimated(dayTasks) > 0 && <span className="plan-unest">未估 {unestimated(dayTasks)} 项</span>}
         {dayActual >= 60000 && <span>实际 {fmtActualMs(dayActual)}</span>}
         <span className={`plan-cap${dayOver ? " over" : ""}`}>
           <i style={{ width: `${Math.min(100, (dayTotal / DAY_FULL_MIN) * 100)}%` }} />
@@ -294,7 +296,10 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
         <button className="plan-daycol-head" onClick={() => zoomTo("day", key)} title="看这一天的清单">
           <b>{WEEK_HEAD[i]}</b>
           <span>{key.slice(5)}</span>
-          <em className={over ? "over" : ""}>{total ? fmtEstimate(total) : list.length ? "未估" : "—"}</em>
+          <em className={over ? "over" : ""}>
+            {total ? fmtEstimate(total) : list.length ? "未估" : "—"}
+            {unestimated(list) > 0 && total ? ` +${unestimated(list)} 未估` : ""}
+          </em>
         </button>
         <div className="plan-daycol-list">
           {list.length === 0 && <span className="plan-daycol-empty">空</span>}
@@ -434,10 +439,10 @@ export function PlanView({ date, initialScale = "week" }: { date: string; initia
   const weekActual = weekKeys.reduce((s, k) => s + actualMsOn(k), 0);
   const summary =
     scale === "day"
-      ? `${dayTasks.length} 项${doneCount(dayTasks) ? ` · 完成 ${doneCount(dayTasks)}` : ""}${dayTotal ? ` · 预计 ${fmtEstimate(dayTotal)}` : ""}${dayActual >= 60000 ? ` · 实际 ${fmtActualMs(dayActual)}` : ""}`
+      ? `${dayTasks.length} 项${doneCount(dayTasks) ? ` · 完成 ${doneCount(dayTasks)}` : ""}${dayTotal ? ` · 预计 ${fmtEstimate(dayTotal)}` : ""}${unestimated(dayTasks) ? ` · 未估 ${unestimated(dayTasks)} 项` : ""}${dayActual >= 60000 ? ` · 实际 ${fmtActualMs(dayActual)}` : ""}`
       : scale === "week"
-        ? `${weekTasks.length} 项${doneCount(weekTasks) ? ` · 完成 ${doneCount(weekTasks)}` : ""}${est(weekTasks) ? ` · 预计 ${fmtEstimate(est(weekTasks))}` : ""}${weekActual >= 60000 ? ` · 实际 ${fmtActualMs(weekActual)}` : ""}`
-        : `${monthTasks.length} 项${est(monthTasks) ? ` · 预计 ${fmtEstimate(est(monthTasks))}` : ""}${overloadDays ? ` · 超载 ${overloadDays} 天` : ""}`;
+        ? `${weekTasks.length} 项${doneCount(weekTasks) ? ` · 完成 ${doneCount(weekTasks)}` : ""}${est(weekTasks) ? ` · 预计 ${fmtEstimate(est(weekTasks))}` : ""}${unestimated(weekTasks) ? ` · 未估 ${unestimated(weekTasks)} 项` : ""}${weekActual >= 60000 ? ` · 实际 ${fmtActualMs(weekActual)}` : ""}`
+        : `${monthTasks.length} 项${est(monthTasks) ? ` · 预计 ${fmtEstimate(est(monthTasks))}` : ""}${unestimated(monthTasks) ? ` · 未估 ${unestimated(monthTasks)} 项` : ""}${overloadDays ? ` · 超载 ${overloadDays} 天` : ""}`;
 
   return (
     <div className="plan-wrap">

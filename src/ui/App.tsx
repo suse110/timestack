@@ -21,7 +21,7 @@ import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
 import { ReminderCard } from "./ReminderCard";
-import type { Task } from "../core/types";
+import type { Task, Snapshot } from "../core/types";
 import { longPressSlot, markTaskDoneAction, tapItemSlot, tapSlot, tapTaskAction } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -72,7 +72,7 @@ function buildTemplateSlots(raw: unknown): Template["slots"] {
       accentBg: typeof o.accentBg === "string" ? o.accentBg : p.bg,
       isMajor: !!o.isMajor,
       wide: !o.isMajor && !!o.wide,
-      size: o.size === "wide" || o.size === "large" || o.size === "normal" ? o.size : o.isMajor ? "large" : o.wide ? "wide" : "normal",
+      size: o.size === "wide" || o.size === "tall" || o.size === "large" || o.size === "normal" ? o.size : o.isMajor ? "large" : o.wide ? "wide" : "normal",
       weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
       spread: o.spread === "h" || o.spread === "v" ? o.spread : "none",
       items: (lines.length ? lines : [name]).map((text) => item(text)),
@@ -89,6 +89,8 @@ interface Settings {
   tileMinWidth: number;
   /** 方块左右滑动作（桌面端） */
   tileSwipe: TileSwipeMap;
+  /** 每日计划容量（分钟），默认 480 = 8 小时 */
+  dailyCapacityMin: number;
   /** 主题 */
   theme: ThemeName;
   ai: typeof DEFAULT_AI_CONFIG;
@@ -126,6 +128,7 @@ const DEFAULT_SETTINGS: Settings = {
   layout: "normal",
   tileMinWidth: 200,
   tileSwipe: { ...DEFAULT_TILE_SWIPE },
+  dailyCapacityMin: 480,
   theme: "graphite",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
@@ -1450,7 +1453,7 @@ export function App({
         <main className="body">
           {view === "grid" && (
             <div className="grid-view">
-              <TaskPanel date={dateKey(now)} variant="grid" />
+              <TaskPanel date={dateKey(now)} variant="grid" capacityMin={settings.dailyCapacityMin} />
               <TileGrid tileMinWidth={settings.tileMinWidth} tileSwipe={settings.tileSwipe} legacyMajor={settings.layout === "asym"} />
             </div>
           )}
@@ -1530,6 +1533,42 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const setJira = (patch: Partial<Settings["jira"]>) => onChange({ ...settings, jira: { ...settings.jira, ...patch } });
+  const restoreInput = useRef<HTMLInputElement>(null);
+  const restoreFromFile = async (file: File) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      toast("备份文件不是有效的 JSON");
+      return;
+    }
+    const raw = parsed as Record<string, unknown>;
+    const candidate = (raw && typeof raw.snapshot === "object" && raw.snapshot ? raw.snapshot : raw) as Partial<Snapshot>;
+    if (!candidate || !Array.isArray(candidate.slots) || !Array.isArray(candidate.tasks) || !Array.isArray(candidate.segments)) {
+      toast("这不是 TimeStack 的完整备份文件");
+      return;
+    }
+    const counts = `方块 ${candidate.slots.length} · 任务 ${candidate.tasks.length} · 记录 ${candidate.segments.length} 段`;
+    if (!window.confirm(`将用备份覆盖当前账号的数据。\n\n文件：${file.name}\n内容：${counts}\n\n恢复前会先把当前数据备份一份。继续？`)) return;
+    let backupPath: string | null = null;
+    try {
+      backupPath = await saveText(
+        `timestack-before-restore-${dateKey(Date.now())}.json`,
+        JSON.stringify(core.toSnapshot(), null, 2),
+        "application/json",
+      );
+    } catch {
+      /* 自动备份失败也允许继续，但下面会在提示里说明 */
+    }
+    try {
+      core.load(candidate as Snapshot);
+      toast(
+        `已恢复：${counts}${backupPath ? `；恢复前数据已备份到 ${backupPath}` : "；恢复前自动备份失败，请手动备份当前数据"}`,
+      );
+    } catch (err) {
+      toast(`恢复失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   // Jira 只读同步：调 Rust 拉工单 → 按 jiraKey 去重导入为收件箱任务
   const [jiraBusy, setJiraBusy] = useState(false);
   const [jiraMsg, setJiraMsg] = useState("");
@@ -1933,6 +1972,26 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </div>
           </div>
           <div className="field">
+            每日计划容量
+            <div className="row">
+              <input
+                className="input"
+                type="number"
+                min={60}
+                max={1440}
+                step={30}
+                value={settings.dailyCapacityMin}
+                onChange={(e) =>
+                  set({ dailyCapacityMin: Math.max(60, Math.min(1440, Math.round(Number(e.target.value) || 480))) })
+                }
+                style={{ maxWidth: 100 }}
+              />
+              <span className="muted" style={{ alignSelf: "center" }}>
+                分钟（{(settings.dailyCapacityMin / 60).toFixed(settings.dailyCapacityMin % 60 ? 1 : 0)} 小时）；超过会标黄
+              </span>
+            </div>
+          </div>
+          <div className="field">
             方块左右滑
             {([
               ["left", "左滑"],
@@ -1984,6 +2043,23 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             >
               立即备份全部数据（JSON）
             </button>
+            <button className="mini" onClick={() => restoreInput.current?.click()}>
+              从备份恢复…
+            </button>
+            <input
+              ref={restoreInput}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (f) void restoreFromFile(f);
+              }}
+            />
+            <span className="muted" style={{ fontSize: 11 }}>
+              恢复会覆盖当前账号；恢复前会自动备份现有数据。支持本应用导出的 JSON，以及带 snapshot 字段的备份。
+            </span>
           </div>
           {onStartDemo && (
             <div className="field">

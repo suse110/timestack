@@ -803,7 +803,7 @@ function SlotModal({ slotId, legacyMajor }: { slotId: string | null; legacyMajor
   const isNew = !slot;
   const [name, setName] = useState(slot?.name ?? "");
   const [color, setColor] = useState(slot ? { accent: slot.accent, bg: slot.accentBg } : PALETTE[core.slots.length % PALETTE.length]);
-  const [size, setSize] = useState<"normal" | "wide" | "large">(
+  const [size, setSize] = useState<"normal" | "wide" | "tall" | "large">(
     slot?.size ?? (slot?.isMajor && legacyMajor ? "large" : slot?.wide ? "wide" : "normal"),
   );
   const [spread, setSpread] = useState<Slot["spread"]>(slot?.spread ?? "none");
@@ -892,14 +892,14 @@ function SlotModal({ slotId, legacyMajor }: { slotId: string | null; legacyMajor
       <div className="field">
         方块尺寸
         <div className="seg">
-          {([["normal", "标准"], ["wide", "宽版 2×1"], ["large", "大格 2×2"]] as ["normal" | "wide" | "large", string][]).map(
+          {([["normal", "标准"], ["wide", "宽版 2×1"], ["tall", "竖版 1×2"], ["large", "大格 2×2"]] as ["normal" | "wide" | "tall" | "large", string][]).map(
             ([m, label]) => (
               <button
                 key={m}
                 className={size === m ? "on" : ""}
                 onClick={() => setSize(m)}
                 disabled={spread !== "none" && m !== "normal"}
-                title={spread !== "none" ? "拆分展示的方块由拆分方向决定占格" : m === "wide" ? "占 2 列：左边当前事项，右边计划任务" : m === "large" ? "占 2×2 大格" : "普通 1×1"}
+                title={spread !== "none" ? "拆分展示的方块由拆分方向决定占格" : m === "wide" ? "占 2 列：左边当前事项，右边计划任务" : m === "tall" ? "占 2 行：适合任务多的方块" : m === "large" ? "占 2×2 大格" : "普通 1×1"}
               >
                 {label}
               </button>
