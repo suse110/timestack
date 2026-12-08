@@ -4494,3 +4494,42 @@ button.task-est:hover { color: var(--text); }
 .note-row-edit .note-edit-btn { margin-left: auto; }
 .note-edit { flex: 1 1 100%; display: flex; flex-direction: column; gap: 5px; margin-top: 3px; }
 .note-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* ---------- ∞Ô÷˙”Îπÿ”⁄ ---------- */
+.help-tabs {
+  margin: 10px 16px 0;
+  align-self: flex-start;
+}
+.help-about {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.help-about-brand {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.help-about-version {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.help-about-grid {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  font-size: 11.5px;
+}
+.help-about-grid span { color: var(--text-muted); }
+.help-about-grid b { font-weight: 500; font-family: var(--mono); font-size: 11px; }
+.help-about-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
