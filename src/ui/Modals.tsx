@@ -733,7 +733,9 @@ function SlotModal({ slotId }: { slotId: string | null }) {
   const isNew = !slot;
   const [name, setName] = useState(slot?.name ?? "");
   const [color, setColor] = useState(slot ? { accent: slot.accent, bg: slot.accentBg } : PALETTE[core.slots.length % PALETTE.length]);
-  const [major, setMajor] = useState(slot?.isMajor ?? false);
+  const [size, setSize] = useState<"normal" | "wide" | "large">(
+    slot?.isMajor ? "large" : slot?.wide ? "wide" : "normal",
+  );
   const [spread, setSpread] = useState<Slot["spread"]>(slot?.spread ?? "none");
   const [goal, setGoal] = useState(slot?.weeklyGoalMin?.toString() ?? "");
   const [itemsText, setItemsText] = useState(slot ? slot.items.filter((it) => !it.done).map((it) => it.text).join("\n") : "子项 1\n子项 2\n子项 3");
@@ -757,7 +759,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
     }
     const weeklyGoalMin = goal.trim() ? Math.max(1, Number(goal) || 0) : null;
     if (isNew) {
-      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, isMajor: major, spread, weeklyGoalMin });
+      core.addSlot({ name: n, accent: color.accent, accentBg: color.bg, items: lines, isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", spread, weeklyGoalMin });
       ui.toast(`已新增「${n}」`);
     } else {
       // 同名行复用旧对象（保留完成状态以外的信息）；被删掉的行若正在计时/挂起则拒绝保存
@@ -770,7 +772,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
       }
       const next = lines.map((t) => old.get(t) ?? item(t));
       slot!.items = [...next, ...slot!.items.filter((it) => it.done)];
-      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: major, weeklyGoalMin, spread });
+      core.updateSlot(slotId!, { name: n, accent: color.accent, accentBg: color.bg, isMajor: spread === "none" && size === "large", wide: spread === "none" && size === "wide", weeklyGoalMin, spread });
       // 编辑后滚轮停回正在运行的那条；没有运行项则停在原来的位置
       core.syncSlotToItem(slotId!, core.active?.slotId === slotId ? core.active.itemName : next[Math.min(slot!.index, next.length - 1)].text);
       ui.toast(`已更新「${n}」`);
@@ -781,7 +783,7 @@ function SlotModal({ slotId }: { slotId: string | null }) {
   return (
     <Modal
       title={isNew ? "新增方块" : `编辑「${slot!.name}」`}
-      desc="子项每行一条。任何子项都能左滑标记完成，完成的会归档不再显示。"
+      desc="子项每行一条。左滑完成、右滑备注/调时间，具体动作可以在设置里改。"
       saveText={isNew ? "创建" : "保存"}
       onSave={save}
       footer={
@@ -817,10 +819,27 @@ function SlotModal({ slotId }: { slotId: string | null }) {
           ))}
         </div>
       </div>
-      <label className="chk">
-        <input type="checkbox" checked={major} onChange={(e) => setMajor(e.target.checked)} />
-        设为重点方块（「大格混排」布局下占 2×2 大格）
-      </label>
+      <div className="field">
+        方块尺寸
+        <div className="seg">
+          {([["normal", "标准"], ["wide", "宽版 2×1"], ["large", "大格 2×2"]] as ["normal" | "wide" | "large", string][]).map(
+            ([m, label]) => (
+              <button
+                key={m}
+                className={size === m ? "on" : ""}
+                onClick={() => setSize(m)}
+                disabled={spread !== "none" && m !== "normal"}
+                title={spread !== "none" ? "拆分展示的方块由拆分方向决定占格" : m === "wide" ? "占 2 列：左边当前事项，右边计划任务" : m === "large" ? "占 2×2 大格" : "普通 1×1"}
+              >
+                {label}
+              </button>
+            ),
+          )}
+        </div>
+        <span className="muted" style={{ fontSize: 11 }}>
+          {spread !== "none" ? "拆分展示时尺寸由拆分方向决定。" : "宽版适合任务名较长、待办较多的方块。"}
+        </span>
+      </div>
       <div className="field">
         子项拆分展示
         <div className="seg">

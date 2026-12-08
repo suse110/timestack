@@ -2,7 +2,7 @@ import type { MouseEvent } from "react";
 import { dateKey } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, fmtRecur, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
-import { deleteTaskAction, markTaskDoneAction, tapTaskAction } from "../store/actions";
+import { deleteTaskAction, markTaskDoneAction, tapTaskAction, unmarkTaskDoneAction } from "../store/actions";
 import { useCore, useUi, type CtxItem } from "./hooks";
 
 /** 任务行：任务卡用完整版，方块 tile 用简化版。 */
@@ -15,7 +15,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const remindOn = c.taskReminderOn(task);
   const planTime = fmtPlanMin(task.plannedMin);
   const planLabel = !task.plannedDate
-    ? variant === "tile" ? "—" : "排期"
+    ? variant === "tile" ? "排期" : "排期"
     : variant === "tile"
       ? planTime || task.plannedDate.slice(5)
       : `${task.plannedDate === today ? "今天" : task.plannedDate.slice(5)}${planTime ? ` ${planTime}` : ""}`;
@@ -46,91 +46,112 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
     ui.openCtx(e.clientX, e.clientY, task.text, items);
   };
 
-  return (
-    <div className={`task-row${active ? " live" : ""}${variant === "tile" ? " tile-task-row" : ""}`} onContextMenu={ctx}>
-      {variant === "full" && (
-        <select
-          className="task-cat"
-          value={task.categoryId ?? ""}
-          onChange={(e) => c.setTaskCategory(task.id, e.target.value || null)}
-          title="归类到方块"
-        >
-          <option value="">未分类</option>
-          {c.slots.map((s) => (
-            <option key={s.id} value={s.id}>{s.name}</option>
-          ))}
-        </select>
-      )}
+  const setPlan = (e: MouseEvent) => {
+    e.stopPropagation();
+    ui.openPlanTask(task.id);
+  };
 
-      <button className="task-check" title="完成任务" onClick={() => markTaskDoneAction(c, ui, task.id)}>○</button>
+  const check = (
+    <button className="task-check" title="完成任务" onClick={() => markTaskDoneAction(c, ui, task.id)}>○</button>
+  );
 
-      <button
-        className={`task-time${task.plannedDate ? "" : " unplanned"}`}
-        title={task.plannedDate ? "调整日期与时间（可连排多天）" : "安排日期与时间（可连排多天）"}
-        onClick={(e) => {
-          e.stopPropagation();
-          ui.openPlanTask(task.id);
-        }}
-      >
-        {planLabel}
-      </button>
+  const time = (
+    <button
+      className={`task-time${task.plannedDate ? "" : " unplanned"}`}
+      title={task.plannedDate ? "调整日期与时间（可连排多天）" : "安排日期与时间（可连排多天）"}
+      onClick={setPlan}
+    >
+      {planLabel}
+    </button>
+  );
 
-      <button
-        className="task-name"
-        title={active ? "点击停止" : `开始计时：${task.text}`}
-        onClick={() => tapTaskAction(c, ui, task.id)}
-      >
-        {task.text}
-      </button>
+  const name = (
+    <button
+      className="task-name"
+      title={active ? "点击停止" : `开始计时：${task.text}`}
+      onClick={() => tapTaskAction(c, ui, task.id)}
+    >
+      {task.text}
+    </button>
+  );
 
-      {task.estimateMin != null && task.estimateMin > 0 && (
-        variant === "full" ? (
-          <button
-            className="task-est"
-            title="修改估时"
-            onClick={(e) => {
-              e.stopPropagation();
-              ui.openPlanTask(task.id);
-            }}
-          >
+  const estimate = task.estimateMin != null && task.estimateMin > 0
+    ? variant === "full"
+      ? (
+          <button className="task-est" title="修改估时" onClick={setPlan}>
             ~{fmtEstimate(task.estimateMin)}
           </button>
-        ) : (
-          <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
         )
-      )}
-      {variant === "full" && !(task.estimateMin != null && task.estimateMin > 0) && (
-        <button
-          className="task-est empty"
-          title="估算要多久"
-          onClick={(e) => {
-            e.stopPropagation();
-            ui.openPlanTask(task.id);
-          }}
-        >
-          估时
-        </button>
-      )}
+      : <span className="task-est" title="预计耗时">~{fmtEstimate(task.estimateMin)}</span>
+    : variant === "full"
+      ? (
+          <button className="task-est empty" title="估算要多久" onClick={setPlan}>
+            估时
+          </button>
+        )
+      : null;
+
+  const actual = (() => {
+    const spent = c.taskSpentMs(task);
+    if (spent < 60000) return null;
+    const over = task.estimateMin != null && task.estimateMin > 0 && spent > task.estimateMin * 60000;
+    return (
+      <span className={`task-actual${over ? " over" : ""}`} title={over ? "超过预估" : active ? "实际耗时（进行中）" : "实际耗时"}>
+        实际 {fmtActualMs(spent)}
+      </span>
+    );
+  })();
+
+  const remind = remindOn ? <span className="task-remind" title="到点提醒">🔔</span> : null;
+  const overdueBadge = overdue ? <span className="task-overdue" title="已过计划时间">逾期</span> : null;
+  const liveDot = active ? <span className="task-live" title="正在计时">●</span> : null;
+
+  if (variant === "tile") {
+    return (
+      <div className="task-row tile-task-row" onContextMenu={ctx}>
+        {check}
+        {name}
+        <div className="task-meta">
+          {time}
+          {estimate}
+          {actual}
+          {remind}
+          {overdueBadge}
+          {liveDot}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`task-row${active ? " live" : ""}`} onContextMenu={ctx}>
+      <select
+        className="task-cat"
+        value={task.categoryId ?? ""}
+        onChange={(e) => c.setTaskCategory(task.id, e.target.value || null)}
+        title="归类到方块"
+      >
+        <option value="">未分类</option>
+        {c.slots.map((s) => (
+          <option key={s.id} value={s.id}>{s.name}</option>
+        ))}
+      </select>
+
+      {check}
+      {time}
+      {name}
+      {estimate}
       {task.recur && (
         <span className="task-recur" title={fmtRecur(task.recur)}>↻ {fmtRecur(task.recur)}</span>
       )}
-      {remindOn && <span className="task-remind" title="到点提醒">🔔</span>}
-      {overdue && <span className="task-overdue" title="已过计划时间">逾期</span>}
-      {(() => {
-        const actual = c.taskSpentMs(task);
-        if (actual < 60000) return null;
-        const over = task.estimateMin != null && task.estimateMin > 0 && actual > task.estimateMin * 60000;
-        return (
-          <span className={`task-actual${over ? " over" : ""}`} title={over ? "超过预估" : active ? "实际耗时（进行中）" : "实际耗时"}>
-            实际 {fmtActualMs(actual)}
-          </span>
-        );
-      })()}
+      {remind}
+      {overdueBadge}
+      {actual}
 
-      {variant === "full" && !task.plannedDate && (
+      {!task.plannedDate && (
         <button className="task-today" onClick={() => c.planTask(task.id, today, null)}>今天</button>
       )}
-      {variant === "full" && overdue && task.plannedDate && task.plannedDate < today && (
+      {overdue && task.plannedDate && task.plannedDate < today && (
         <button
           className="task-today"
           title="保留原计划时间，移到今天"
@@ -140,11 +161,41 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         </button>
       )}
 
-      {active && <span className="task-live" title="正在计时">●</span>}
+      {liveDot}
 
-      {variant === "full" && task.plannedDate && (
+      {task.plannedDate && (
         <button className="task-remove" title="移出今日计划" onClick={() => c.planTask(task.id, null)}>×</button>
       )}
+    </div>
+  );
+}
+
+/** 已完成行：点 ✓ / 名称 / 恢复都能把任务放回待办。 */
+export function DoneTaskRow({ task, showDate = false }: { task: Task; showDate?: boolean }) {
+  const c = useCore();
+  const ui = useUi();
+  const today = dateKey(Date.now());
+  const doneDay = task.doneAt ? dateKey(task.doneAt) : task.plannedDate;
+  const dateLabel = !doneDay
+    ? ""
+    : doneDay === today
+      ? "今天"
+      : doneDay.slice(5);
+  const planTime = fmtPlanMin(task.plannedMin);
+  const spent = c.taskSpentMs(task);
+  const restore = () => unmarkTaskDoneAction(c, ui, task.id);
+  return (
+    <div className="task-row done done-task-row">
+      <button className="task-check" title="恢复为待办" onClick={restore}>✓</button>
+      <button className="task-name" title={`恢复为待办：${task.text}`} onClick={restore}>
+        {task.text}
+      </button>
+      {showDate && <span className="task-done-date">{dateLabel}{planTime ? ` ${planTime}` : ""}</span>}
+      {task.estimateMin != null && task.estimateMin > 0 && (
+        <span className="task-est">~{fmtEstimate(task.estimateMin)}</span>
+      )}
+      {spent >= 60000 && <span className="task-actual">实际 {fmtActualMs(spent)}</span>}
+      <button className="mini task-restore" onClick={restore}>恢复</button>
     </div>
   );
 }

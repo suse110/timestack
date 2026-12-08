@@ -3,7 +3,7 @@ import type { Task } from "../core/types";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
 import { dateKey } from "../core/format";
 import { useCore, useNow } from "./hooks";
-import { TaskRow } from "./TaskRow";
+import { DoneTaskRow, TaskRow } from "./TaskRow";
 import { PlanView } from "./PlanView";
 
 type Tab = "inbox" | "today" | "plan" | "all";
@@ -22,6 +22,8 @@ export function TaskPanel({
   const nowMs = useNow(30000);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [showDone, setShowDone] = useState(false);
+  const [showDoneAll, setShowDoneAll] = useState(false);
+  const [doneLimit, setDoneLimit] = useState(50);
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
   const [open, setOpen] = useState(variant === "today" || initialTab !== "today");
   // 方块面板里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
@@ -52,6 +54,8 @@ export function TaskPanel({
   const all = c.openTasks();
   const todayCount = planned.length + carried.length;
   const doneToday = c.tasks.filter((t) => t.done && t.plannedDate === date);
+  const doneAll = c.doneTasks();
+  const shownDoneAll = doneAll.slice(0, doneLimit);
   const estimateMin = c.plannedEstimateMin(date);
   const actualMs = c.plannedActualMs(date);
   const isToday = date === todayKey;
@@ -100,7 +104,7 @@ export function TaskPanel({
         </button>
       )}
       {showDone && doneToday.map((t) => (
-        <div key={t.id} className="task-row done"><span>✓</span><span className="task-name">{t.text}</span></div>
+        <DoneTaskRow key={t.id} task={t} />
       ))}
     </>
   ) : empty("今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
@@ -111,7 +115,7 @@ export function TaskPanel({
     todayContent
   ) : tab === "plan" ? (
     <PlanView date={date} />
-  ) : groups.length ? (
+  ) : tab === "all" ? (
     <div className="task-groups">
       {groups.map((g) => (
         <div key={g.key} className="task-group">
@@ -119,6 +123,26 @@ export function TaskPanel({
           {list(g.tasks)}
         </div>
       ))}
+      {doneAll.length > 0 && (
+        <div className="task-done-group">
+          <button className="mini task-done-toggle" onClick={() => setShowDoneAll((v) => !v)}>
+            {showDoneAll ? "收起已完成" : `已完成 ${doneAll.length}`}
+          </button>
+          {showDoneAll && (
+            <>
+              <div className="task-list">
+                {shownDoneAll.map((t) => <DoneTaskRow key={t.id} task={t} showDate />)}
+              </div>
+              {shownDoneAll.length < doneAll.length && (
+                <button className="mini task-done-more" onClick={() => setDoneLimit((n) => n + 50)}>
+                  再显示 50 条
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {!groups.length && !doneAll.length && empty("还没有任务。")}
     </div>
   ) : empty("还没有任务。");
 

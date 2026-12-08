@@ -235,7 +235,9 @@ export class TimeStackCore {
 
   /** 破坏性操作前调用：记快照，8 秒内可 undo() */
   private snapshotUndoable(label: string) {
-    this.undoState = { snap: this.toSnapshot(), label, at: this.now() };
+    // toSnapshot 返回的是活引用；这里必须深拷贝，否则后续 in-place 修改会把快照一起改掉
+    const snap = JSON.parse(JSON.stringify(this.toSnapshot())) as ReturnType<TimeStackCore["toSnapshot"]>;
+    this.undoState = { snap, label, at: this.now() };
   }
 
   /** 当前可撤销的操作；过了窗口返回 null（UI 轮询这个来显示倒计时） */
@@ -297,6 +299,13 @@ export class TimeStackCore {
 
   openTasks(): Task[] {
     return this.tasks.filter((t) => !t.done);
+  }
+
+  /** 已完成任务，按完成时间倒序；没有 doneAt 的旧数据排在后面 */
+  doneTasks(): Task[] {
+    return this.tasks
+      .filter((t) => t.done)
+      .sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0) || b.createdAt - a.createdAt);
   }
 
   inboxTasks(): Task[] {
@@ -622,6 +631,8 @@ export class TimeStackCore {
       delete task.plannedDate;
       delete task.plannedMin;
     }
+    // 改了排期就让到点提醒重新计时，否则提前提醒过再改晚也不会再响
+    delete task.remindedAt;
     this.emit();
     return true;
   }
@@ -644,6 +655,7 @@ export class TimeStackCore {
 
     task.plannedDate = date;
     task.plannedMin = plannedMin;
+    delete task.remindedAt;
     if (base != null) task.estimateMin = base + (rem > 0 ? 1 : 0);
 
     for (let i = 1; i < n; i++) {
@@ -696,6 +708,35 @@ export class TimeStackCore {
         });
       }
     }
+    this.emit();
+    return task;
+  }
+
+  /**
+   * 把误标完成的任务放回待办：保留原日期 / 固定时间 / 估时，不自动重新计时。
+   * 清掉完成时冻结的 actualMs，之后继续计时还能正常累计。
+   */
+  unmarkTaskDone(id: string): Task | null {
+    const task = this.getTask(id);
+    if (!task || !task.done) return null;
+    task.done = false;
+    delete task.doneAt;
+    delete task.actualMs;
+    this.emit();
+    return task;
+  }
+
+  /** 到点提醒延后：固定时间往后推 minutes 分钟，跨午夜时日期一起滚到第二天 */
+  postponeTask(id: string, minutes: number): Task | null {
+    const task = this.getTask(id);
+    if (!task || !task.plannedDate || typeof task.plannedMin !== "number") return null;
+    const mins = Math.max(1, Math.round(minutes));
+    const base = new Date(`${task.plannedDate}T00:00:00`).getTime();
+    if (!Number.isFinite(base)) return null;
+    const next = new Date(base + (task.plannedMin + mins) * MIN);
+    task.plannedDate = dateKey(next.getTime());
+    task.plannedMin = next.getHours() * 60 + next.getMinutes();
+    delete task.remindedAt;
     this.emit();
     return task;
   }
@@ -1232,6 +1273,7 @@ export class TimeStackCore {
     const target = list.find((it) => it.id === itemId);
     if (!target) return null;
     if (list.length <= 1) return null; // 至少留一条可计时的
+    this.snapshotUndoable(`完成子项「${target.text}」`);
     if (this.active && this.active.slotId === slotId && this.active.itemName === target.text) this.tap(slotId);
     target.done = true;
     target.doneAt = this.now();
@@ -1329,13 +1371,14 @@ export class TimeStackCore {
     return true;
   }
 
-  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
+  addSlot(input: { name: string; accent: string; accentBg: string; items?: string[]; isMajor?: boolean; wide?: boolean; spread?: Slot["spread"]; weeklyGoalMin?: number | null }): Slot {
     const slot: Slot = {
       id: uid("slot_"),
       name: input.name.trim() || "新方块",
       accent: input.accent,
       accentBg: input.accentBg,
       isMajor: !!input.isMajor,
+      wide: input.isMajor ? false : !!input.wide,
       weeklyGoalMin: input.weeklyGoalMin ?? null,
       spread: input.spread ?? "none",
       items: (input.items?.length ? input.items : [input.name]).map((text) => ({
@@ -1352,11 +1395,13 @@ export class TimeStackCore {
     return slot;
   }
 
-  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "weeklyGoalMin" | "spread">>) {
+  updateSlot(slotId: string, patch: Partial<Pick<Slot, "name" | "accent" | "accentBg" | "isMajor" | "wide" | "weeklyGoalMin" | "spread">>) {
     const slot = this.getSlot(slotId);
     if (!slot) return;
     const nameChanged = patch.name !== undefined && patch.name.trim() && patch.name.trim() !== slot.name;
     Object.assign(slot, patch, patch.name !== undefined ? { name: patch.name.trim() || slot.name } : {});
+    if (slot.isMajor) slot.wide = false;
+    if (patch.wide) slot.isMajor = false;
     if (nameChanged) {
       if (this.active && this.active.slotId === slotId) this.active.slotName = slot.name;
       for (const e of this.stack) if (e.slotId === slotId) e.slotName = slot.name;

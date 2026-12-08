@@ -154,6 +154,16 @@ export function markTaskDoneAction(core: TimeStackCore, ui: UiApi, taskId: strin
   return task;
 }
 
+/** 已完成 → 待办；保留原排期，不自动开始计时 */
+export function unmarkTaskDoneAction(core: TimeStackCore, ui: UiApi, taskId: string) {
+  const task = core.unmarkTaskDone(taskId);
+  if (task) {
+    sfx.ui();
+    ui.toast(`已恢复为待办：${task.text}`);
+  }
+  return task;
+}
+
 export function deleteTaskAction(core: TimeStackCore, ui: UiApi, taskId: string) {
   const task = core.deleteTask(taskId);
   if (task) {

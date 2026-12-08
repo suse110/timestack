@@ -31,8 +31,7 @@ writeFileSync(
    const ui = new Proxy({ closeModal() {}, go() {} }, { get: (t, k) => t[k] ?? (() => {}) });
    export const cases = {
      App: () => renderToString(createElement(App)),
-     Grid: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: false }))),
-     GridAsym: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { asym: true }))),
+     Grid: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TileGrid, { tileMinWidth: 200, tileSwipe: { left: "complete", right: "note" } }))),
      Today: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TodayView, { dayStart: Date.now() - 86400000, onPrevDay() {}, onNextDay() {} }))),
      Plan: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid" }))),
      PlanGantt: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskPanel, { date: todayKey, variant: "grid", initialTab: "plan" }))),
@@ -43,6 +42,7 @@ writeFileSync(
      TaskRowDone: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_done", text: "已完成的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: true, createdAt: Date.now() } }))),
      TaskRowRepeat: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_rep", text: "每周复盘", categoryId: "dev", plannedDate: todayKey, plannedMin: 600, estimateMin: 60, recur: { kind: "weekly", weekdays: [5] }, done: false, createdAt: Date.now() } }))),
      TaskRowInbox: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_inbox", text: "预约体检", categoryId: null, done: false, createdAt: Date.now() } }))),
+     TaskRowTileLong: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { variant: "tile", task: { id: "tk_tile", text: "把季度评审的所有接口文档和验收标准重新梳理一遍并给出结论", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 90, done: false, createdAt: Date.now() } }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
@@ -107,7 +107,7 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "GridAsym", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowTileLong", "Reports", "MiniBar"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染周列", m.cases.PlanGantt().includes("plan-week") && m.cases.PlanGantt().includes("plan-daycol"), "PlanGantt"],

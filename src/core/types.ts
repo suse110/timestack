@@ -58,8 +58,10 @@ export interface Slot {
   name: string;
   accent: string;
   accentBg: string;
-  /** 「大格混排」布局下占两行 */
+  /** 大格：占 2×2 */
   isMajor: boolean;
+  /** 宽版：占 2 列 × 1 行；与 isMajor 互斥 */
+  wide?: boolean;
   /** 每周目标分钟数，null 表示不设目标 */
   weeklyGoalMin: number | null;
   /** 子项拆分展示：none=单个滚轮方块；h=拆成横排独立方块；v=拆成竖排独立方块 */

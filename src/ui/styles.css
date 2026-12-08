@@ -839,6 +839,26 @@ select {
   overflow: hidden;
   will-change: transform;
 }
+/* 内容区：普通方块竖向（滚轮 + 待办），宽版横向（左边滚轮、右边待办） */
+.tile-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tile-wrap.wide { grid-column: span 2; }
+.tile-wrap.wide .tile-main {
+  flex-direction: row;
+  min-width: 0;
+}
+.tile-wrap.wide .wheel { flex: 1 1 0; min-width: 0; }
+.tile-wrap.wide .tile-tasks {
+  flex: 1.15 1 0;
+  max-height: none;
+  border-top: none;
+  border-left: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  padding: 4px 10px;
+}
 
 /* 宸﹀彸婊戞椂闇插嚭鐨勫簳鑹叉彁绀?*/
 .swipe-bg {
@@ -943,8 +963,8 @@ select {
 .tile-wrap.major .wheel { padding: 0 16px 0 14px; }
 .tile-wrap.major .current { font-size: 21px; }
 .tile-wrap.major .neighbor { font-size: 13px; }
-.tile-wrap.major .tile-tasks { max-height: 124px; padding: 3px 12px; }
-.tile-wrap.major .tile-tasks.open { max-height: 180px; }
+.tile-wrap.major .tile-tasks { max-height: 140px; padding: 3px 12px; }
+.tile-wrap.major .tile-tasks.open { max-height: 220px; }
 .tile-wrap.major .tile-foot { padding: 0 14px 10px; font-size: 12px; }
 
 .tile-head {
@@ -1035,14 +1055,14 @@ select {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   padding: 2px 8px;
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  max-height: 62px;
+  max-height: 82px;
   overflow-y: auto;
   touch-action: pan-y;
 }
-.tile-tasks.open { max-height: 112px; }
+.tile-tasks.open { max-height: 150px; }
 .tile-tasks-empty {
   padding: 3px 0;
   font-size: 10.5px;
@@ -1067,11 +1087,11 @@ select {
   text-overflow: ellipsis;
 }
 @media (max-width: 900px) {
-  .tile-tasks { max-height: 48px; }
+  .tile-tasks { max-height: 64px; }
   .tile-tasks .task-row:nth-child(n + 2) { display: none; }
   .tile-tasks.open .task-row { display: flex; }
-  .tile-tasks.open { max-height: 96px; }
-  .tile-task-row .task-time { display: none; }
+  .tile-tasks.open { max-height: 128px; }
+  .tile-task-row .task-meta { display: none; }
 }
 /* 列表布局（纵链/横铺）：整个方块交给原生滚动 */
 .wheel-track {
@@ -1179,12 +1199,12 @@ select {
 }
 
 .tile-foot {
-  min-height: 20px;
+  min-height: 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  padding: 0 10px 8px;
+  padding: 0 10px 6px;
   font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
@@ -1309,6 +1329,16 @@ select {
   flex-direction: column;
   touch-action: pan-y;
 }
+/* 拆分组也要显示该分类的计划任务；子项区让出高度，任务多时内部滚动 */
+.spread-group.has-tasks .spread-tile { min-height: 0; }
+.spread-tasks {
+  flex-shrink: 0;
+  max-height: 76px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  padding: 2px 10px 4px;
+}
+.sh .spread-tasks { max-height: 58px; }
+.sv .spread-tasks { max-height: 96px; }
 .spread-tile {
   --accent: #666;
   --accent-bg: #222;
@@ -1388,32 +1418,33 @@ body.is-dragging * {
   user-select: none !important;
   -webkit-user-select: none !important;
 }
-/* 拖动手柄：用 CSS 画的 2×3 圆点网格，不依赖字体里的字符 */
+/* 拖动手柄：用 CSS 画的 2×3 圆点网格；命中区放大到 18×18，只有这里能拖动 */
 .grip {
   display: inline-block;
-  width: 8px;
-  height: 13px;
-  margin-right: 6px;
+  width: 18px;
+  height: 18px;
+  margin: -3px 2px -3px -5px;
   flex-shrink: 0;
   cursor: grab;
   user-select: none;
   background-image: radial-gradient(circle, var(--veil-4) 1.2px, transparent 1.6px);
   background-size: 4px 4.5px;
-  background-position: 1px 1px;
+  background-position: 6px 3px;
   background-repeat: repeat;
-  transition: filter 0.15s;
+  transition: filter 0.15s, background-color 0.15s;
+  border-radius: 4px;
 }
 .grip:hover {
   filter: brightness(2.2);
+  background-color: var(--veil-1);
 }
 .grip.sm {
-  width: 6px;
-  height: 11px;
-  margin-right: 5px;
-  margin-left: 0;
+  width: 14px;
+  height: 16px;
+  margin: -2px 3px -2px -2px;
   opacity: 0.55;
   background-size: 3px 3.6px;
-  background-position: 1px 1px;
+  background-position: 4px 3px;
 }
 .spread-tile:hover .grip.sm {
   opacity: 1;
@@ -3665,13 +3696,53 @@ button.task-est:hover { color: var(--text); }
 .task-remove:hover { color: var(--danger); }
 .task-live { flex-shrink: 0; color: var(--run); font-size: 10px; }
 .tile-task-row {
-  min-height: 24px;
-  padding: 1px 0;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 5px;
+  row-gap: 1px;
+  min-height: 0;
+  padding: 3px 0;
+  overflow: hidden;
 }
-.tile-task-row .task-time { width: 42px; min-width: 42px; }
-.tile-task-row .task-name { font-size: 11px; }
-.tile-task-row .task-check { width: 18px; height: 18px; }
+.tile-task-row .task-check { grid-column: 1; grid-row: 1; width: 18px; height: 18px; margin-top: 1px; }
+.tile-task-row .task-name {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.tile-task-row .task-meta {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 6px;
+  min-width: 0;
+  font-size: 9.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.tile-task-row .task-meta .task-time {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 4px;
+  font-size: 9.5px;
+}
+.tile-task-row .task-meta .task-est,
+.tile-task-row .task-meta .task-actual,
+.tile-task-row .task-meta .task-remind,
+.tile-task-row .task-meta .task-overdue,
+.tile-task-row .task-meta .task-live { font-size: 9.5px; }
+.tile-task-row .task-meta .task-overdue { padding: 0 3px; }
 
 /* ---------- 任务卡 ---------- */
 .task-panel {
@@ -4100,3 +4171,94 @@ button.task-est:hover { color: var(--text); }
 }
 .plan-item-meta em { font-style: normal; color: var(--text-muted); }
 .plan-item-meta .warn { color: var(--accent-amber-line); }
+
+/* ---------- ����ɻָ� / �������ѿ� / ����Ԥ�� ---------- */
+.done-task-row { opacity: 0.72; }
+.done-task-row:hover { opacity: 1; }
+.done-task-row .task-name {
+  text-decoration: line-through;
+  text-decoration-color: var(--text-muted);
+  color: var(--text-dim);
+}
+.task-done-date {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.task-restore { flex-shrink: 0; }
+.task-done-group {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.task-done-more { margin-top: 4px; }
+
+.reminder-card {
+  position: fixed;
+  right: 24px;
+  bottom: 72px;
+  z-index: 70;
+  width: min(360px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border: 1px solid var(--accent-amber-line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.32);
+}
+.reminder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-amber-text);
+}
+.reminder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+.reminder-item {
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--well);
+}
+.reminder-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.reminder-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.reminder-meta { margin-top: 2px; font-size: 10px; color: var(--text-dim); }
+.reminder-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+
+.size-preview {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 34px;
+  margin-top: 8px;
+}
+.size-preview i {
+  display: block;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--well);
+}
+.size-preview i.wide {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--well));
+}

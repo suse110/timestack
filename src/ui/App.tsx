@@ -19,9 +19,12 @@ import { saveText } from "./save";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
+import { ReminderCard } from "./ReminderCard";
+import type { Task } from "../core/types";
 import { longPressSlot, markTaskDoneAction, tapItemSlot, tapSlot, tapTaskAction } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
+import { DEFAULT_TILE_SWIPE, TILE_SWIPE_LABELS, type TileSwipeAction, type TileSwipeMap } from "./tileConfig";
 import { PALETTE, item } from "../core/defaults";
 
 type View = "grid" | "today" | "reports";
@@ -67,6 +70,7 @@ function buildTemplateSlots(raw: unknown): Template["slots"] {
       accent: typeof o.accent === "string" ? o.accent : p.accent,
       accentBg: typeof o.accentBg === "string" ? o.accentBg : p.bg,
       isMajor: !!o.isMajor,
+      wide: !o.isMajor && !!o.wide,
       weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
       spread: o.spread === "h" || o.spread === "v" ? o.spread : "none",
       items: (lines.length ? lines : [name]).map((text) => item(text)),
@@ -79,6 +83,10 @@ function buildTemplateSlots(raw: unknown): Template["slots"] {
 interface Settings {
   sound: boolean;
   layout: Layout;
+  /** 方块最小宽度（px）：网格按窗口宽度自动决定列数 */
+  tileMinWidth: number;
+  /** 方块左右滑动作（桌面端） */
+  tileSwipe: TileSwipeMap;
   /** 主题 */
   theme: ThemeName;
   ai: typeof DEFAULT_AI_CONFIG;
@@ -114,6 +122,8 @@ interface Settings {
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
+  tileMinWidth: 200,
+  tileSwipe: { ...DEFAULT_TILE_SWIPE },
   theme: "graphite",
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
@@ -158,6 +168,8 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const [dayStart, setDayStart] = useState(() => startOfDay(Date.now()));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  /** 到点提醒卡里的任务 id（常驻，直到用户处理或手动关掉） */
+  const [reminderIds, setReminderIds] = useState<string[]>([]);
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings(accountId));
@@ -523,6 +535,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               accent: typeof p.accent === "string" ? p.accent : slot.accent,
               accentBg: typeof p.accentBg === "string" ? p.accentBg : slot.accentBg,
               isMajor: !!p.isMajor,
+              wide: !p.isMajor && !!p.wide,
               spread: p.spread === "h" || p.spread === "v" ? p.spread : "none",
               weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
             });
@@ -646,6 +659,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               accent: s.accent,
               accentBg: s.accentBg,
               isMajor: s.isMajor,
+              wide: s.wide,
               spread: s.spread,
               weeklyGoalMin: s.weeklyGoalMin,
               items: core.visibleItems(s).map((it) => it.text),
@@ -700,6 +714,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
               accentBg: typeof p.accentBg === "string" ? p.accentBg : p2.bg,
               items: lines,
               isMajor: !!p.isMajor,
+              wide: !p.isMajor && !!p.wide,
               spread: p.spread === "h" || p.spread === "v" ? p.spread : "none",
               weeklyGoalMin: Number.isFinite(goal) && goal > 0 ? Math.round(goal) : null,
             });
@@ -783,12 +798,16 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
     });
     if (!due.length) return;
     for (const t of due) core.markTaskReminded(t.id, nowMs);
+    // 常驻提醒卡：不自动消失，给延后 / 明天 / 完成留操作时间
+    setReminderIds((prev) => {
+      const add = due.map((t) => t.id).filter((id) => !prev.includes(id));
+      return add.length ? [...prev, ...add] : prev;
+    });
     const label = (t: (typeof due)[number]) => `${fmtPlanMin(t.plannedMin)} ${t.text}`.trim();
     const body =
       due.length === 1
         ? `到点了：${label(due[0])}`
         : `${due.length} 个任务到点：${due.slice(0, 3).map(label).join(" · ")}${due.length > 3 ? " …" : ""}`;
-    ui.toast(body);
     if (!host && "__TAURI_INTERNALS__" in window) {
       void import("@tauri-apps/plugin-notification")
         .then(({ sendNotification }) => sendNotification({ title: "TimeStack · 到点了", body }))
@@ -1007,6 +1026,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
                 accent: sl.accent,
                 accentBg: sl.accentBg,
                 isMajor: sl.isMajor,
+                wide: sl.wide,
                 spread: sl.spread,
                 weeklyGoalMin: sl.weeklyGoalMin,
                 items: sl.items.filter((it) => !it.done).map((it) => it.text),
@@ -1184,6 +1204,9 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
   const todaySegments = core.segments.filter((s) => s.endMs > dayStartNow && s.startMs < dayStartNow + DAY);
   const undoInfo = core.peekUndo();
   const undoLeftSec = undoInfo ? Math.max(0, Math.ceil((8000 - (now - undoInfo.at)) / 1000)) : 0;
+  const reminderTasks = reminderIds
+    .map((id) => core.getTask(id))
+    .filter((t): t is Task => !!t && !t.done);
   const runLabel = active ? (core.stack.length ? `打断 · ${core.stack.length} 项挂起` : `专注中 · ${active.itemName}`) : "空闲";
 
   return (
@@ -1339,6 +1362,13 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
             ⏵ {banner}
           </button>
         )}
+        <ReminderCard
+          items={reminderTasks}
+          now={now}
+          onDismiss={(taskId) =>
+            setReminderIds((prev) => (taskId ? prev.filter((id) => id !== taskId) : []))
+          }
+        />
         {undoLeftSec > 0 && undoInfo && (
           <button
             className="undo-pill"
@@ -1358,7 +1388,7 @@ export function App({ accountId = OWNER_ID, host = false }: { accountId?: string
           {view === "grid" && (
             <div className="grid-view">
               <TaskPanel date={dateKey(now)} variant="grid" />
-              <TileGrid asym={settings.layout === "asym"} />
+              <TileGrid tileMinWidth={settings.tileMinWidth} tileSwipe={settings.tileSwipe} />
             </div>
           )}
           {view === "today" && (
@@ -1808,18 +1838,63 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </label>
           )}
           <div className="field">
-            布局
-            <div className="seg">
-              {(["normal", "asym"] as Layout[]).map((l) => (
-                <button key={l} className={settings.layout === l ? "on" : ""} onClick={() => set({ layout: l })}>
-                  {l === "normal" ? "等大方块" : "大格混排"}
+            方块与布局
+            <div className="seg" style={{ marginBottom: 8 }}>
+              {([[150, "紧凑"], [200, "标准"], [260, "宽松"]] as [number, string][]).map(([w, label]) => (
+                <button key={w} className={settings.tileMinWidth === w ? "on" : ""} onClick={() => set({ tileMinWidth: w })}>
+                  {label}
                 </button>
               ))}
             </div>
+            <div className="row" style={{ alignItems: "center", gap: 10 }}>
+              <input
+                type="range"
+                min={140}
+                max={320}
+                step={10}
+                value={settings.tileMinWidth}
+                onChange={(e) => set({ tileMinWidth: Number(e.target.value) })}
+                style={{ flex: 1, accentColor: "var(--accent)" }}
+              />
+              <span className="mono" style={{ width: 52, textAlign: "right" }}>{settings.tileMinWidth}px</span>
+            </div>
             <span className="muted" style={{ fontSize: 11 }}>
-              {settings.layout === "normal"
-                ? "所有方块同样大小，按窗口宽度自动铺满一行。"
-                : "编辑方块时勾选「重点方块」，它会占据 2×2 的大格。"}
+              当前窗口约 {Math.max(1, Math.floor((window.innerWidth - 48 + 10) / (settings.tileMinWidth + 10)))} 列。
+              方块尺寸（标准 / 宽版 2×1 / 大格 2×2）在「编辑方块」里选。
+            </span>
+            <div className="size-preview" aria-hidden>
+              <i style={{ width: `${Math.round(settings.tileMinWidth / 4)}px` }} />
+              <i style={{ width: `${Math.round(settings.tileMinWidth / 4)}px` }} />
+              <i className="wide" style={{ width: `${Math.round(settings.tileMinWidth / 2)}px` }} />
+              <i style={{ width: `${Math.round(settings.tileMinWidth / 4)}px` }} />
+            </div>
+          </div>
+          <div className="field">
+            方块左右滑
+            {([
+              ["left", "左滑"],
+              ["right", "右滑"],
+            ] as [keyof TileSwipeMap, string][]).map(([side, label]) => (
+              <label key={side} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 4 }}>
+                <span className="muted" style={{ width: 40, flexShrink: 0 }}>{label}</span>
+                <select
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={settings.tileSwipe[side]}
+                  onChange={(e) =>
+                    set({ tileSwipe: { ...settings.tileSwipe, [side]: e.target.value as TileSwipeAction } })
+                  }
+                >
+                  {(Object.keys(TILE_SWIPE_LABELS) as TileSwipeAction[]).map((a) => (
+                    <option key={a} value={a}>
+                      {TILE_SWIPE_LABELS[a]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <span className="muted" style={{ fontSize: 11 }}>
+              只在方块主体上生效；任务行和按钮上的滑动不会触发。
             </span>
           </div>
           <div className="field">

@@ -466,6 +466,51 @@ ct2.load(snapTasks);
 check("任务随快照持久化", ct2.tasks.length === snapTasks.tasks.length && ct2.tasks.every((t) => snapTasks.tasks.some((x) => x.id === t.id)));
 console.log("task crud ok");
 
+// 31a1. 已完成恢复 / 到点延后
+const cu = new m.TimeStackCore(() => clock);
+cu.load(m.emptySnapshot());
+const undoTask = cu.addTask({ text: "误标完成", plannedDate: "2026-12-02", plannedMin: 600, estimateMin: 30 });
+cu.markTaskDone(undoTask.id);
+check("完成后进入已完成", cu.doneTasks().some((t) => t.id === undoTask.id) && cu.openTasks().every((t) => t.id !== undoTask.id));
+const restored = cu.unmarkTaskDone(undoTask.id);
+check(
+  "已完成可恢复为待办且保留排期",
+  !!restored &&
+    restored.done === false &&
+    restored.doneAt === undefined &&
+    restored.actualMs === undefined &&
+    restored.plannedDate === "2026-12-02" &&
+    restored.plannedMin === 600 &&
+    cu.openTasks().some((t) => t.id === undoTask.id),
+);
+const lateTask = cu.addTask({ text: "跨午夜延后", plannedDate: "2026-12-02", plannedMin: 1400 });
+cu.markTaskReminded(lateTask.id, clock);
+const postponed = cu.postponeTask(lateTask.id, 60);
+check(
+  "提醒延后跨午夜滚到第二天",
+  !!postponed &&
+    postponed.plannedDate === "2026-12-03" &&
+    postponed.plannedMin === 20 &&
+    postponed.remindedAt === undefined,
+);
+cu.planTask(lateTask.id, "2026-12-03", 60);
+cu.markTaskReminded(lateTask.id, clock);
+cu.planTask(lateTask.id, "2026-12-03", 120);
+check("改排期会清掉已提醒标记", cu.getTask(lateTask.id).remindedAt === undefined);
+const cu2 = new m.TimeStackCore(() => clock);
+cu2.load(m.emptySnapshot());
+const undoSlot = cu2.slots[0];
+const undoItem = cu2.visibleItems(undoSlot)[0];
+cu2.markItemDone(undoSlot.id, undoItem.id);
+check("子项完成后隐藏", cu2.visibleItems(undoSlot).every((it) => it.id !== undoItem.id));
+const undoLabel = cu2.undo();
+const undoSlotAfter = cu2.getSlot(undoSlot.id);
+check(
+  "子项完成可撤销（快照是深拷贝）",
+  undoLabel !== null && !!undoSlotAfter && cu2.visibleItems(undoSlotAfter).some((it) => it.id === undoItem.id),
+);
+console.log("task done restore / postpone ok");
+
 // 31a2. 估时可单独设置 / 清空，不影响排期
 const ce = new m.TimeStackCore(() => clock);
 ce.load(m.emptySnapshot());

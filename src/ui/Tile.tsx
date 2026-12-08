@@ -1,12 +1,13 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { core } from "../store";
 import { longPressSlot, tapSlot } from "../store/actions";
-import { fmtClock, fmtDur, fmtDurShort } from "../core/format";
+import { fmtDur, fmtDurShort } from "../core/format";
 import { fmtPlanMin } from "../core/plan";
 import { sfx } from "../core/sound";
 import type { Slot } from "../core/types";
 import { useCore, useNow, useUi, type CtxItem } from "./hooks";
 import { TaskRow } from "./TaskRow";
+import { TILE_SWIPE_LABELS, type TileSwipeAction, type TileSwipeMap } from "./tileConfig";
 import {
   FlipAnimator,
   applyAutoScroll,
@@ -22,14 +23,30 @@ const PREVIEW_BOUNCE_MS = 4500;
 const SWIPE_X = 42;
 const SWIPE_Y = 20;
 const DRAG_THRESHOLD = 6;
-const LIFT_HOLD_MS = 240;
 const LONG_PRESS_MS = 680;
-const BREAKOUT_PAD = 20;
-const BREAKOUT_DIST = 108;
-/** 桌面方块拖拽总开关：先禁用（代码保留），避免和左右滑手势冲突 */
-const DRAG_ENABLED = false;
+/** 方块拖拽已重新启用，但只允许从左上角手柄开始 */
+const DRAG_ENABLED = true;
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function swipeLabel(action: TileSwipeAction, text: string, running: boolean): string {
+  switch (action) {
+    case "complete":
+      return `✓ 完成「${text}」`;
+    case "note":
+      return "📝 备注 / 调时间";
+    case "backfill":
+      return "⏪ 调整开始时间";
+    case "prev":
+      return "↑ 上一项";
+    case "next":
+      return "↓ 下一项";
+    case "toggle":
+      return running ? "⏹ 停止" : "▶ 开始";
+    default:
+      return TILE_SWIPE_LABELS[action] ?? "";
+  }
+}
 
 /** 拖拽后短暂抑制 click（防止拖完松手误触发计时） */
 const suppressClick = { v: false };
@@ -73,16 +90,15 @@ interface GestureState {
 const IDLE_G: GestureState = { dx: 0, dy: 0, pressing: false, liftReady: false, swiping: false, swipe: null, animDir: 0 };
 
 /**
- * 单个方块的全部手势 + 随意拖拽接入：
- *  - 头部按下拖动（>6px）：0 延迟拎起整块自由拖动
- *  - 主体按住 ~240ms 轻浮后再拖，或直接往外拖出方块边界：无缝升格为整块自由拖动
+ * 单个方块的全部手势 + 左上角手柄拖拽接入：
+ *  - 左上角手柄按住拖动（>6px）：拎起整块自由拖动
  *  - 主体轻扫上下 / 滚轮：浏览子项（运行中只预览，不切走）
- *  - 主体轻扫左右：右滑备注 / 调时间，左滑标记完成
- *  - 单击（含头部）：开始 / 打断 / 停止 / 确认切换
+ *  - 主体轻扫左右：按设置执行快捷动作（默认右滑备注/调时，左滑完成）
+ *  - 单击：开始 / 打断 / 停止 / 确认切换
  *  - 长按（680ms 不动）：收工清栈 / 出栈 / 编辑
  *  - 右键：完整快捷菜单
  */
-function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>) {
+function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>, tileSwipe: TileSwipeMap) {
   const ui = useUi();
   const ref = useRef<HTMLDivElement>(null);
   const [g, setG] = useState<GestureState>(IDLE_G);
@@ -93,20 +109,15 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
     let pid = -1;
     let x0 = 0;
     let y0 = 0;
-    let rect0: DOMRect | null = null;
-    let onHead = false;
-    let liftReady = false;
+    let onGrip = false;
     let axis: "x" | "y" | null = null;
     let dx = 0;
     let dy = 0;
-    let liftTimer = 0;
     let lpTimer = 0;
     let lastWheel = 0;
 
     const clearTimers = () => {
-      clearTimeout(liftTimer);
       clearTimeout(lpTimer);
-      liftTimer = 0;
       lpTimer = 0;
     };
 
@@ -116,7 +127,6 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       const capId = pid;
       pid = -1;
       axis = null;
-      liftReady = false;
       setG(IDLE_G);
       if (capId !== -1) {
         try {
@@ -135,9 +145,8 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       pid = e.pointerId;
       x0 = e.clientX;
       y0 = e.clientY;
-      rect0 = el.getBoundingClientRect();
-      onHead = !!(e.target as HTMLElement).closest(".tile-head");
-      liftReady = false;
+      // 只有左上角手柄可以拖动整块；其余位置只做点按 / 切换 / 左右滑
+      onGrip = !!(e.target as HTMLElement).closest(".grip");
       axis = null;
       dx = dy = 0;
       try {
@@ -146,27 +155,13 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
         /* ignore */
       }
 
-      if (onHead) {
-        // 头部按下：轻微按压感，移动超 6px 立刻拎起，不移动直接松手则走普通单击
-        setG({ ...IDLE_G, pressing: true });
-        return;
-      }
-
       setG({ ...IDLE_G, pressing: true });
-      if (DRAG_ENABLED) {
-        liftTimer = window.setTimeout(() => {
-          if (pid === e.pointerId && !axis) {
-            liftReady = true;
-            setG({ ...IDLE_G, liftReady: true });
-          }
-        }, LIFT_HOLD_MS);
-      }
+      if (onGrip) return;
 
       lpTimer = window.setTimeout(() => {
         if (pid === e.pointerId && !axis) {
           clearTimers();
           pid = -1;
-          liftReady = false;
           setG(IDLE_G);
           longPressSlot(core, ui, slotId);
         }
@@ -179,32 +174,13 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       dy = e.clientY - y0;
       const dist = Math.hypot(dx, dy);
 
-      // 1. 头部拖动：0 延迟拎起
-      if (onHead) {
+      // 左上角手柄：移动超过阈值才开始拖整块
+      if (onGrip) {
         if (dist >= DRAG_THRESHOLD) promoteToSlotDrag(e);
         return;
       }
 
-      // 2. 主体停顿 240ms 进入轻浮态后一动即拖
-      if (liftReady) {
-        if (dist >= 5) promoteToSlotDrag(e);
-        return;
-      }
-
-      // 3. 主体直接拖出方块边界（或远距离拖拽）：自动升格为整块自由拖拽
-      if (DRAG_ENABLED && rect0) {
-        const outside =
-          e.clientX < rect0.left - BREAKOUT_PAD ||
-          e.clientX > rect0.right + BREAKOUT_PAD ||
-          e.clientY < rect0.top - BREAKOUT_PAD ||
-          e.clientY > rect0.bottom + BREAKOUT_PAD;
-        if (outside || dist >= BREAKOUT_DIST) {
-          promoteToSlotDrag(e);
-          return;
-        }
-      }
-
-      // 4. 方块内部轻扫手势（上下浏览 / 左右快捷操作）
+      // 方块内部轻扫手势（上下浏览 / 左右快捷操作）
       if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
         axis = Math.abs(dy) >= Math.abs(dx) ? "y" : "x";
         clearTimers();
@@ -213,11 +189,13 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       if (axis === "y") {
         setG((s) => ({ ...s, swiping: true, dy: Math.max(-30, Math.min(30, dy * 0.58)) }));
       } else if (axis === "x") {
+        const dir = dx > 14 ? "right" : dx < -14 ? "left" : null;
+        const bound = dir ? tileSwipe[dir] : null;
         setG((s) => ({
           ...s,
           swiping: true,
           dx: Math.max(-68, Math.min(68, dx * 0.55)),
-          swipe: dx > 14 ? "right" : null,
+          swipe: bound && bound !== "none" ? dir : null,
         }));
       }
     };
@@ -228,26 +206,56 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       else setG(IDLE_G);
     };
 
-    const finish = (e: PointerEvent, cancelled: boolean) => {
-      if (e.pointerId !== pid) return;
-      pid = -1;
-      clearTimers();
-      const a = axis;
-      liftReady = false;
-      setG((s) => ({ ...IDLE_G, animDir: s.animDir }));
-      if (cancelled || suppressClick.v) return;
-      if (a === "y") {
-        if (Math.abs(dy) >= SWIPE_Y) browse(dy < 0 ? 1 : -1);
-      } else if (a === "x") {
-        if (dx >= SWIPE_X) {
-          sfx.ui();
+    const runSwipe = (dir: "left" | "right") => {
+      const action: TileSwipeAction = tileSwipe[dir];
+      if (action === "none") return;
+      sfx.ui();
+      switch (action) {
+        case "complete": {
+          const done = core.markCurrentDone(slotId);
+          if (done) ui.toast(`已完成「${done.text}」，8 秒内可撤销`);
+          else ui.toast("没有可完成的子项");
+          break;
+        }
+        case "note":
           if (core.active?.slotId === slotId) ui.openBackfill();
           else {
             const last = [...core.segments].reverse().find((r) => r.slotId === slotId);
             if (last) ui.openNote(last.id);
             else ui.toast("这个方块还没有记录");
           }
-        }
+          break;
+        case "backfill":
+          if (core.active?.slotId === slotId) ui.openBackfill();
+          else ui.startWithBackfill(slotId);
+          break;
+        case "prev":
+          browse(-1);
+          break;
+        case "next":
+          browse(1);
+          break;
+        case "toggle":
+          tapSlot(core, ui, slotId);
+          break;
+        default:
+          break;
+      }
+    };
+
+    const finish = (e: PointerEvent, cancelled: boolean) => {
+      if (e.pointerId !== pid) return;
+      pid = -1;
+      clearTimers();
+      const a = axis;
+      setG((s) => ({ ...IDLE_G, animDir: s.animDir }));
+      if (onGrip) return;
+      if (cancelled || suppressClick.v) return;
+      if (a === "y") {
+        if (Math.abs(dy) >= SWIPE_Y) browse(dy < 0 ? 1 : -1);
+      } else if (a === "x") {
+        if (dx >= SWIPE_X) runSwipe("right");
+        else if (dx <= -SWIPE_X) runSwipe("left");
       } else {
         tapSlot(core, ui, slotId);
       }
@@ -347,18 +355,18 @@ function useGestures(slotId: string, dragRef: React.MutableRefObject<DragBridge>
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("contextmenu", ctx);
     };
-  }, [slotId, ui, dragRef]);
+  }, [slotId, ui, dragRef, tileSwipe]);
 
   return { ref, ...g };
 }
 
-export const Tile = memo(function Tile({ slotId, asym }: { slotId: string; asym: boolean }) {
+export const Tile = memo(function Tile({ slotId, tileSwipe }: { slotId: string; tileSwipe: TileSwipeMap }) {
   const slot = useCore().getSlot(slotId);
   if (!slot) return null;
-  return <TileBody slot={slot} asym={asym} />;
+  return <TileBody slot={slot} tileSwipe={tileSwipe} />;
 });
 
-function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
+function TileBody({ slot, tileSwipe }: { slot: Slot; tileSwipe: TileSwipeMap }) {
   const slotId = slot.id;
   /** 方块编号按 core.slots 当前顺序派生（不写入数据），加任务时可用「编号 任务」直达 */
   const slotNo = core.slots.findIndex((s) => s.id === slotId) + 1;
@@ -367,7 +375,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
   const drag = useContext(DragContext);
   const dragRef = useRef(drag);
   dragRef.current = drag;
-  const g = useGestures(slotId, dragRef);
+  const g = useGestures(slotId, dragRef, tileSwipe);
   const [tasksExpanded, setTasksExpanded] = useState(false);
   const tasks = core.tileTasks(slot.id);
   const futureTasks = core.futureTasksForCategory(slot.id);
@@ -400,7 +408,7 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
     return () => clearTimeout(t);
   }, [previewing, idx, slotId]);
 
-  let foot: ReactNode;
+  let foot: ReactNode = null;
   if (previewing && previewStackIdx >= 0)
     foot = (
       <button className="act" onClick={() => core.resumeStackAt(previewStackIdx)}>
@@ -418,15 +426,14 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
         </button>
       </>
     );
-  else if (running && core.stack.length > 0) foot = <span>再按返回「{core.stack[core.stack.length - 1].itemName}」</span>;
-  else if (running && active!.accumulatedMs > 0) foot = <span>{fmtClock(active!.startMs)} 弹栈续计 · 右滑备注</span>;
-  else if (running) foot = <span>{fmtClock(active!.startMs)} 开始 · 右滑备注</span>;
-  else if (suspended) foot = <span>点按恢复 · 长按出栈</span>;
-  else foot = <span>↕ 切项 · 右滑备注</span>;
+
+  const swipeText = g.swipe ? swipeLabel(tileSwipe[g.swipe], cur?.text ?? "", running) : "";
+  const hasFoot = !!foot || slotTotal > 0;
 
   const wrapCls = [
     "tile-wrap",
-    asym && slot.isMajor && "major",
+    slot.isMajor && "major",
+    !slot.isMajor && slot.wide && "wide",
     isSource && "is-dragging-source",
     isAbsorb && "is-drop-absorb",
     justReceived && "just-received",
@@ -454,12 +461,16 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
       style={{
         ["--accent" as string]: slot.accent,
         ["--accent-bg" as string]: slot.accentBg,
-        ...(asym && slot.isMajor ? { gridColumn: "span 2", gridRow: "span 2" } : {}),
+        ...(slot.isMajor
+          ? { gridColumn: "span 2", gridRow: "span 2" }
+          : slot.wide
+            ? { gridColumn: "span 2" }
+            : {}),
       }}
     >
-      <div className={`swipe-bg ${g.swipe === "right" ? "right" : ""}`}>
-        <span>📝 备注 / 调时间</span>
-        <span />
+      <div className={`swipe-bg ${g.swipe ?? ""}`}>
+        <span>{g.swipe === "right" ? swipeText : ""}</span>
+        <span>{g.swipe === "left" ? swipeText : ""}</span>
       </div>
       <div
         ref={g.ref}
@@ -474,8 +485,8 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
           ui.openSlotEditor(slotId);
         }}
       >
-        <div className="tile-head" title="单击开始计时">
-          <i className="grip" />
+        <div className="tile-head" title="单击开始计时；左上角手柄拖动排序">
+          <i className="grip" title="按住拖动方块" />
           <span className="tile-cat">
             <span className="tile-no" title={`${slotNo} 号方块 · 加任务时输入「${slotNo} 任务名」`}>
               {slotNo}
@@ -504,7 +515,8 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
             )}
           </span>
         </div>
-        <div className="wheel">
+        <div className="tile-main">
+          <div className="wheel">
           <div
             key={idx}
             className={`wheel-track wheel-anim ${g.animDir < 0 ? "down" : ""}${g.swiping ? " no-anim" : ""}`}
@@ -545,11 +557,14 @@ function TileBody({ slot, asym }: { slot: Slot; asym: boolean }) {
               </span>
             )}
           </div>
-        )}
-        <div className={`tile-foot ${previewing ? "preview" : ""}`}>
-          {foot}
-          {!previewing && slotTotal > 0 && <span className="foot-right">{fmtDur(slotTotal)}</span>}
+          )}
         </div>
+        {hasFoot && (
+          <div className={`tile-foot ${previewing ? "preview" : ""}`}>
+            {foot}
+            {!previewing && slotTotal > 0 && <span className="foot-right">{fmtDur(slotTotal)}</span>}
+          </div>
+        )}
         {slot.weeklyGoalMin && (
           <div className="goal-bar">
             <i style={{ width: `${goalPct}%` }} />
@@ -576,7 +591,7 @@ function startOfToday(ms: number): number {
 
 /**
  * 拆分组：把一个方块的子项拆成独立的小方块，横排（h）或竖排（v）摆在网格里。
- * 组头 0 延迟拖动整组排序；小方块 0 延迟组内重排、跨组精准插入、或拖进折叠方块吸入。
+ * 组头左上角手柄拖动整组排序；小方块左上角手柄组内重排、跨组精准插入、或拖进折叠方块吸入。
  */
 export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   const ui = useUi();
@@ -584,6 +599,7 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   const now = useNow();
   const drag = useContext(DragContext);
   const items = core.visibleItems(slot);
+  const tasks = core.tileTasks(slot.id);
   const running = core.active?.slotId === slot.id;
   const activeName = running ? core.active!.itemName : null;
   const elapsed = running ? now - core.active!.startMs : 0;
@@ -620,6 +636,7 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
   const groupCls = [
     "spread-group",
     dir === "h" ? "sh" : "sv",
+    tasks.length > 0 && "has-tasks",
     isSource && "is-dragging-source",
     isDropActive && "is-drop-group-active",
   ]
@@ -659,7 +676,7 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
           ]);
         }}
       >
-        <i className="grip" />
+        <i className="grip" title="按住拖动整组" />
         <i className="spread-strip" />
         <span className="spread-name">
           <span className="tile-no" title={`${slotNo} 号方块 · 加任务时输入「${slotNo} 任务名」`}>
@@ -696,8 +713,8 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
               data-item-id={it.id}
               data-item-idx={i}
               data-flip-id={`item:${it.id}`}
-              onClick={() => {
-                if (suppressClick.v) return;
+              onClick={(e) => {
+                if (suppressClick.v || (e.target as HTMLElement).closest(".grip")) return;
                 tapItem(i);
               }}
               onContextMenu={(e) => itemCtx(e, i)}
@@ -723,6 +740,13 @@ export function SpreadGroup({ slot, dir }: { slot: Slot; dir: "h" | "v" }) {
         })}
         {items.length === 0 && <span className="muted pad">没有子项</span>}
       </div>
+      {tasks.length > 0 && (
+        <div className="tile-tasks spread-tasks">
+          {tasks.map((t) => (
+            <TaskRow key={t.id} task={t} variant="tile" />
+          ))}
+        </div>
+      )}
       {slot.weeklyGoalMin && (
         <div className="goal-bar">
           <i style={{ width: `${goalPct}%` }} />
@@ -778,7 +802,7 @@ function shortRejectBadge(code: "running" | "missing" | "duplicate" | "last_item
   return "不可移入";
 }
 
-export function TileGrid({ asym }: { asym: boolean }) {
+export function TileGrid({ tileMinWidth, tileSwipe }: { tileMinWidth: number; tileSwipe: TileSwipeMap }) {
   const ui = useUi();
   const uiRef = useRef(ui);
   uiRef.current = ui;
@@ -808,7 +832,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
     const active = sessionRef.current;
     const skipId = active ? (active.kind === "slot" ? `slot:${active.slotId}` : `item:${active.itemId}`) : null;
     flipRef.current?.play(gridRef.current, skipId);
-  }, [layoutSig, asym]);
+  }, [layoutSig]);
 
   useEffect(() => {
     return () => {
@@ -1127,7 +1151,9 @@ export function TileGrid({ asym }: { asym: boolean }) {
       if (!DRAG_ENABLED) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const target = e.target as HTMLElement;
-      // 拆分组组头 → 0 延迟整组拖拽
+      // 只有每个方块/组/子项左上角的手柄可以开始拖动
+      if (!target.closest(".grip")) return;
+      // 拆分组组头 → 整组拖拽
       const sHead = target.closest(".spread-head") as HTMLElement | null;
       if (sHead) {
         const group = sHead.closest(".spread-group[data-slot-id]") as HTMLElement | null;
@@ -1206,6 +1232,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
       <div
         ref={gridRef}
         className={"tile-grid" + (DRAG_ENABLED ? "" : " drag-disabled")}
+        style={{ ["--tile-w" as string]: `${Math.max(120, Math.min(360, tileMinWidth))}px` }}
         onContextMenu={(e) => {
           const el = e.target as HTMLElement;
           if (el.closest(".tile") || el.closest(".spread-head") || el.closest(".spread-tile")) return;
@@ -1221,7 +1248,7 @@ export function TileGrid({ asym }: { asym: boolean }) {
           s.spread === "h" || s.spread === "v" ? (
             <SpreadGroup key={s.id} slot={s} dir={s.spread} />
           ) : (
-            <Tile key={s.id} slotId={s.id} asym={asym} />
+            <Tile key={s.id} slotId={s.id} tileSwipe={tileSwipe} />
           ),
         )}
       </div>
