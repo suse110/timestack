@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { clipRestToWorkWindows } from "../core/workTime";
@@ -68,17 +68,33 @@ export function Reports({ accountId }: { accountId: string }) {
   })();
 
   const sliceEnd = Math.min(range.endMs, now + 1);
-  const segments = core.allSegmentsInRange(range.startMs, sliceEnd);
-  const statSegments = clipRestToWorkWindows(segments, range.startMs, sliceEnd);
-  const report = buildRangeReport(segments, core.slots, range.startMs, sliceEnd, core.stack.length);
-  const insight = buildInterruptInsight(statSegments, core.slots, range.startMs, sliceEnd, core.stack.length);
+  const version = core.getVersion();
+  const segments = useMemo(
+    () => core.allSegmentsInRange(range.startMs, sliceEnd),
+    [core, range.startMs, sliceEnd, version],
+  );
+  const statSegments = useMemo(
+    () => clipRestToWorkWindows(segments, range.startMs, sliceEnd),
+    [segments, range.startMs, sliceEnd],
+  );
+  const report = useMemo(
+    () => buildRangeReport(segments, core.slots, range.startMs, sliceEnd, core.stack.length),
+    [segments, core, range.startMs, sliceEnd, version],
+  );
+  const insight = useMemo(
+    () => buildInterruptInsight(statSegments, core.slots, range.startMs, sliceEnd, core.stack.length),
+    [statSegments, core, range.startMs, sliceEnd, version],
+  );
   const maxDay = Math.max(1, ...report.days.map((d) => d.totalMs));
   const isYear = mode === "year";
   const kw = search.trim();
   const noun = MODE_LABEL[mode];
   const planStart = dateKey(range.startMs);
   const planEnd = dateKey(Math.max(range.startMs, range.endMs - 1));
-  const plan = core.planSummary(planStart, planEnd);
+  const plan = useMemo(
+    () => core.planSummary(planStart, planEnd),
+    [core, planStart, planEnd, version],
+  );
   const planDeviation =
     plan.deviation == null ? "" : `${plan.deviation >= 0 ? "+" : ""}${Math.round(plan.deviation * 100)}%`;
   /** 日报三行以内：完成数 / 预计与实际 / 超时与偏差 */

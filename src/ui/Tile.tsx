@@ -555,12 +555,25 @@ function TileBody({ slot, tileSwipe, legacyMajor }: { slot: Slot; tileSwipe: Til
               </button>
             )}
             {futureTasks.length > 0 && (
-              <span
+              <button
                 className="tile-future"
-                title={futureTasks.map((t) => `${t.plannedDate}${t.plannedMin != null ? ` ${fmtPlanMin(t.plannedMin)}` : ""} ${t.text}`).join("\n")}
+                title="查看未来计划"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const shown = futureTasks.slice(0, 12);
+                  ui.openCtx(e.clientX, e.clientY, `${slot.name} · 未来计划`, [
+                    ...shown.map((t) => ({
+                      label: `${t.plannedDate?.slice(5) ?? ""} ${fmtPlanMin(t.plannedMin)} ${t.text}`.trim(),
+                      fn: () => ui.openPlanTask(t.id),
+                    })),
+                    ...(futureTasks.length > shown.length
+                      ? [{ label: `…还有 ${futureTasks.length - shown.length} 项`, fn: () => {} }]
+                      : []),
+                  ]);
+                }}
               >
                 未来 {futureTasks.length} 项计划
-              </span>
+              </button>
             )}
           </div>
           )}
