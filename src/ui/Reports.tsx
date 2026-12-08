@@ -265,17 +265,17 @@ export function Reports({ accountId }: { accountId: string }) {
 
       <div className="kpi-row">
         <div className="kpi">
-          <div className="kpi-label">{noun}总记录</div>
+          <div className="kpi-label">⏱ {noun}总记录</div>
           <div className="kpi-val">{fmtDur(report.totalMs)}</div>
           <div className="kpi-sub">共 {segments.length} 段</div>
         </div>
         <div className="kpi">
-          <div className="kpi-label">最长连续专注</div>
+          <div className="kpi-label">🎯 最长连续专注</div>
           <div className="kpi-val">{fmtDur(report.maxFocusMs)}</div>
           <div className="kpi-sub">不含休息类方块</div>
         </div>
         <div className="kpi">
-          <div className="kpi-label">被打断次数</div>
+          <div className="kpi-label">⏸ 被打断次数</div>
           <div className={`kpi-val ${report.interruptCount >= 5 ? "warn" : ""}`}>{report.interruptCount} 次</div>
           <div className="kpi-sub">{core.stack.length ? `当前挂起 ${core.stack.length} 项` : "当前无挂起"}</div>
         </div>
@@ -285,7 +285,7 @@ export function Reports({ accountId }: { accountId: string }) {
         {plan.planned > 0 && (
           <div className="box wide plan-audit">
             <div className="box-title">
-              <span>计划 vs 实际</span>
+              <span>📋 计划 vs 实际</span>
               <span className="muted">按计划日期统计 · {planStart}{planStart !== planEnd ? ` ~ ${planEnd}` : ""}</span>
             </div>
             <div className="kpi-row four">
@@ -323,7 +323,7 @@ export function Reports({ accountId }: { accountId: string }) {
         )}
         <div className="box wide">
           <div className="box-title">
-            <span>打断复盘</span>
+            <span>🧭 打断复盘</span>
             <span className="muted">完整打断 = 被打断后区间内还回去过；占用 = 打断段时长合计</span>
           </div>
           {!insight.events.length ? (
@@ -442,7 +442,7 @@ export function Reports({ accountId }: { accountId: string }) {
 
         <div className="box">
           <div className="box-title">
-            <span>分类投入分布</span>
+            <span>📊 分类投入分布</span>
             <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
           </div>
           {report.slotTotals.map((s) => (
@@ -463,15 +463,56 @@ export function Reports({ accountId }: { accountId: string }) {
 
         <div className="box">
           <div className="box-title">
-            <span>流水 / 日报草稿</span>
-            <span className="muted">简洁版，详细版用「导出 MD」</span>
+            <span>📝 工作摘要</span>
+            <span className="muted">给日报用的精简版；Markdown 源码收在下面</span>
           </div>
-          <pre className="report-pre">{md}</pre>
+          <div className="report-summary-kpis">
+            <div className="report-summary-kpi">
+              <span className="report-kpi-ico">⏱</span>
+              <span className="report-kpi-label">{noun}总记录</span>
+              <b>{fmtDur(report.totalMs)}</b>
+            </div>
+            <div className="report-summary-kpi">
+              <span className="report-kpi-ico">🎯</span>
+              <span className="report-kpi-label">最长连续专注</span>
+              <b>{fmtDur(report.maxFocusMs)}</b>
+            </div>
+            <div className="report-summary-kpi">
+              <span className="report-kpi-ico">⏸</span>
+              <span className="report-kpi-label">被打断</span>
+              <b>{report.interruptCount} 次</b>
+            </div>
+            {plan.planned > 0 && (
+              <div className="report-summary-kpi">
+                <span className="report-kpi-ico">✅</span>
+                <span className="report-kpi-label">计划完成</span>
+                <b>{plan.done}/{plan.planned}</b>
+              </div>
+            )}
+          </div>
+          <div className="report-items">
+            {report.items.slice(0, 6).map((it) => (
+              <div className="report-item-row" key={it.slotId + "|" + it.itemName}>
+                <i style={{ background: core.getSlot(it.slotId)?.accent ?? "var(--text-dim)" }} />
+                <span className="report-item-name" title={it.itemName}>{it.itemName}</span>
+                <span className="report-item-cat">{it.slotName}</span>
+                <span className="report-item-dur">
+                  {fmtDur(it.totalMs)}
+                  {it.interrupts > 0 ? ` · 打断 ${it.interrupts}` : ""}
+                </span>
+              </div>
+            ))}
+            {!report.items.length && <div className="muted pad">这段时间还没有记录</div>}
+          </div>
+          <details className="report-md">
+            <summary>查看 Markdown 源码（导出 / 复制用）</summary>
+            <pre className="report-pre">{md}</pre>
+          </details>
         </div>
 
         <div className="box wide">
           <div className="box-title">
-            <span>{isYear ? "年度热力图" : "每日投入"}</span>
+            <span>🗓 {isYear ? "年度热力图" : "每日投入"}</span>
             <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天可跳到那一天的「今天做了什么」"}</span>
           </div>
           {isYear ? (
