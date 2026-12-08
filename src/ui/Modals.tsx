@@ -157,7 +157,8 @@ function PlanModal({ taskId }: { taskId: string }) {
   const today = dateKey(Date.now());
   const [date, setDate] = useState(task?.plannedDate ?? "");
   const [estimate, setEstimate] = useState(task?.estimateMin ? fmtEstimate(task.estimateMin) : "");
-  const [fixed, setFixed] = useState(task?.plannedMin != null);
+  // 固定时间一律默认不勾：排期默认只到天，只有会议 / 约好的事才手动勾上
+  const [fixed, setFixed] = useState(false);
   const [time, setTime] = useState(task?.plannedMin != null ? fmtPlanMin(task.plannedMin) : "09:00");
   const [days, setDays] = useState("1");
   if (!task) return null;
@@ -286,6 +287,11 @@ function PlanModal({ taskId }: { taskId: string }) {
           />
           固定时间（只有会议 / 约好的事才需要）
         </label>
+      )}
+      {date && task.plannedMin != null && !fixed && (
+        <div className="muted" style={{ fontSize: 11 }}>
+          这条原本固定在 {fmtPlanMin(task.plannedMin)}；不勾选并保存会改成只按天排。
+        </div>
       )}
       {date && fixed && (
         <div className="field">

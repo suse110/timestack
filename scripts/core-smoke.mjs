@@ -290,6 +290,26 @@ check("部分重叠被截短", up2.endMs === clock - 30 * MIN && !!studyClip && 
 // 时长不足一分钟 → 拒绝
 check("不足一分钟的修改被拒绝", c10.updateSegment(target10.id, { startMs: clock - 60 * MIN, endMs: clock - 60 * MIN + 30000 }) === null);
 
+// 22b. 拖动结束时间：碰到下一段就让它跟着变短，区间永不重叠
+const cs = new m.TimeStackCore(() => clock);
+cs.load(m.emptySnapshot());
+const segS1 = cs.insertSegment({ startMs: clock - 60 * MIN, endMs: clock - 30 * MIN, slotId: "dev", itemName: "甲" });
+const segS2 = cs.insertSegment({ startMs: clock - 30 * MIN, endMs: clock, slotId: "study", itemName: "乙" });
+const endS1 = cs.setEnd(segS1.id, clock - 10 * MIN);
+check(
+  "拖动结束时间：相邻段变短且不重叠",
+  endS1.endMs === clock - 10 * MIN && segS2.startMs === clock - 10 * MIN && segS2.endMs === clock,
+);
+const capS1 = cs.setEnd(segS1.id, clock + 30 * MIN);
+check(
+  "最多长到相邻段结束前 1 分钟",
+  capS1.endMs === clock - MIN && segS2.startMs === clock - MIN && segS2.endMs - segS2.startMs === MIN,
+);
+check(
+  "所有片段仍按起点有序且不重叠",
+  cs.segments.every((r, i) => i === 0 || cs.segments[i - 1].endMs <= r.startMs),
+);
+
 // 23. 穿过段一分为二：短段扩到长段中间，长段从两侧截开（同 session）
 const c11 = new m.TimeStackCore(() => clock);
 c11.load(m.emptySnapshot());

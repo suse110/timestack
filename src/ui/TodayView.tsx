@@ -399,22 +399,26 @@ function SegmentRow({ seg, color, slotLabel, flash }: { seg: Segment; color: str
           className="seg-handle"
           title="上下拖动调整结束时间（8px = 1 分钟）"
           onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
+            const handle = e.currentTarget;
+            handle.setPointerCapture(e.pointerId);
             const y0 = e.clientY;
             const orig = seg.endMs - seg.startMs;
             setDrag(orig);
+            let firstMove = true;
             const move = (ev: PointerEvent) => {
               const next = Math.max(60000, orig + Math.round((ev.clientY - y0) / 8) * 60000);
-              setDrag(next);
-              core.setEnd(seg.id, seg.startMs + next);
+              // 第一帧记撤销快照，后面连续拖动不再覆盖，撤销可一次回到拖动前
+              const rec = core.setEnd(seg.id, seg.startMs + next, firstMove);
+              firstMove = false;
+              setDrag(rec ? rec.endMs - seg.startMs : next);
             };
             const up = () => {
               setDrag(null);
-              e.currentTarget.removeEventListener("pointermove", move);
-              e.currentTarget.removeEventListener("pointerup", up);
+              handle.removeEventListener("pointermove", move);
+              handle.removeEventListener("pointerup", up);
             };
-            e.currentTarget.addEventListener("pointermove", move);
-            e.currentTarget.addEventListener("pointerup", up);
+            handle.addEventListener("pointermove", move);
+            handle.addEventListener("pointerup", up);
           }}
         />
       )}

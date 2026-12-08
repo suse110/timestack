@@ -1687,12 +1687,32 @@ export class TimeStackCore {
     return rec;
   }
 
-  setEnd(segId: string, endMs: number) {
+  /**
+   * 调整结束时间：只动这一段，但碰到后面的片段时把它的起点一起推后（它跟着变短），
+   * 保证区间永不重叠；后面的片段至少留 1 分钟，因此本段最多长到它结束前 1 分钟。
+   * 正在计时的那段不能被压缩，最多贴到它的起点。
+   * 拖动过程中传 recordUndo = false，只在第一帧记一次撤销快照。
+   */
+  setEnd(segId: string, endMs: number, recordUndo = true): Segment | null {
     const rec = this.segments.find((r) => r.id === segId);
-    if (!rec) return;
-    this.snapshotUndoable("调整结束时间");
-    rec.endMs = Math.max(rec.startMs + MIN, endMs);
+    if (!rec) return null;
+    if (recordUndo) this.snapshotUndoable("调整结束时间");
+    let end = Math.max(rec.startMs + MIN, Math.round(endMs));
+    if (this.active && this.active.startMs > rec.startMs) {
+      end = Math.min(end, Math.max(rec.startMs + MIN, this.active.startMs));
+    }
+    // 后面最近的一段：本段变长时推后它的起点（它少掉同样的时长）
+    const next = this.segments
+      .filter((r) => r !== rec && r.startMs > rec.startMs)
+      .sort((a, b) => a.startMs - b.startMs)[0];
+    if (next && end > next.startMs) {
+      end = Math.min(end, Math.max(next.startMs, next.endMs - MIN));
+      if (end > next.startMs) next.startMs = end;
+    }
+    rec.endMs = end;
+    this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
+    return rec;
   }
 
   /**
