@@ -9,7 +9,7 @@ import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 import { saveText } from "./save";
 import { AttachmentGallery } from "./attachments";
-import { OWNER_ID } from "../account";
+import { OWNER_ID, isTauri } from "../account";
 import { UNCATEGORIZED_ID, type Segment } from "../core/types";
 
 type InsightTab = "overview" | "items" | "notes" | "program";
@@ -116,6 +116,48 @@ export function Reports({ accountId }: { accountId: string }) {
     void saveText(name, content, mime)
       .then((path) => ui.toast(path ? `已导出到 ${path}` : "已开始下载"))
       .catch((err) => ui.toast(`导出失败：${err}`));
+  };
+
+  const backupAll = async () => {
+    const snap = core.toSnapshot();
+    const stem = `timestack-backup-${dateKey(Date.now())}`;
+    if (isTauri() && accountId !== "demo") {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const path = await invoke<string>("export_backup_zip", {
+        accountId,
+        snapshot: snap,
+        name: `${stem}.zip`,
+      });
+      ui.toast(`已备份到 ${path}`);
+      return;
+    }
+    const path = await saveText(`${stem}.json`, JSON.stringify(snap, null, 2), "application/json");
+    ui.toast(path ? `已备份到 ${path}` : "已开始下载");
+  };
+
+  const clearAll = () => {
+    if (!window.confirm(`将清空全部记录（共 ${core.segments.length} 段），当前计时与挂起栈也会停止。\n建议先备份。\n8 秒内可撤销，确认继续？`)) return;
+    if (!window.confirm("再确认一次：真的清空全部记录？")) return;
+    core.clearAll();
+    ui.toast("已清空全部记录，8 秒内可撤销");
+  };
+
+  const openExportMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    ui.openCtx(Math.max(8, r.right - 220), r.bottom + 4, "导出", [
+      { label: "📋 复制 Markdown", fn: () => copy(md) },
+      { label: "↧ 导出 Markdown（含备注）", fn: () => exportFile(`timestack-${dateKey(range.startMs)}.md`, fullMd, "text/markdown") },
+      { label: "↧ 导出 CSV（Excel）", fn: () => exportFile(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv") },
+    ]);
+  };
+
+  const openMoreMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    ui.openCtx(Math.max(8, r.right - 220), r.bottom + 4, "更多", [
+      { label: "⟳ 备份全部数据", fn: () => void backupAll().catch((err) => ui.toast(`备份失败：${err}`)) },
+      "sep" as const,
+      { label: "🗑 清空全部记录", danger: true, fn: clearAll },
+    ]);
   };
 
   /** 当前区间的纯文本汇总，适合直接贴到日报 / 站会记录 */
@@ -318,36 +360,11 @@ export function Reports({ accountId }: { accountId: string }) {
           {dateKey(range.startMs)} ~ {dateKey(range.endMs - 1)}
         </span>
         <span className="spacer" />
-        <button
-          className="mini"
-          onClick={() => {
-            void navigator.clipboard.writeText(md);
-            ui.toast("已复制 Markdown 日报草稿");
-          }}
-        >
-          复制 Markdown
+        <button className="mini" onClick={openExportMenu} title="复制或导出当前范围">
+          导出 ▾
         </button>
-        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.md`, fullMd, "text/markdown")} title="含备注流水的详细版">
-          导出 MD
-        </button>
-        <button className="mini" onClick={() => exportFile(`timestack-${dateKey(range.startMs)}.csv`, toCsv(segments), "text/csv")} title="Excel 可直接打开">
-          导出 CSV
-        </button>
-        <button className="mini" onClick={() => exportFile(`timestack-backup-${dateKey(Date.now())}.json`, JSON.stringify(core.toSnapshot(), null, 2), "application/json")} title="全部数据的备份">
-          备份 JSON
-        </button>
-        <button
-          className="mini danger"
-          onClick={() => {
-            // 清空全部 = 包括当前计时与挂起栈，重操作：两道确认 + 建议先备份
-            if (!window.confirm(`将清空全部记录（共 ${core.segments.length} 段），当前计时与挂起栈也会停止。\n建议先点「备份 JSON」。\n8 秒内可撤销，确认继续？`)) return;
-            if (!window.confirm("再确认一次：真的清空全部记录？")) return;
-            core.clearAll();
-            ui.toast("已清空全部记录，8 秒内可撤销");
-          }}
-          title="清空全部记录（含挂起栈）"
-        >
-          清空全部
+        <button className="mini" onClick={openMoreMenu} title="备份或清空数据">
+          更多 ▾
         </button>
       </div>
 
