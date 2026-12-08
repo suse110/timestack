@@ -463,32 +463,8 @@ export function Reports({ accountId }: { accountId: string }) {
 
         <div className="box">
           <div className="box-title">
-            <span>📝 工作摘要</span>
-            <span className="muted">给日报用的精简版；Markdown 源码收在下面</span>
-          </div>
-          <div className="report-summary-kpis">
-            <div className="report-summary-kpi">
-              <span className="report-kpi-ico">⏱</span>
-              <span className="report-kpi-label">{noun}总记录</span>
-              <b>{fmtDur(report.totalMs)}</b>
-            </div>
-            <div className="report-summary-kpi">
-              <span className="report-kpi-ico">🎯</span>
-              <span className="report-kpi-label">最长连续专注</span>
-              <b>{fmtDur(report.maxFocusMs)}</b>
-            </div>
-            <div className="report-summary-kpi">
-              <span className="report-kpi-ico">⏸</span>
-              <span className="report-kpi-label">被打断</span>
-              <b>{report.interruptCount} 次</b>
-            </div>
-            {plan.planned > 0 && (
-              <div className="report-summary-kpi">
-                <span className="report-kpi-ico">✅</span>
-                <span className="report-kpi-label">计划完成</span>
-                <b>{plan.done}/{plan.planned}</b>
-              </div>
-            )}
+            <span>📝 重点事项</span>
+            <span className="muted">按耗时排序 · 前 6 条；Markdown 源码收在下面</span>
           </div>
           <div className="report-items">
             {report.items.slice(0, 6).map((it) => (

@@ -4301,26 +4301,8 @@ button.task-est:hover { color: var(--text); }
   padding: 8px;
 }
 
-/* ---------- ¶´²ì£º¹¤×÷ÕªÒª ---------- */
-.report-summary-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-  gap: 6px;
-  margin-top: 8px;
-}
-.report-summary-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--well);
-}
-.report-kpi-ico { font-size: 12px; opacity: 0.9; }
-.report-kpi-label { font-size: 10px; color: var(--text-muted); }
-.report-summary-kpi b { font-family: var(--mono); font-size: 16px; font-weight: 600; }
-.report-items { display: flex; flex-direction: column; gap: 1px; margin-top: 8px; }
+/* ---------- ï¿½ï¿½ï¿½ì£ºï¿½ï¿½ï¿½ï¿½ÕªÒª ---------- */
+.report-items { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
 .report-item-row {
   display: flex;
   align-items: center;
