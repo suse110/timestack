@@ -3607,7 +3607,17 @@ button.task-est:hover { color: var(--text); }
   font-size: 10.5px;
   text-align: center;
 }
-.task-time { cursor: pointer; min-width: 48px; white-space: nowrap; }
+.task-time {
+  width: auto;
+  min-width: 48px;
+  max-width: 84px;
+  padding: 2px 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
 .task-time.unplanned { color: var(--text-dim); border-style: dashed; }
 .plan-preview {
   margin-top: 10px;
@@ -3997,13 +4007,17 @@ button.task-est:hover { color: var(--text); }
 }
 .plan-card-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 5px;
+  gap: 1px 5px;
   font-family: var(--mono);
   font-size: 9px;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+.plan-card-meta > span,
+.plan-card-meta > em,
+.plan-card-meta > b { white-space: nowrap; }
 .plan-card-meta em { font-style: normal; color: var(--text-muted); }
 .plan-card-time { color: var(--bar-accent, var(--text-muted)); }
 .plan-recur { margin-right: 2px; font-style: normal; font-size: 9px; color: var(--text-muted); }
@@ -4076,8 +4090,9 @@ button.task-est:hover { color: var(--text); }
 .plan-item-name { font-size: 12px; color: var(--text); word-break: break-word; }
 .plan-item-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 1px 8px;
   font-family: var(--mono);
   font-size: 9.5px;
   color: var(--text-dim);

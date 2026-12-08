@@ -29,7 +29,10 @@ export function TaskPanel({
   useEffect(() => {
     if (!open || variant !== "grid") return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!panelRef.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Element | null;
+      // 从面板打开的安排弹窗 / 右键菜单不算「点外面」：排完一期不该把面板一起收掉
+      if (target?.closest?.(".modal, .backdrop, .ctx")) return;
+      if (!panelRef.current?.contains(target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
