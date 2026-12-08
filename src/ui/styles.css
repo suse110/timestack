@@ -3760,8 +3760,6 @@ select.field:focus {
 }
 .gantt.scale-month .gantt-head,
 .gantt.scale-month .gantt-row { min-width: 960px; }
-.gantt.scale-day .gantt-head,
-.gantt.scale-day .gantt-row { grid-template-columns: 240px minmax(0, 1fr); min-width: 640px; }
 .gantt-head {
   position: sticky;
   top: 0;
@@ -3815,7 +3813,6 @@ select.field:focus {
 .gantt-dayhead.weekend span { color: var(--text-dim); }
 .gantt-row { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
 .gantt-row:hover .gantt-label { background: var(--surface-raised); }
-.gantt-row.done .gantt-name { text-decoration: line-through; opacity: 0.6; }
 .gantt-label {
   position: sticky;
   left: 0;
@@ -3828,21 +3825,6 @@ select.field:focus {
   background: var(--surface);
   border-right: 1px solid var(--line);
 }
-.gantt-name {
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-size: 11.5px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.gantt-name:hover { color: var(--run); }
 .gantt-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
 .gantt-lane-name {
   flex: 1;
@@ -3877,95 +3859,6 @@ select.field:focus {
 }
 .gantt-cell.is-today { background-color: color-mix(in srgb, var(--accent-green-bg) 45%, transparent); }
 .gantt-cell.over { background-color: var(--accent-green-bg); box-shadow: inset 0 0 0 1px var(--run); }
-.gantt-cell.track { min-height: 34px; background-size: calc(100% / 24) 100%; }
-.gantt-cell.lane { min-height: 34px; background-image: none; }
-.gantt-now {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--run);
-  opacity: 0.55;
-  pointer-events: none;
-}
-/* 日视图的小时刻度 */
-.gantt-hours {
-  position: relative;
-  height: 28px;
-  border-left: 1px solid var(--line);
-  background-image: linear-gradient(to right, color-mix(in srgb, var(--line) 32%, transparent) 1px, transparent 1px);
-  background-size: calc(100% / 24) 100%;
-}
-.gantt-hours span {
-  position: absolute;
-  top: 7px;
-  font-family: var(--mono);
-  font-size: 9.5px;
-  color: var(--text-dim);
-  transform: translateX(1px);
-}
-
-/* 任务条：虚线框 = 计划，实心 = 实际计时 */
-.plan-bar { position: absolute; top: 4px; bottom: 4px; min-width: 16px; border-radius: 4px; cursor: grab; }
-.plan-bar:hover { background: color-mix(in srgb, var(--bar-accent, var(--run)) 12%, transparent); }
-.plan-bar:active { cursor: grabbing; }
-.plan-planned {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border: 1px dashed color-mix(in srgb, var(--bar-accent, var(--run)) 55%, var(--line-strong));
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--bar-accent, var(--run)) 10%, transparent);
-}
-.plan-actual {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--bar-accent, var(--run)) 80%, var(--surface));
-}
-.plan-actual.live { box-shadow: 0 0 0 1px var(--run); }
-.plan-bar.overdue .plan-planned {
-  border-color: var(--accent-amber-line);
-  background: color-mix(in srgb, var(--accent-amber-line) 18%, transparent);
-}
-.plan-bar.overdue .plan-actual { background: var(--accent-amber-line); }
-.plan-bar.done { opacity: 0.55; }
-.plan-bar.allday {
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--line-strong);
-  background: transparent;
-  opacity: 0.6;
-}
-.plan-allday-label { font-size: 9px; color: var(--text-dim); }
-.plan-bar.mini { bottom: auto; height: 7px; min-width: 5px; border-radius: 2px; }
-.plan-bar.mini .plan-planned {
-  border: none;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--bar-accent, var(--run)) 45%, var(--surface));
-}
-.plan-bar.mini .plan-actual {
-  top: 0;
-  bottom: 0;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--bar-accent, var(--run)) 90%, var(--surface));
-}
-.plan-bar.mini.allday { left: 0; right: 0; }
-.plan-more {
-  position: absolute;
-  right: 2px;
-  bottom: 1px;
-  padding: 0 2px;
-  border-radius: 3px;
-  background: var(--surface);
-  font-size: 9px;
-  color: var(--text-dim);
-}
-
 /* 月负载：越深越满，超过 8 小时标红 */
 .gantt-cell.load {
   display: flex;
@@ -3988,3 +3881,197 @@ select.field:focus {
 .gantt-row.total { background: var(--surface-raised); }
 .gantt-row.total .gantt-label { font-size: 10.5px; color: var(--text-muted); }
 .gantt-cell.load.total { border-top: 1px solid var(--line-strong); }
+
+/* ── 周视图：7 列，每列是当天要做的任务卡 ───────────────── */
+.plan-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(112px, 1fr));
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.plan-daycol {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  min-height: 132px;
+  padding: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+.plan-daycol.is-today { border-color: var(--accent-green-line); }
+.plan-daycol.drop {
+  border-color: var(--run);
+  box-shadow: inset 0 0 0 1px var(--run), 0 0 0 2px color-mix(in srgb, var(--run) 18%, transparent);
+}
+.plan-daycol-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 7px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 8px 8px 0 0;
+  background: var(--surface-raised);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.plan-daycol-head:hover { background: var(--veil-2); }
+.plan-daycol-head b { font-size: 11.5px; color: var(--text); }
+.plan-daycol.is-today .plan-daycol-head b { color: var(--accent-green-text); }
+.plan-daycol-head span { font-family: var(--mono); }
+.plan-daycol-head em {
+  margin-left: auto;
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.plan-daycol-head em.over { color: var(--accent-amber-line); font-weight: 700; }
+.plan-daycol-list { display: flex; flex-direction: column; gap: 4px; padding: 0 5px; flex: 1; }
+.plan-daycol-empty { padding: 8px 2px; font-size: 10px; color: var(--text-muted); }
+.plan-daycol-actual {
+  margin: 0 6px;
+  padding-top: 3px;
+  border-top: 1px dashed var(--line);
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--text-dim);
+}
+.plan-cat-group { display: flex; flex-direction: column; gap: 3px; }
+.plan-daycat {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 1px 1px;
+  font-size: 9px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.plan-daycat i { flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%; }
+
+/* 任务卡：名称 + 估时 + 当天实际，底部细条 = 实际/估时 */
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 6px 5px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--bar-accent, var(--text-dim));
+  border-radius: 5px;
+  background: var(--surface);
+  cursor: grab;
+}
+.plan-card:hover { background: var(--surface-raised); }
+.plan-card:active { cursor: grabbing; }
+.plan-card.done { opacity: 0.55; }
+.plan-card.done .plan-card-name { text-decoration: line-through; }
+.plan-card.overdue { border-color: var(--accent-amber-line); }
+.plan-card-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text);
+  word-break: break-word;
+}
+.plan-card-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.plan-card-meta em { font-style: normal; color: var(--text-muted); }
+.plan-card-time { color: var(--bar-accent, var(--text-muted)); }
+.plan-recur { margin-right: 2px; font-style: normal; font-size: 9px; color: var(--text-muted); }
+.plan-card-bar {
+  display: block;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--line-strong) 60%, transparent);
+  overflow: hidden;
+}
+.plan-card-bar i { display: block; height: 100%; background: var(--bar-accent, var(--run)); }
+.plan-card-bar.over i { background: var(--accent-amber-line); }
+
+/* ── 日视图：当天执行清单 ───────────────────────────────── */
+.plan-agenda {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  overflow: hidden;
+}
+.plan-agenda-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.plan-cap {
+  flex: 1;
+  min-width: 60px;
+  max-width: 220px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--line-strong) 60%, transparent);
+  overflow: hidden;
+}
+.plan-cap i { display: block; height: 100%; background: var(--run); }
+.plan-cap.over i { background: var(--accent-amber-line); }
+.plan-over { color: var(--accent-amber-line); }
+.plan-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  cursor: grab;
+}
+.plan-item:first-of-type { border-top: none; }
+.plan-item:hover { background: var(--surface-raised); }
+.plan-item:active { cursor: grabbing; }
+.plan-item.done { opacity: 0.55; }
+.plan-item.done .plan-item-name { text-decoration: line-through; }
+.plan-item-no {
+  flex-shrink: 0;
+  width: 18px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  text-align: right;
+}
+.plan-item-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; }
+.plan-item-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.plan-item-name { font-size: 12px; color: var(--text); word-break: break-word; }
+.plan-item-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.plan-item-meta em { font-style: normal; color: var(--text-muted); }
+.plan-item-meta .warn { color: var(--accent-amber-line); }
