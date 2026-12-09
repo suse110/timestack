@@ -433,6 +433,8 @@ check("AI IDE 归入开发", m.appCategory("Trae CN.exe").name === "开发" && m
 check("微信小程序容器归入沟通", m.appCategory("WeChatAppEx.exe").name === "沟通");
 check("输入法与文件工具归入系统", m.appCategory("TextInputHost.exe").name === "系统" && m.appCategory("Everything.exe").name === "系统");
 check("待办应用归入文档", m.appCategory("Super Productivity.exe").name === "文档");
+check("远程桌面归入远程", m.appCategory("horizon-client.exe").name === "远程");
+check("gitk / 对比工具归入开发", m.appCategory("wish.exe").name === "开发" && m.appCategory("BCompare.exe").name === "开发");
 const cats28 = m.categoryTotals([
   { app: "chrome.exe", ms: 60000 },
   { app: "msedge.exe", ms: 60000 },
