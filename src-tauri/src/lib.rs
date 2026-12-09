@@ -1318,6 +1318,9 @@ fn appfocus_set(
 }
 
 /// 区间内程序使用统计（排除离座段，区间边缘自动截断）
+/// 采集的是桌面 App 的使用情况；TimeStack 自己只是计时器，算进来会虚增「其他」
+const SELF_APP_FILTER: &str = "LOWER(app) NOT IN ('time-stack.exe', 'timestack.exe')";
+
 #[tauri::command]
 fn app_usage(
     window: tauri::WebviewWindow,
@@ -1331,11 +1334,11 @@ fn app_usage(
     let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut apps = Vec::new();
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT app, SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)) AS ms
-             FROM app_events WHERE afk = 0 AND start_ms < ?2 AND end_ms > ?1
+             FROM app_events WHERE afk = 0 AND {SELF_APP_FILTER} AND start_ms < ?2 AND end_ms > ?1
              GROUP BY app ORDER BY ms DESC LIMIT 50",
-        )
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![start_ms, end_ms], |r| {
@@ -1347,8 +1350,10 @@ fn app_usage(
     }
     let afk_ms: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)), 0)
-             FROM app_events WHERE afk = 1 AND start_ms < ?2 AND end_ms > ?1",
+            &format!(
+                "SELECT COALESCE(SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)), 0)
+                 FROM app_events WHERE afk = 1 AND {SELF_APP_FILTER} AND start_ms < ?2 AND end_ms > ?1",
+            ),
             params![start_ms, end_ms],
             |r| r.get(0),
         )
@@ -1356,12 +1361,12 @@ fn app_usage(
     // 常用窗口标题：只在用户开启「记录窗口标题」后才有数据
     let mut titles = Vec::new();
     let mut tstmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT app, title, SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)) AS ms
              FROM app_events
-             WHERE afk = 0 AND start_ms < ?2 AND end_ms > ?1 AND TRIM(title) <> ''
+             WHERE afk = 0 AND {SELF_APP_FILTER} AND start_ms < ?2 AND end_ms > ?1 AND TRIM(title) <> ''
              GROUP BY app, title ORDER BY ms DESC LIMIT 20",
-        )
+        ))
         .map_err(|e| e.to_string())?;
     let trows = tstmt
         .query_map(params![start_ms, end_ms], |r| {
@@ -1392,11 +1397,11 @@ fn app_timeline(
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT MAX(start_ms, ?1) AS s, MIN(end_ms, ?2) AS e, app, title, afk
-             FROM app_events WHERE start_ms < ?2 AND end_ms > ?1
+             FROM app_events WHERE {SELF_APP_FILTER} AND start_ms < ?2 AND end_ms > ?1
              ORDER BY start_ms DESC LIMIT 8000",
-        )
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![start_ms, end_ms], |r| {

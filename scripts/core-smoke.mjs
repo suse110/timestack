@@ -429,6 +429,10 @@ check("完成正在计时的项会先停止", done15?.id === x15.id && c15.activ
 // 28. 程序分类：按 exe 归并，未知落到「其他」
 check("已知程序归入开发类", m.appCategory("Code.exe").name === "开发");
 check("未知程序归入其他", m.appCategory("mystery.exe").name === "其他");
+check("AI IDE 归入开发", m.appCategory("Trae CN.exe").name === "开发" && m.appCategory("ZCode.exe").name === "开发");
+check("微信小程序容器归入沟通", m.appCategory("WeChatAppEx.exe").name === "沟通");
+check("输入法与文件工具归入系统", m.appCategory("TextInputHost.exe").name === "系统" && m.appCategory("Everything.exe").name === "系统");
+check("待办应用归入文档", m.appCategory("Super Productivity.exe").name === "文档");
 const cats28 = m.categoryTotals([
   { app: "chrome.exe", ms: 60000 },
   { app: "msedge.exe", ms: 60000 },
