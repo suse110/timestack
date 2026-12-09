@@ -632,40 +632,7 @@ export function Reports({ accountId }: { accountId: string }) {
         )}
 
         {effectiveTab === "overview" && (
-        <div className="box">
-          <div className="box-title">
-            <span>▥ 分类投入分布</span>
-            <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
-          </div>
-          <div className="seg cat-view">
-            <button className={catView === "bars" ? "on" : ""} onClick={() => setCatView("bars")}>条形</button>
-            <button className={catView === "donut" ? "on" : ""} onClick={() => setCatView("donut")}>环形</button>
-          </div>
-          {catView === "donut" && report.slotTotals.length > 0 ? (
-            <CategoryDonut totals={report.slotTotals} totalMs={report.totalMs} />
-          ) : (
-            <>
-              {report.slotTotals.map((s) => (
-                <div key={s.slotId} className="bar-row">
-                  <div className="bar-meta">
-                    <span>{s.slotName}</span>
-                    <span className="mono muted">
-                      {fmtDur(s.ms)} · {Math.round(s.pct * 100)}%
-                    </span>
-                  </div>
-                  <div className="bar-track">
-                    <i style={{ width: `${s.pct * 100}%`, background: core.getSlot(s.slotId)?.accent ?? "#666" }} />
-                  </div>
-                </div>
-              ))}
-            </>
-          )}
-          {!report.slotTotals.length && <div className="muted pad">这段时间还没有记录</div>}
-        </div>
-        )}
-
-        {effectiveTab === "overview" && (
-        <div className="box wide">
+        <div className={`box${isYear ? " wide" : ""}`}>
           <div className="box-title">
             <span>▤ {isYear ? "年度热力图" : "每日投入"}</span>
             <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天跳到当天记录"}</span>
@@ -708,6 +675,39 @@ export function Reports({ accountId }: { accountId: string }) {
             </div>
           )}
           <Legend />
+        </div>
+        )}
+
+        {effectiveTab === "overview" && (
+        <div className={`box${isYear ? " wide" : ""}`}>
+          <div className="box-title">
+            <span>▥ 分类投入分布</span>
+            <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
+          </div>
+          <div className="seg cat-view">
+            <button className={catView === "bars" ? "on" : ""} onClick={() => setCatView("bars")}>条形</button>
+            <button className={catView === "donut" ? "on" : ""} onClick={() => setCatView("donut")}>环形</button>
+          </div>
+          {catView === "donut" && report.slotTotals.length > 0 ? (
+            <CategoryDonut totals={report.slotTotals} totalMs={report.totalMs} />
+          ) : (
+            <>
+              {report.slotTotals.map((s) => (
+                <div key={s.slotId} className="bar-row">
+                  <div className="bar-meta">
+                    <span>{s.slotName}</span>
+                    <span className="mono muted">
+                      {fmtDur(s.ms)} · {Math.round(s.pct * 100)}%
+                    </span>
+                  </div>
+                  <div className="bar-track">
+                    <i style={{ width: `${s.pct * 100}%`, background: core.getSlot(s.slotId)?.accent ?? "#666" }} />
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+          {!report.slotTotals.length && <div className="muted pad">这段时间还没有记录</div>}
         </div>
         )}
 
@@ -957,7 +957,9 @@ function CategoryDonut({ totals, totalMs }: { totals: { slotId: string; slotName
                 strokeDasharray={`${dash} ${100 - dash}`}
                 strokeDashoffset={-offset}
                 transform="rotate(-90 21 21)"
-              />
+              >
+                <title>{`${s.slotName}：${fmtDur(s.ms)}（${Math.round(s.pct * 100)}%）`}</title>
+              </circle>
             );
             offset += dash;
             return el;
@@ -970,10 +972,11 @@ function CategoryDonut({ totals, totalMs }: { totals: { slotId: string; slotName
       </div>
       <div className="donut-legend">
         {totals.map((s) => (
-          <div key={s.slotId}>
+          <div key={s.slotId} title={`${s.slotName}：${fmtDur(s.ms)}（${Math.round(s.pct * 100)}%）`}>
             <i style={{ background: core.getSlot(s.slotId)?.accent ?? "#666" }} />
             <span>{s.slotName}</span>
-            <b>{Math.round(s.pct * 100)}%</b>
+            <b>{fmtDur(s.ms)}</b>
+            <em className="donut-pct">{Math.round(s.pct * 100)}%</em>
           </div>
         ))}
       </div>

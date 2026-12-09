@@ -4583,7 +4583,8 @@ button.task-est:hover { color: var(--text); }
 }
 .donut-legend i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .donut-legend span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.donut-legend b { font-family: var(--mono); font-size: 10px; color: var(--text-dim); }
+.donut-legend b { font-family: var(--mono); font-size: 10px; color: var(--text-dim); flex-shrink: 0; }
+.donut-legend .donut-pct { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--text-muted); min-width: 30px; text-align: right; flex-shrink: 0; }
 .plan-unest {
   color: var(--accent-amber-text);
   font-size: 10px;
