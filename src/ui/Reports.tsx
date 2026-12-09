@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "r
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { clipRestToWorkWindows } from "../core/workTime";
-import { DAY, dateKey, eachDay, fmtClock, fmtDur, startOfDay } from "../core/format";
+import { DAY, dateKey, eachDay, fmtClock, fmtDateTime, fmtDur, startOfDay } from "../core/format";
 import { fmtActualMs, fmtEstimate } from "../core/plan";
 import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
@@ -142,7 +142,8 @@ export function Reports({ accountId }: { accountId: string }) {
         "## 任务备注",
         ...taskNotes.map((t) => {
           const att = t.attachments?.length ? `（附件 ${t.attachments.length} 张）` : "";
-          return `- **${t.text}**${att}${t.note?.trim() ? `：${t.note.trim().replace(/\n/g, "\n  ")}` : ""}`;
+          const at = t.noteAt ? `（备注 ${fmtDateTime(t.noteAt)}）` : "";
+          return `- **${t.text}**${at}${att}${t.note?.trim() ? `：${t.note.trim().replace(/\n/g, "\n  ")}` : ""}`;
         }),
       ].join("\n")
     : "";
@@ -796,13 +797,13 @@ export function Reports({ accountId }: { accountId: string }) {
                   const text =
                     noteGroup === "date"
                       ? filteredNotes
-                          .map((s) => `${dateKey(s.startMs)} ${fmtClock(s.startMs)} ${s.slotName} / ${s.itemName}\n${s.note}`)
+                          .map((s) => `${dateKey(s.startMs)} ${fmtClock(s.startMs)} ${s.slotName} / ${s.itemName}${s.noteAt ? `（备注 ${fmtDateTime(s.noteAt)}）` : ""}\n${s.note}`)
                           .join("\n\n")
                       : noteItemGroups
                           .map((g) => {
                             const lines = [`${g.it.slotName} / ${g.it.itemName}`];
-                            if (g.task?.note) lines.push(`[任务备注] ${g.task.note}`);
-                            for (const s of g.notes) lines.push(`${dateKey(s.startMs)} ${fmtClock(s.startMs)} ${s.note}`);
+                            if (g.task?.note) lines.push(`[任务备注${g.task.noteAt ? ` ${fmtDateTime(g.task.noteAt)}` : ""}] ${g.task.note}`);
+                            for (const s of g.notes) lines.push(`${dateKey(s.startMs)} ${fmtClock(s.startMs)}${s.noteAt ? `（备注 ${fmtDateTime(s.noteAt)}）` : ""} ${s.note}`);
                             return lines.join("\n");
                           })
                           .join("\n\n");
@@ -847,7 +848,7 @@ export function Reports({ accountId }: { accountId: string }) {
                   </div>
                   {(g.task?.note || g.task?.attachments?.length) && (
                     <div className="task-note-block">
-                      <span className="task-note-label">任务备注</span>
+                      <span className="task-note-label">任务备注{g.task?.noteAt ? ` · ${fmtDateTime(g.task.noteAt)}` : ""}</span>
                       {g.task?.note && <p>{highlightText(g.task.note, kw)}</p>}
                       <AttachmentGallery attachments={g.task?.attachments} accountId={accountId} />
                       <button className="mini" onClick={() => ui.openTaskNote(g.task!.id)}>编辑</button>
@@ -896,6 +897,11 @@ function NoteRow({ seg, showDate, accountId, kw }: { seg: Segment; showDate: boo
       {showDate && <span className="mono muted note-date">{dateKey(seg.startMs)}</span>}
       <span className="mono muted">{fmtClock(seg.startMs)}</span>
       <span className="note-cat">{seg.slotName} / {seg.itemName}</span>
+      {seg.noteAt ? (
+        <span className="mono muted note-at" title="备注最后写入 / 修改时间">
+          记于 {fmtDateTime(seg.noteAt)}
+        </span>
+      ) : null}
       <span className="note-dur">{fmtDur(seg.endMs - seg.startMs)}</span>
       {editing ? (
         <div className="note-edit">

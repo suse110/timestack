@@ -167,6 +167,7 @@ struct SegRow {
     item_name: String,
     session_id: String,
     note: String,
+    note_at: Option<i64>,
     ai_meta: Option<String>,
     attachments: Option<String>,
 }
@@ -206,6 +207,7 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             item_name TEXT NOT NULL,
             session_id TEXT NOT NULL,
             note TEXT NOT NULL,
+            note_at INTEGER,
             ai_meta TEXT,
             attachments TEXT NOT NULL DEFAULT '[]'
         );
@@ -234,6 +236,8 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE segments ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'",
         [],
     );
+    // 备注写入/修改时间（毫秒）；旧记录为 NULL，前端不显示时间
+    let _ = conn.execute("ALTER TABLE segments ADD COLUMN note_at INTEGER", []);
     Ok(())
 }
 
@@ -511,7 +515,7 @@ fn db_load(    window: tauri::WebviewWindow,
     let mut segments: Vec<Value> = Vec::new();
     {
         let mut stmt = conn
-            .prepare("SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments FROM segments ORDER BY start_ms")
+            .prepare("SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, note_at, ai_meta, attachments FROM segments ORDER BY start_ms")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -524,8 +528,9 @@ fn db_load(    window: tauri::WebviewWindow,
                     item_name: r.get(5)?,
                     session_id: r.get(6)?,
                     note: r.get(7)?,
-                    ai_meta: r.get(8)?,
-                    attachments: r.get(9)?,
+                    note_at: r.get(8)?,
+                    ai_meta: r.get(9)?,
+                    attachments: r.get(10)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -548,6 +553,7 @@ fn db_load(    window: tauri::WebviewWindow,
                 "itemName": s.item_name,
                 "sessionId": s.session_id,
                 "note": s.note,
+                "noteAt": s.note_at,
                 "attachments": attachments,
                 "aiMeta": ai_meta,
             }));
@@ -586,7 +592,7 @@ fn db_segments_range(
     init_db(&conn).map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments
+            "SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, note_at, ai_meta, attachments
              FROM segments WHERE end_ms > ?1 AND start_ms < ?2 ORDER BY start_ms",
         )
         .map_err(|e| e.to_string())?;
@@ -601,8 +607,9 @@ fn db_segments_range(
                 item_name: r.get(5)?,
                 session_id: r.get(6)?,
                 note: r.get(7)?,
-                ai_meta: r.get(8)?,
-                attachments: r.get(9)?,
+                note_at: r.get(8)?,
+                ai_meta: r.get(9)?,
+                attachments: r.get(10)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -626,6 +633,7 @@ fn db_segments_range(
             "itemName": s.item_name,
             "sessionId": s.session_id,
             "note": s.note,
+            "noteAt": s.note_at,
             "attachments": attachments,
             "aiMeta": ai_meta,
         }));
@@ -670,13 +678,14 @@ fn db_save(
                 .map(Value::to_string)
                 .unwrap_or_else(|| "[]".to_string());
             tx.execute(
-                "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, ai_meta, attachments)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, note_at, ai_meta, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     start_ms = excluded.start_ms, end_ms = excluded.end_ms,
                     slot_id = excluded.slot_id, slot_name = excluded.slot_name,
                     item_name = excluded.item_name, session_id = excluded.session_id,
-                    note = excluded.note, ai_meta = excluded.ai_meta,
+                    note = excluded.note, note_at = excluded.note_at,
+                    ai_meta = excluded.ai_meta,
                     attachments = excluded.attachments",
                 params![
                     str(seg, "id"),
@@ -687,6 +696,7 @@ fn db_save(
                     str(seg, "itemName"),
                     str(seg, "sessionId"),
                     str(seg, "note"),
+                    seg.get("noteAt").and_then(Value::as_i64),
                     ai,
                     attachments
                 ],

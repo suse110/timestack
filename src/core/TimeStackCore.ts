@@ -68,6 +68,13 @@ export class TimeStackCore {
     this.listeners.forEach((fn) => fn());
   }
 
+  /** 撤回快照只保留 8 秒；备注时间也随快照一起回滚 */
+  private stampNoteAt(rec: { note?: string; attachments?: Attachment[]; noteAt?: number }) {
+    const hasContent = !!rec.note?.trim() || (rec.attachments?.length ?? 0) > 0;
+    if (hasContent) rec.noteAt = this.now();
+    else delete rec.noteAt;
+  }
+
   private migrateLegacyPlans(): number {
     let n = 0;
     for (const slot of this.slots) {
@@ -81,6 +88,7 @@ export class TimeStackCore {
             id: uid("tk_"),
             text: item.text,
             note: item.note,
+            noteAt: item.note ? item.noteAt ?? (item.createdAt || this.now()) : undefined,
             categoryId: slot.id,
             plannedDate: item.plannedDate,
             plannedMin: item.plannedMin ?? null,
@@ -130,6 +138,10 @@ export class TimeStackCore {
         typeof t.remindedAt === "number" && Number.isFinite(t.remindedAt) && t.remindedAt > 0
           ? Math.round(t.remindedAt)
           : undefined;
+      const noteAt =
+        typeof t.noteAt === "number" && Number.isFinite(t.noteAt) && t.noteAt > 0
+          ? Math.round(t.noteAt)
+          : undefined;
       out.push({
         ...t,
         text: t.text.trim(),
@@ -140,6 +152,7 @@ export class TimeStackCore {
         recur,
         remind,
         remindedAt,
+        noteAt,
         done: !!t.done,
       });
     }
@@ -171,6 +184,8 @@ export class TimeStackCore {
         continue;
       }
       seen.add(r.id);
+      if (r.noteAt !== undefined && (!Number.isFinite(r.noteAt) || r.noteAt <= 0)) delete r.noteAt;
+      else if (typeof r.noteAt === "number") r.noteAt = Math.round(r.noteAt);
       const prev = segs[segs.length - 1];
       if (prev && r.startMs < prev.endMs) {
         if (r.endMs <= prev.endMs) {
@@ -473,7 +488,10 @@ export class TimeStackCore {
     if (existing) {
       existing.text = input.text;
       existing.estimateMin = input.estimateMin ?? existing.estimateMin ?? null;
-      if (input.url) existing.note = input.url;
+      if (input.url && existing.note !== input.url) {
+        existing.note = input.url;
+        this.stampNoteAt(existing);
+      }
       this.emit();
       return { task: existing, created: false };
     }
@@ -481,6 +499,7 @@ export class TimeStackCore {
       id: uid("tk_"),
       text: input.text,
       note: input.url || undefined,
+      noteAt: input.url ? this.now() : undefined,
       categoryId: null,
       estimateMin: input.estimateMin,
       jiraKey: input.key,
@@ -528,7 +547,10 @@ export class TimeStackCore {
       }
       if (input.estimateMin !== undefined) existing.estimateMin = input.estimateMin;
       if (input.recur !== undefined) existing.recur = input.recur;
-      if (input.note) existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
+      if (input.note) {
+        existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
+        this.stampNoteAt(existing);
+      }
       this.emit();
       return existing;
     }
@@ -536,6 +558,7 @@ export class TimeStackCore {
       id: uid("tk_"),
       text,
       note: input.note || undefined,
+      noteAt: input.note ? this.now() : undefined,
       categoryId,
       plannedDate: recurDate,
       plannedMin: recurDate ? input.plannedMin ?? null : undefined,
@@ -591,6 +614,7 @@ export class TimeStackCore {
     this.snapshotUndoable("修改任务备注");
     if (clean) task.note = clean;
     else delete task.note;
+    this.stampNoteAt(task);
     this.emit();
     return true;
   }
@@ -603,6 +627,7 @@ export class TimeStackCore {
     this.snapshotUndoable("修改任务附件");
     if (attachments.length) task.attachments = attachments;
     else delete task.attachments;
+    this.stampNoteAt(task);
     this.emit();
     return true;
   }
@@ -617,6 +642,7 @@ export class TimeStackCore {
     rec.note = clean;
     if (attachments.length) rec.attachments = attachments;
     else delete rec.attachments;
+    this.stampNoteAt(rec);
     this.emit();
   }
 
@@ -631,6 +657,7 @@ export class TimeStackCore {
     else delete task.note;
     if (attachments.length) task.attachments = attachments;
     else delete task.attachments;
+    this.stampNoteAt(task);
     this.emit();
     return true;
   }
@@ -735,6 +762,7 @@ export class TimeStackCore {
         id: uid("tk_"),
         text: task.text,
         note: task.note,
+        noteAt: task.noteAt,
         categoryId: task.categoryId,
         plannedDate: dateKey(addDays(startMs, i)),
         plannedMin,
@@ -881,6 +909,7 @@ export class TimeStackCore {
           itemName: this.active.itemName,
           sessionId: this.active.sessionId,
           note: this.active.note,
+          noteAt: this.active.noteAt,
         });
       }
     }
@@ -945,6 +974,7 @@ export class TimeStackCore {
       suspendedAt: now,
       taskId: cur.taskId,
       note: cur.note,
+      noteAt: cur.noteAt,
       attachments: cur.attachments,
     });
   }
@@ -958,6 +988,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: entry.accumulatedMs,
       note: entry.note ?? "",
+      noteAt: entry.noteAt,
       attachments: entry.attachments,
       suspendedAt: entry.suspendedAt,
       taskId: entry.taskId,
@@ -982,6 +1013,7 @@ export class TimeStackCore {
       itemName: this.active.itemName,
       sessionId: this.active.sessionId,
       note: this.active.note,
+      noteAt: this.active.noteAt,
       attachments: this.active.attachments,
       taskId: this.active.taskId,
     };
@@ -1018,7 +1050,8 @@ export class TimeStackCore {
         const existingEntry = existing >= 0 ? this.stack.splice(existing, 1)[0] : null;
         const interrupted = { ...this.active };
         // 目标子项自带备注（快速加任务时用 #xxx 写的）随计时带入片段
-        const targetNote = slot.items.find((it) => !it.done && it.text === target)?.note ?? "";
+        const targetItem = slot.items.find((it) => !it.done && it.text === target);
+        const targetNote = targetItem?.note ?? "";
 
         this.pushCurrent(now);
         this.active = {
@@ -1029,6 +1062,7 @@ export class TimeStackCore {
           startMs: now,
           accumulatedMs: existingEntry ? existingEntry.accumulatedMs : 0,
           note: targetNote,
+          noteAt: targetNote ? targetItem?.noteAt : undefined,
         };
         this.emit();
         if (switchMode === "interrupt") return { type: "interrupt", interrupted, active: this.active };
@@ -1074,6 +1108,7 @@ export class TimeStackCore {
         startMs: now,
         accumulatedMs: 0,
         note: item.note ?? "",
+        noteAt: item.note ? item.noteAt : undefined,
       };
       this.emit();
       return { type: "interrupt", interrupted, active: this.active };
@@ -1086,6 +1121,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: 0,
       note: item.note ?? "",
+      noteAt: item.note ? item.noteAt : undefined,
     };
     this.emit();
     return { type: "start", active: this.active };
@@ -1152,6 +1188,7 @@ export class TimeStackCore {
         startMs: now,
         accumulatedMs: 0,
         note: target.note ?? "",
+        noteAt: target.note ? target.noteAt : undefined,
       };
       this.emit();
       return { type: "interrupt", interrupted, active: this.active };
@@ -1164,6 +1201,7 @@ export class TimeStackCore {
       startMs: now,
       accumulatedMs: 0,
       note: target.note ?? "",
+      noteAt: target.note ? target.noteAt : undefined,
     };
     this.emit();
     return { type: "start", active: this.active };
@@ -1246,6 +1284,7 @@ export class TimeStackCore {
         itemName: this.active.itemName,
         sessionId: this.active.sessionId,
         note: this.active.note,
+        noteAt: this.active.noteAt,
       };
       this.segments.push(finished);
       this.active.accumulatedMs += at - startMs;
@@ -1421,6 +1460,7 @@ export class TimeStackCore {
       source: opts.source ?? "manual",
       createdAt: this.now(),
       note: opts.note?.trim() || undefined,
+      noteAt: opts.note?.trim() ? this.now() : undefined,
     };
     if (opts.toFront) {
       slot.items.unshift(item);
@@ -1442,8 +1482,10 @@ export class TimeStackCore {
     if (!item) return false;
     const join = (cur: string) => (cur ? `${cur}\n${clean}` : clean);
     item.note = join(item.note ?? "");
+    item.noteAt = this.now();
     if (this.active && this.active.slotId === slotId && this.active.itemName === item.text) {
       this.active.note = join(this.active.note);
+      this.stampNoteAt(this.active);
     }
     this.emit();
     return true;
@@ -1855,7 +1897,7 @@ export class TimeStackCore {
    *  - 挂起栈里对应 session 的累计时长按裁剪后的片段重算，避免显示虚高。
    * 整个操作 8 秒内可撤销。
    */
-  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string }): Segment | null {
+  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string; noteAt?: number }): Segment | null {
     const now = this.now();
     const startMs = Math.max(0, input.startMs);
     if (startMs >= now) return null;
@@ -1871,6 +1913,7 @@ export class TimeStackCore {
       itemName: input.itemName,
       sessionId: this.newSessionId(),
       note: input.note ?? "",
+      noteAt: input.note?.trim() ? input.noteAt ?? this.now() : undefined,
     };
     this.segments.push(rec);
     this.resolveOverlaps(rec);
@@ -1914,6 +1957,7 @@ export class TimeStackCore {
           itemName: this.active.itemName,
           sessionId: this.active.sessionId,
           note: this.active.note,
+          noteAt: this.active.noteAt,
         });
         this.active.accumulatedMs += rec.startMs - this.active.startMs;
       }
@@ -1957,6 +2001,7 @@ export class TimeStackCore {
     if (!rec || (rec.note ?? "") === clean) return;
     this.snapshotUndoable("修改备注");
     rec.note = clean;
+    this.stampNoteAt(rec);
     this.emit();
   }
 
@@ -1968,6 +2013,7 @@ export class TimeStackCore {
     this.snapshotUndoable("修改备注附件");
     if (attachments.length) rec.attachments = attachments;
     else delete rec.attachments;
+    this.stampNoteAt(rec);
     this.emit();
   }
 
@@ -1976,10 +2022,15 @@ export class TimeStackCore {
     const clean = note.trim();
     if (!clean) return;
     const join = (cur: string) => (cur ? `${cur}\n${clean}` : clean);
-    if (segId === "ACTIVE" && this.active) this.active.note = join(this.active.note);
-    else {
+    if (segId === "ACTIVE" && this.active) {
+      this.active.note = join(this.active.note);
+      this.stampNoteAt(this.active);
+    } else {
       const rec = this.segments.find((r) => r.id === segId);
-      if (rec) rec.note = join(rec.note);
+      if (rec) {
+        rec.note = join(rec.note);
+        this.stampNoteAt(rec);
+      }
     }
     this.emit();
   }

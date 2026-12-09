@@ -13,6 +13,8 @@ export interface SubItem {
   doneAt?: number;
   /** 快速加任务时用「#xxx」带上的备注；开始计时后随片段落盘 */
   note?: string;
+  /** 备注最后写入/修改时间：新增备注时写入，改备注或附件时更新 */
+  noteAt?: number;
   /** 计划日期（本地 YYYY-MM-DD）；有值表示计划在这一天做 */
   plannedDate?: string;
   /** 计划开始分钟（0-1439，本地墙上时间）；null 表示当天做但不排具体时间 */
@@ -45,6 +47,8 @@ export interface Task {
   text: string;
   /** 捕获时用 #备注 写入；开始计时后随片段落盘 */
   note?: string;
+  /** 备注最后写入/修改时间 */
+  noteAt?: number;
   /** 任务备注的图片附件 */
   attachments?: Attachment[];
   /** null = 未分类 */
@@ -100,6 +104,8 @@ export interface Segment {
   /** 被打断后恢复的片段共用同一个 session */
   sessionId: string;
   note: string;
+  /** 备注最后写入/修改时间（文字或图片任一存在时才有） */
+  noteAt?: number;
   attachments?: Attachment[];
   /** 任务来源；常用动作片段没有这个字段 */
   taskId?: string;
@@ -116,6 +122,8 @@ export interface ActiveTask {
   /** 同一 session 之前片段的累计时长 */
   accumulatedMs: number;
   note: string;
+  /** 备注最后写入/修改时间 */
+  noteAt?: number;
   attachments?: Attachment[];
   /** 本次运行前的挂起开始时刻（供恢复横幅显示「挂起了多久」）；直接点开的不存在 */
   suspendedAt?: number;
@@ -135,6 +143,8 @@ export interface StackEntry {
   taskId?: string;
   /** 挂起时的备注快照，恢复后继续带到片段 */
   note?: string;
+  /** 备注最后写入/修改时间 */
+  noteAt?: number;
   attachments?: Attachment[];
 }
 

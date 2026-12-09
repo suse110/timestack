@@ -17,6 +17,13 @@ export function dateKey(ms: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+/** 备注等“写入时间”：同年显示 MM-DD HH:mm，跨年带年份 */
+export function fmtDateTime(ms: number): string {
+  const d = new Date(ms);
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}-${md}`;
+}
+
 export function fmtDur(ms: number): string {
   const totalMin = Math.floor(Math.max(0, ms) / MIN);
   const h = Math.floor(totalMin / 60);

@@ -4734,3 +4734,7 @@ button.tile-future:hover { color: var(--text); }
 .plan-item.virtual { cursor: pointer; }
 .plan-card.virtual .plan-recur,
 .plan-item.virtual .plan-recur { color: var(--accent-amber-text); }
+
+/* note timestamp: modal meta line and report row */
+.note-row-edit .note-at { font-family: var(--mono); font-size: 10px; color: var(--text-dim); opacity: 0.85; }
+.note-meta { font-size: 11px; color: var(--text-dim); margin: 0 0 8px; }

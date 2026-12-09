@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { core } from "../store";
 import { PALETTE, item } from "../core/defaults";
-import { fmtClock, fmtDur, addDays, dateKey } from "../core/format";
+import { fmtClock, fmtDateTime, fmtDur, addDays, dateKey } from "../core/format";
 import { fmtEstimate, fmtPlanMin, parseEstimateInput } from "../core/plan";
 import { parseTasks, type ImportRow } from "../core/import";
 import type { Slot } from "../core/types";
@@ -369,6 +369,9 @@ function TaskNoteModal({ taskId, accountId }: { taskId: string; accountId: strin
         ui.toast(text.trim() || atts.length ? "任务备注已保存" : "任务备注已清空");
       }}
     >
+      <div className="note-meta">
+        {task.noteAt ? `备注记录于 ${fmtDateTime(task.noteAt)}` : "保存后会自动记录备注时间，之后每次修改都会更新"}
+      </div>
       <textarea
         className="textarea"
         autoFocus
@@ -499,6 +502,7 @@ function NoteModal({ segId, accountId }: { segId: string; accountId: string }) {
   const init = live ? core.active?.note ?? "" : seg?.note ?? "";
   const initAtt = live ? core.active?.attachments ?? [] : seg?.attachments ?? [];
   const name = live ? core.active?.itemName : seg?.itemName;
+  const noteAt = live ? core.active?.noteAt : seg?.noteAt;
   const [val, setVal] = useState(init);
   const [atts, setAtts] = useState(initAtt);
   const save = () => {
@@ -516,6 +520,9 @@ function NoteModal({ segId, accountId }: { segId: string; accountId: string }) {
         save();
       }}
     >
+      <div className="note-meta">
+        {noteAt ? `备注记录于 ${fmtDateTime(noteAt)}` : "保存后会自动记录备注时间，之后每次修改都会更新"}
+      </div>
       <textarea
         className="textarea"
         autoFocus

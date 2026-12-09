@@ -611,6 +611,11 @@
         const d = new Date(ms);
         return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
       }
+      function fmtNoteAt(ms) {
+        if (!(ms > 0)) return "";
+        const d = new Date(ms);
+        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${fmtClock(ms)}`;
+      }
       function send(obj) {
         if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
       }
@@ -1438,7 +1443,7 @@
             `<span class="seg-name">${s.itemName} <small></small></span>` +
             `<span class="seg-dur">${dur}</span>`;
           const small = row.querySelector("small");
-          if (small && note) small.textContent = "· " + note;
+          if (small && note) small.textContent = `· ${s.noteAt ? fmtNoteAt(s.noteAt) + " " : ""}${note}`;
           const atts = (s.attachments || []).filter((a) => a && (a.file || a.thumb || a.dataUrl));
           if (atts.length) {
             const wrap = document.createElement("div");
