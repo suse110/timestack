@@ -24,10 +24,12 @@ writeFileSync(
    import { MiniBar } from "${root}/src/ui/MiniBar";
    import { DayRibbon } from "${root}/src/ui/DayRibbon";
    import { HelpPanel } from "${root}/src/ui/HelpPanel";
+   import { Modals } from "${root}/src/ui/Modals";
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
    const todayKey = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+   const dueKey = new Date(Date.now() + 86400000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
    const ui = new Proxy({ closeModal() {}, go() {} }, { get: (t, k) => t[k] ?? (() => {}) });
    export const cases = {
      App: () => renderToString(createElement(App)),
@@ -42,6 +44,20 @@ writeFileSync(
      TaskRowDone: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_done", text: "已完成的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 45, actualMs: 90 * 60000, done: true, createdAt: Date.now() } }))),
      TaskRowRepeat: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_rep", text: "每周复盘", categoryId: "dev", plannedDate: todayKey, plannedMin: 600, estimateMin: 60, recur: { kind: "weekly", weekdays: [5] }, done: false, createdAt: Date.now() } }))),
      TaskRowInbox: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_inbox", text: "预约体检", categoryId: null, done: false, createdAt: Date.now() } }))),
+     TaskRowDue: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_due", text: "带截止的周报", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, dueDate: dueKey, done: false, createdAt: Date.now() } }))),
+     TaskRowDueOnly: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_dueonly", text: "只设截止的体检", categoryId: null, dueDate: todayKey, done: false, createdAt: Date.now() } }))),
+     ActiveEdit: () => {
+       const prev = core.active;
+       const at = Date.now() - 42 * 60000;
+       core.active = { slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S9", startMs: at, accumulatedMs: 0, note: "" };
+       try {
+         return renderToString(
+           createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "editseg", segId: "ACTIVE" } })),
+         );
+       } finally {
+         core.active = prev;
+       }
+     },
      TaskRowTileLong: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { variant: "tile", task: { id: "tk_tile", text: "把季度评审的所有接口文档和验收标准重新梳理一遍并给出结论", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 90, done: false, createdAt: Date.now() } }))),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
@@ -107,7 +123,7 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
 await m.seed();
-run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowTileLong", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染周列", m.cases.PlanGantt().includes("plan-week") && m.cases.PlanGantt().includes("plan-daycol"), "PlanGantt"],
@@ -122,6 +138,9 @@ const expect = [
   ["任务行显示每周重复", m.cases.TaskRowRepeat().includes("每周五"), "TaskRowRepeat"],
   ["任务行显示日期与时间", m.cases.TaskRow().includes("今天 14:00"), "TaskRow"],
   ["收件箱任务显示排期入口", m.cases.TaskRowInbox().includes("排期"), "TaskRowInbox"],
+  ["任务行显示截止日期", m.cases.TaskRowDue().includes("截止 "), "TaskRowDue"],
+  ["只设截止的任务显示今天截止", m.cases.TaskRowDueOnly().includes("今天截止"), "TaskRowDueOnly"],
+  ["正在计时的记录可编辑开始时间", m.cases.ActiveEdit().includes("datetime-local") && m.cases.ActiveEdit().includes("进行中"), "ActiveEdit"],
 ];
 for (const [name, ok, from] of expect) {
   console.log(`${ok ? "ok  " : "FAIL"} 文案 / ${name}  (${from})`);

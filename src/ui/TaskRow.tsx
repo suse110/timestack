@@ -14,6 +14,16 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const overdue = c.isTaskOverdue(task);
   const remindOn = c.taskReminderOn(task);
   const planTime = fmtPlanMin(task.plannedMin);
+  const dueToday = task.dueDate === today;
+  const dueState = task.dueDate ? (task.dueDate < today ? "over" : dueToday ? "today" : "") : "";
+  const dueChip = task.dueDate ? (
+    <span
+      className={`task-due ${dueState}`}
+      title={`截止日期 ${task.dueDate}${dueState === "over" ? "（已过期）" : dueToday ? "（今天）" : ""}`}
+    >
+      {dueToday ? "今天截止" : `截止 ${task.dueDate.slice(5)}`}
+    </span>
+  ) : null;
   const planLabel = !task.plannedDate
     ? variant === "tile" ? "排期" : "排期"
     : variant === "tile"
@@ -29,7 +39,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         : { label: "▶ 开始计时", fn: () => tapTaskAction(c, ui, task.id) },
       { label: "今天做（不排点）", fn: () => c.planTask(task.id, today, null) },
     ];
-    if (task.plannedDate) items.push({ label: "移出今日计划", fn: () => c.planTask(task.id, null) });
+    if (task.plannedDate || task.dueDate) items.push({ label: "移出今日计划", fn: () => c.planTask(task.id, null) });
     const weekday = task.recur?.weekdays[0] ?? isoWeekdayOfKey(task.plannedDate ?? today);
     items.push({
       label: task.recur ? "取消每周重复" : "设为每周重复",
@@ -132,6 +142,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         {name}
         <div className="task-meta">
           {time}
+          {dueChip}
           {estimate}
           {actual}
           {taskNote}
@@ -160,6 +171,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {check}
       {time}
       {name}
+      {dueChip}
       {taskNote}
       <button
         className="task-rename"
@@ -194,7 +206,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
 
       {liveDot}
 
-      {task.plannedDate && (
+      {(task.plannedDate || task.dueDate) && (
         <button className="task-remove" title="移出今日计划" onClick={() => c.planTask(task.id, null)}>×</button>
       )}
     </div>

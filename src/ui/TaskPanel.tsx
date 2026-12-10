@@ -60,11 +60,11 @@ export function TaskPanel({
 
   const todayKey = dateKey(nowMs);
   const inbox = c.inboxTasks();
-  const planned = c.plannedTasks(date);
+  const planned = c.todayTasks(date);
   const carried = c.carriedTasks();
   const all = c.openTasks();
   const todayCount = planned.length + carried.length;
-  const doneToday = c.tasks.filter((t) => t.done && t.plannedDate === date);
+  const doneToday = c.tasks.filter((t) => t.done && (t.plannedDate === date || t.dueDate === date));
   const doneAll = c.doneTasks();
   const estimateMin = c.plannedEstimateMin(date);
   const actualMs = c.plannedActualMs(date);
@@ -74,7 +74,7 @@ export function TaskPanel({
   const capacityHint =
     remainingMin <= 0 ? "今天到 23:00 了，排不下" : `今天只剩 ${fmtEstimate(remainingMin)}，可能排不下`;
 
-  const plannedCount = all.filter((t) => !!t.plannedDate).length;
+  const plannedCount = all.filter((t) => !!t.plannedDate || !!t.dueDate).length;
 
   const kw = query.trim();
   const matches = (t: Task) =>

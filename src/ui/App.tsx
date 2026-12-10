@@ -5,6 +5,7 @@ import { DEFAULT_AI_CONFIG } from "../core/ai/config";
 import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
 import { fmtPlanMin, fmtRecur, taskPlanStartMs } from "../core/plan";
 import { parseCaptureInput } from "../core/capture";
+import { APP_CATEGORIES, type AppRule } from "../core/appUsage";
 import { setSoundEnabled, sfx } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
@@ -121,6 +122,8 @@ interface Settings {
   backfill: { thresholdMin: number };
   /** 程序使用记录：轮询前台程序与窗口标题，用于报表统计（仅桌面版） */
   appUsage: { enabled: boolean; recordTitles: boolean };
+  /** 程序分类覆盖表：exe 文件名 → 分类 id；优先于内置规则 */
+  appRules: AppRule[];
   /** Jira Cloud 只读导入：分配给我的工单同步为任务；token 只存本地，不进任何广播 */
   jira: { baseUrl: string; email: string; token: string };
 }
@@ -143,6 +146,7 @@ const DEFAULT_SETTINGS: Settings = {
   companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500, startHoldMs: 0, gestures: { ...DEFAULT_GESTURES } },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
+  appRules: [],
   jira: { baseUrl: "", email: "", token: "" },
 };
 const loadSettings = (accountId: string): Settings => {
@@ -1231,6 +1235,7 @@ export function App({
         categoryId: parsed.categoryId,
         plannedDate: parsed.plannedDate,
         plannedMin: parsed.plannedMin,
+        dueDate: parsed.dueDate,
         estimateMin: parsed.estimateMin,
         recur: parsed.recur,
       });
@@ -1240,16 +1245,24 @@ export function App({
       }
       sfx.done();
       const slot = task.categoryId ? core.getSlot(task.categoryId) : undefined;
-      if (task.plannedDate === dateKey(Date.now())) {
-        toast(task.plannedMin != null ? `已排进今日 ${fmtPlanMin(task.plannedMin)}：${task.text}` : `已排进今日：${task.text}`);
+      const todayKey = dateKey(Date.now());
+      const dueText = task.dueDate
+        ? ` · 截止 ${task.dueDate === todayKey ? "今天" : task.dueDate.slice(5)}`
+        : "";
+      if (task.plannedDate === todayKey) {
+        toast(
+          `${task.plannedMin != null ? `已排进今日 ${fmtPlanMin(task.plannedMin)}` : "已排进今日"}${dueText}：${task.text}`,
+        );
       } else if (task.plannedDate) {
         toast(
-          `已排到 ${task.plannedDate}${task.plannedMin != null ? ` ${fmtPlanMin(task.plannedMin)}` : ""}${task.recur ? `（${fmtRecur(task.recur)}）` : ""}：${task.text}`,
+          `已排到 ${task.plannedDate}${task.plannedMin != null ? ` ${fmtPlanMin(task.plannedMin)}` : ""}${dueText}${task.recur ? `（${fmtRecur(task.recur)}）` : ""}：${task.text}`,
         );
+      } else if (task.dueDate === todayKey) {
+        toast(`已加入今日计划（截止今天）：${task.text}`);
       } else if (slot) {
-        toast(`已归类到「${slot.name}」：${task.text}`);
+        toast(`已归类到「${slot.name}」${dueText}：${task.text}`);
       } else {
-        toast(`已加入收件箱：${task.text}`);
+        toast(`已加入收件箱${dueText}：${task.text}`);
       }
       return true;
     },
@@ -1481,7 +1494,7 @@ export function App({
               onToday={() => setDayStart(startOfDay(Date.now()))}
             />
           )}
-          {view === "reports" && <Reports accountId={accountId} />}
+          {view === "reports" && <Reports accountId={accountId} appRules={settings.appRules} />}
         </main>
 
         <nav className="tabs" aria-label="主导航">
@@ -1548,6 +1561,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
     return `${(ms / 1000).toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} 秒`;
   };
   const setAppUsage = (patch: Partial<Settings["appUsage"]>) => onChange({ ...settings, appUsage: { ...settings.appUsage, ...patch } });
+  const setAppRules = (appRules: AppRule[]) => onChange({ ...settings, appRules });
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const setJira = (patch: Partial<Settings["jira"]>) => onChange({ ...settings, jira: { ...settings.jira, ...patch } });
   const restoreInput = useRef<HTMLInputElement>(null);
@@ -2012,6 +2026,65 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               同时记录窗口标题（仅存本地；关闭则只记录程序名，更省隐私）
             </label>
           )}
+          <div className="field" data-tab="data">
+            程序分类规则
+            <span className="muted" style={{ fontSize: 11 }}>
+              内置规则覆盖常见程序；这里添加的规则优先。exe 不写 .exe 会自动补全，完整路径只取文件名。
+            </span>
+            <div className="app-rules">
+              {settings.appRules.map((rule, i) => (
+                <div className="row" key={i}>
+                  <input
+                    className="input"
+                    value={rule.app}
+                    placeholder="例如 AutoClaw2.exe"
+                    onChange={(e) =>
+                      setAppRules(settings.appRules.map((x, j) => (j === i ? { ...x, app: e.target.value } : x)))
+                    }
+                  />
+                  <select
+                    className="input"
+                    value={rule.cat}
+                    onChange={(e) =>
+                      setAppRules(settings.appRules.map((x, j) => (j === i ? { ...x, cat: e.target.value } : x)))
+                    }
+                    style={{ maxWidth: 140 }}
+                  >
+                    {APP_CATEGORIES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="mini danger"
+                    title="删除这条规则"
+                    onClick={() => setAppRules(settings.appRules.filter((_, j) => j !== i))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <div className="row">
+                <button
+                  className="mini"
+                  onClick={() => setAppRules([...settings.appRules, { app: "", cat: "dev" }])}
+                >
+                  ＋ 添加规则
+                </button>
+                {settings.appRules.length > 0 && (
+                  <button
+                    className="mini"
+                    onClick={() => {
+                      if (window.confirm("恢复内置默认？这会清空所有自定义程序分类规则。")) setAppRules([]);
+                    }}
+                  >
+                    恢复内置默认
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
           <div className="field" data-tab="appearance">
             方块与布局
             <div className="seg" style={{ marginBottom: 8 }}>

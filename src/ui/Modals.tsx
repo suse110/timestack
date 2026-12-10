@@ -4,7 +4,7 @@ import { PALETTE, item } from "../core/defaults";
 import { fmtClock, fmtDateTime, fmtDur, addDays, dateKey } from "../core/format";
 import { fmtEstimate, fmtPlanMin, parseEstimateInput } from "../core/plan";
 import { parseTasks, type ImportRow } from "../core/import";
-import type { Slot } from "../core/types";
+import { UNCATEGORIZED_ID, UNCATEGORIZED_NAME, type Slot } from "../core/types";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 import { AttachmentEditor } from "./attachments";
@@ -119,7 +119,9 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
             onClick={() => {
               const r = core.splitActiveAt(awayBeganAt, returnAt);
               sfx.stop();
-              ui.toast(r?.finished ? `已丢弃离开的 ${fmtDur(awayDur)}，记为一次打断，计时从归来继续` : "离开时间已丢弃");
+              ui.toast(
+                `${r?.finished ? `已丢弃离开的 ${fmtDur(awayDur)}，记为一次打断，计时从归来继续` : "离开时间已丢弃"}（8 秒内可撤销；选错了可在逐段明细里改时间）`,
+              );
               ui.closeModal();
             }}
           >
@@ -130,7 +132,7 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
             className="idle-choice"
             onClick={() => {
               ui.closeModal();
-              ui.toast("离开时间保留在原任务里");
+              ui.toast("离开时间保留在原任务里（8 秒内可撤销；选错了可在逐段明细里改时间）");
             }}
           >
             保留在原任务
@@ -143,7 +145,7 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
                 core.splitActiveAt(awayBeganAt, returnAt);
                 core.insertSegment({ startMs: awayBeganAt, endMs: returnAt, slotId: rest.id, itemName: "离座" });
                 sfx.done();
-                ui.toast(`离开的 ${fmtDur(awayDur)} 已记入「${rest.name} / 离座」`);
+                ui.toast(`离开的 ${fmtDur(awayDur)} 已记入「${rest.name} / 离座」（8 秒内可撤销；选错了可在逐段明细里改时间）`);
                 ui.closeModal();
               }}
             >
@@ -162,12 +164,14 @@ function PlanModal({ taskId }: { taskId: string }) {
   const ui = useUi();
   const task = core.getTask(taskId);
   const today = dateKey(Date.now());
-  const [date, setDate] = useState(task?.plannedDate ?? today);
+  // 只设了截止日期的任务不要默认补上"今天"排期，否则打开弹窗保存就会多出计划日期
+  const [date, setDate] = useState(task?.plannedDate ?? (task?.dueDate ? "" : today));
   const [estimate, setEstimate] = useState(task?.estimateMin ? fmtEstimate(task.estimateMin) : "");
   // 固定时间一律默认不勾：排期默认只到天，只有会议 / 约好的事才手动勾上
   const [fixed, setFixed] = useState(false);
   const [time, setTime] = useState(task?.plannedMin != null ? fmtPlanMin(task.plannedMin) : "09:00");
   const [days, setDays] = useState("1");
+  const [due, setDue] = useState(task?.dueDate ?? "");
   if (!task) return null;
 
   const dayCount = Math.max(1, Math.min(14, Math.floor(Number(days) || 1)));
@@ -188,7 +192,7 @@ function PlanModal({ taskId }: { taskId: string }) {
   return (
     <Modal
       title="估时与排期"
-      desc="排期按天：只选日期就行，当天几点做由你临场决定。日期不填 = 先只记估时、不排期；固定时间只有会议 / 约好的事才需要。"
+      desc="排期按天：只选日期就行，当天几点做由你临场决定。日期、开始时间、截止日期三者独立：可以只设截止日期，不设开始时间；只设截止的任务会在截止当天进入今日计划。"
       saveText={dayCount > 1 && date ? `排 ${dayCount} 天` : "保存"}
       footer={task.plannedDate ? <button className="mini" onClick={removePlan}>移出计划</button> : undefined}
       onSave={() => {
@@ -198,9 +202,17 @@ function PlanModal({ taskId }: { taskId: string }) {
         }
         if (!date) {
           core.setTaskEstimate(taskId, estMin);
+          if (task.plannedDate) core.planTask(taskId, null);
+          core.setTaskDue(taskId, due || null);
           sfx.done();
+          const dueNote = due ? ` · 截止 ${due.slice(5)}` : "";
           if (task.plannedDate) ui.toast(`已移出计划：${task.text}`);
-          else ui.toast(estMin != null ? `已保存估时 ${fmtEstimate(estMin)}：${task.text}` : `已保存：${task.text}`);
+          else
+            ui.toast(
+              estMin != null
+                ? `已保存估时 ${fmtEstimate(estMin)}${dueNote}：${task.text}`
+                : `已保存${dueNote}：${task.text}`,
+            );
           return;
         }
         const matched = /^(\d{1,2}):(\d{2})$/.exec(time);
@@ -215,16 +227,19 @@ function PlanModal({ taskId }: { taskId: string }) {
         }
         core.setTaskEstimate(taskId, estMin);
         if (dayCount > 1) {
+          // 多天只把截止日期挂到最后一天：先写回任务，planTaskRange 会分发
+          core.setTaskDue(taskId, due || null);
           core.planTaskRange(taskId, date, min, dayCount);
           sfx.done();
           ui.toast(
-            `已安排 ${date} 起 ${dayCount} 天，每天一条「${task.text}」${min != null ? ` ${fmtPlanMin(min)}` : ""}`,
+            `已安排 ${date} 起 ${dayCount} 天，每天一条「${task.text}」${min != null ? ` ${fmtPlanMin(min)}` : ""}${due ? `；截止 ${due.slice(5)}` : ""}`,
           );
         } else {
           core.planTask(taskId, date, min);
+          core.setTaskDue(taskId, due || null);
           sfx.done();
           ui.toast(
-            `已安排 ${date}${min != null ? ` ${fmtPlanMin(min)}` : "（当天做，不排点）"}${
+            `已安排 ${date}${min != null ? ` ${fmtPlanMin(min)}` : "（当天做，不排点）"}${due ? ` · 截止 ${due.slice(5)}` : ""}${
               estMin != null ? ` · 估时 ${fmtEstimate(estMin)}` : ""
             }：${task.text}`,
           );
@@ -232,7 +247,7 @@ function PlanModal({ taskId }: { taskId: string }) {
       }}
     >
       <div className="field">
-        日期（不填 = 先不排期，只记估时）
+        日期（不填 = 先不排期，只记估时 / 截止日期）
         <input
           type="date"
           className="input"
@@ -242,6 +257,20 @@ function PlanModal({ taskId }: { taskId: string }) {
             if (!e.target.value) setDays("1");
           }}
         />
+      </div>
+      <div className="field">
+        截止日期（可选，只到天）
+        <div className="row">
+          <input type="date" className="input" value={due} onChange={(e) => setDue(e.target.value)} />
+          {due && (
+            <button type="button" className="mini" onClick={() => setDue("")}>
+              清空
+            </button>
+          )}
+        </div>
+        <span className="muted" style={{ fontSize: 11 }}>
+          截止日期与开始时间互不影响；只设截止日期也会在当天进入今日计划。
+        </span>
       </div>
       <div className="field">
         估时（做这件事大概要多久）
@@ -292,7 +321,7 @@ function PlanModal({ taskId }: { taskId: string }) {
               if (on && !time) setTime("09:00");
             }}
           />
-          固定时间（只有会议 / 约好的事才需要）
+          开始时间（可选，只有会议 / 约好的事才需要）
         </label>
       )}
       {date && task.plannedMin != null && !fixed && (
@@ -302,7 +331,7 @@ function PlanModal({ taskId }: { taskId: string }) {
       )}
       {date && fixed && (
         <div className="field">
-          固定时间
+          开始时间
           <input type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} step={60} />
         </div>
       )}
@@ -401,6 +430,19 @@ function fromTimeInput(v: string, fallback: number): number {
   const d = new Date(fallback);
   d.setHours(Number(m[1]), Number(m[2]), 0, 0);
   return d.getTime();
+}
+
+/** 毫秒 → datetime-local 值（本地时区，精确到分钟） */
+function toDateTimeInput(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fromDateTimeInput(v: string, fallback: number): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return fallback;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0, 0);
+  return Number.isNaN(d.getTime()) ? fallback : d.getTime();
 }
 
 /** 模板编辑器：可编辑任意模板（内置模板编辑后会保存为同名用户模板并优先生效） */
@@ -543,51 +585,137 @@ function NoteModal({ segId, accountId }: { segId: string; accountId: string }) {
   );
 }
 
-/** 编辑既有记录：改归属方块、事项名、起止时间与备注（备注复用 setNote，其余走 updateSegment） */
+/** 编辑既有记录：改归属方块、事项名、起止时间与备注；正在计时的那段也能改开始时间。 */
 function EditSegModal({ segId }: { segId: string }) {
   const ui = useUi();
-  const seg = core.segments.find((r) => r.id === segId);
+  const live = segId === "ACTIVE";
+  const seg = live
+    ? core.active
+      ? { ...core.active, id: "ACTIVE", endMs: Date.now() }
+      : null
+    : core.segments.find((r) => r.id === segId) ?? null;
   if (!seg) return null;
   const [slotId, setSlotId] = useState(seg.slotId);
   const [itemName, setItemName] = useState(seg.itemName);
-  const [startV, setStartV] = useState(toTimeInput(seg.startMs));
-  const [endV, setEndV] = useState(toTimeInput(seg.endMs));
+  const [startV, setStartV] = useState(toDateTimeInput(seg.startMs));
+  const [endV, setEndV] = useState(live ? "" : toDateTimeInput(seg.endMs));
   const [note, setNoteV] = useState(seg.note ?? "");
-  const startMs = fromTimeInput(startV, seg.startMs);
-  const endMs = fromTimeInput(endV, seg.endMs);
+  const nowMs = Date.now();
+  const startMs = fromDateTimeInput(startV, seg.startMs);
+  const endMs = live ? nowMs : fromDateTimeInput(endV, seg.endMs);
+  const overlap = startMs < endMs && endMs <= nowMs ? core.describeOverlap(segId, startMs, endMs) : null;
+  const shift = (which: "start" | "end", minutes: number) => {
+    if (which === "start") {
+      const t = startMs + minutes * 60000;
+      if (t >= 0 && t < endMs) setStartV(toDateTimeInput(t));
+    } else if (!live) {
+      const t = Math.min(nowMs, endMs + minutes * 60000);
+      if (t > startMs) setEndV(toDateTimeInput(t));
+    }
+  };
+  const shifts = (which: "start" | "end") => (
+    <div className="row" style={{ marginTop: 4 }}>
+      {[-15, -5, 5, 15].map((m) => (
+        <button
+          key={m}
+          type="button"
+          className="mini"
+          disabled={which === "end" && live}
+          onClick={() => shift(which, m)}
+        >
+          {m > 0 ? `+${m}` : m} 分
+        </button>
+      ))}
+    </div>
+  );
   return (
     <Modal
       title={`编辑：${seg.itemName}`}
-      desc={`${fmtClock(seg.startMs)}–${fmtClock(seg.endMs)}（${fmtDur(seg.endMs - seg.startMs)}）。改时间后，与其他记录重叠的部分会被裁掉（这次改动优先）`}
+      desc={`${fmtClock(seg.startMs)}–${live ? "进行中" : fmtClock(seg.endMs)}。可以改日期与起止时间；与其他记录重叠时按「这次改动优先」裁切，8 秒内可撤销。`}
       saveText="保存修改"
       onSave={() => {
         if (!itemName.trim()) {
           ui.toast("事项名称不能为空");
           return false;
         }
-        const r = core.updateSegment(segId, { slotId, itemName, startMs, endMs });
-        if (!r) {
+        if (!Number.isFinite(startMs) || !Number.isFinite(seg.startMs)) {
+          ui.toast("开始时间没填好，请重新选择");
+          return false;
+        }
+        if (endMs <= startMs) {
+          ui.toast("结束时间要晚于开始时间");
+          return false;
+        }
+        if (endMs > nowMs) {
+          ui.toast("结束时间不能晚于现在");
+          return false;
+        }
+        if (endMs - startMs < 60000) {
           ui.toast("改不了：时长至少要有一分钟");
           return false;
+        }
+        if (live) {
+          if (!core.updateActive({ slotId, itemName })) {
+            ui.toast("方块不存在，改不了");
+            return false;
+          }
+          if (!core.updateActiveStart(startMs)) {
+            ui.toast("开始时间改不了");
+            return false;
+          }
+        } else {
+          const r = core.updateSegment(segId, { slotId, itemName, startMs, endMs });
+          if (!r) {
+            ui.toast("改不了：时长至少要有一分钟，且结束不能晚于现在");
+            return false;
+          }
         }
         core.setNote(segId, note);
         ui.toast("记录已更新，8 秒内可撤销");
       }}
     >
       <div className="field">
-        起止时间（跨零点的记录请分段改，或改完后用补录补另一边）
-        <div className="row">
-          <input type="time" className="input" step={60} value={startV} onChange={(e) => setStartV(e.target.value)} />
-          <span className="muted" style={{ alignSelf: "center" }}>至</span>
-          <input type="time" className="input" step={60} value={endV} onChange={(e) => setEndV(e.target.value)} />
-          <span className="mono muted" style={{ alignSelf: "center", whiteSpace: "nowrap" }}>
-            {endMs > startMs ? fmtDur(endMs - startMs) : "结束需晚于开始"}
-          </span>
+        开始时间
+        <input
+          type="datetime-local"
+          className="input"
+          step={60}
+          value={startV}
+          onChange={(e) => setStartV(e.target.value)}
+        />
+        {shifts("start")}
+      </div>
+      <div className="field">
+        结束时间{live ? "（进行中，停止计时后可改）" : ""}
+        {live ? (
+          <div className="mono muted">进行中 · 目前 {fmtDur(Math.max(0, nowMs - startMs))}</div>
+        ) : (
+          <>
+            <input
+              type="datetime-local"
+              className="input"
+              step={60}
+              value={endV}
+              onChange={(e) => setEndV(e.target.value)}
+            />
+            {shifts("end")}
+          </>
+        )}
+        <div className="mono muted" style={{ marginTop: 4 }}>
+          {endMs > startMs ? `时长 ${fmtDur(endMs - startMs)}` : "结束需晚于开始"}
         </div>
       </div>
+      {overlap && (overlap.removed > 0 || overlap.trimmed > 0) && (
+        <div className="field" style={{ color: "var(--accent-amber-text, #d9a441)" }}>
+          保存后会{overlap.removed ? `删除 ${overlap.removed} 段` : ""}
+          {overlap.removed && overlap.trimmed ? "、" : ""}
+          {overlap.trimmed ? `截短 ${overlap.trimmed} 段` : ""}（这次改动优先，8 秒内可撤销）
+        </div>
+      )}
       <div className="field">
         所属方块
         <select className="input" value={slotId} onChange={(e) => setSlotId(e.target.value)}>
+          <option value={UNCATEGORIZED_ID}>{UNCATEGORIZED_NAME}</option>
           {core.slots.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}
