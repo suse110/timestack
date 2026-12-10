@@ -4,7 +4,7 @@ import { buildInterruptInsight } from "../core/insight";
 import { clipRestToWorkWindows } from "../core/workTime";
 import { DAY, dateKey, eachDay, fmtClock, fmtDateTime, fmtDur, startOfDay } from "../core/format";
 import { fmtActualMs, fmtEstimate } from "../core/plan";
-import { appCategory, categoryTotals, type AppMs, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
+import { buildAppClassifier, categoryTotals, type AppClassifier, type AppMs, type AppRule, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
 import { useCore, useNow, useUi } from "./hooks";
 import { saveText } from "./save";
@@ -24,10 +24,11 @@ const MODES: { id: RangeMode; label: string }[] = [
 
 const MODE_LABEL: Record<RangeMode, string> = { day: "今日", week: "本周", month: "本月", year: "今年", custom: "所选区间" };
 
-export function Reports({ accountId }: { accountId: string }) {
+export function Reports({ accountId, appRules = [] }: { accountId: string; appRules?: AppRule[] }) {
   const ui = useUi();
   const core = useCore();
   const now = useNow(5000);
+  const classify = useMemo(() => buildAppClassifier(appRules), [appRules]);
   const [mode, setMode] = useState<RangeMode>("day");
   const [tab, setTab] = useState<InsightTab>("overview");
   const [noteGroup, setNoteGroup] = useState<"date" | "item">("date");
@@ -582,7 +583,7 @@ export function Reports({ accountId }: { accountId: string }) {
               <span>程序时间线 · {noun}</span>
               <span className="muted">斜纹 = 离座；颜色 = 程序分类</span>
             </div>
-            <AppTimeline segments={timeline} startMs={rangeStart} endMs={rangeEnd} />
+            <AppTimeline segments={timeline} startMs={rangeStart} endMs={rangeEnd} classify={classify} />
           </div>
         )}
 
@@ -624,9 +625,9 @@ export function Reports({ accountId }: { accountId: string }) {
           <div className="box">
             <div className="box-title">
               <span>程序分类 · {noun}</span>
-              <span className="muted">按内置规则归并</span>
+              <span className="muted">自定义规则优先，其余按内置规则归并</span>
             </div>
-            <CategoryBars apps={apps} />
+            <CategoryBars apps={apps} classify={classify} />
             {!apps.length && <div className="muted pad">暂无数据</div>}
           </div>
         )}
@@ -1062,8 +1063,8 @@ function TitleBars({ titles }: { titles: AppTitle[] }) {
 }
 
 /** 程序分类：把前台程序按内置规则归并成开发 / 浏览 / 沟通等大类 */
-function CategoryBars({ apps }: { apps: AppMs[] }) {
-  const totals = categoryTotals(apps);
+function CategoryBars({ apps, classify }: { apps: AppMs[]; classify: AppClassifier }) {
+  const totals = categoryTotals(apps, classify);
   return (
     <div>
       {totals.map(({ cat, ms, pct }) => (
@@ -1087,7 +1088,7 @@ function CategoryBars({ apps }: { apps: AppMs[] }) {
 }
 
 /** 前台程序时间线：每天一条 24 小时轨道，按事件画色块（离座画斜纹） */
-function AppTimeline({ segments, startMs, endMs }: { segments: AppTimelineSegment[]; startMs: number; endMs: number }) {
+function AppTimeline({ segments, startMs, endMs, classify }: { segments: AppTimelineSegment[]; startMs: number; endMs: number; classify: AppClassifier }) {
   const days = eachDay(startMs, endMs).filter((day) => segments.some((s) => s.endMs > day && s.startMs < Math.min(day + DAY, endMs)));
   if (!days.length) return <div className="muted pad">暂无前台程序时间线（需开启「程序使用记录」并运行一段时间）</div>;
   return (
@@ -1103,7 +1104,7 @@ function AppTimeline({ segments, startMs, endMs }: { segments: AppTimelineSegmen
               {rows.map((s, i) => {
                 const a = Math.max(s.startMs, day);
                 const b = Math.min(s.endMs, dayEnd);
-                const cat = appCategory(s.app);
+                const cat = classify(s.app);
                 return (
                   <i
                     key={i}

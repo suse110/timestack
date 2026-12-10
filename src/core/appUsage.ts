@@ -110,7 +110,6 @@ const RULES: CategoryRule[] = [
       "wechatappex.exe",
       "qq.exe",
       "tim.exe",
-      "doubao.exe",
       "telegram.exe",
       "discord.exe",
       "slack.exe",
@@ -123,6 +122,31 @@ const RULES: CategoryRule[] = [
       "wemeetapp.exe",
       "skype.exe",
       "whatsapp.exe",
+    ],
+  },
+  {
+    id: "ai",
+    name: "AI 助手",
+    color: "#5fd0b0",
+    apps: [
+      "autoclaw2.exe",
+      "autoclaw.exe",
+      "copilot.exe",
+      "copilot chat.exe",
+      "github copilot.exe",
+      "doubao.exe",
+      "chatgpt.exe",
+      "claude.exe",
+      "kimi.exe",
+      "yuanbao.exe",
+      "tongyi.exe",
+      "qianwen.exe",
+      "perplexity.exe",
+      "poe.exe",
+      "chatbox.exe",
+      "cherrystudio.exe",
+      "lm studio.exe",
+      "ollama.exe",
     ],
   },
   {
@@ -257,18 +281,57 @@ const RULES: CategoryRule[] = [
 ];
 
 const OTHER: AppCategory = { id: "other", name: "其他", color: "#6f7682" };
-const BY_APP = new Map<string, CategoryRule>();
+/** 内置分类清单（设置页下拉用），不含「其他」 */
+export const APP_CATEGORIES: AppCategory[] = RULES.map(({ id, name, color }) => ({ id, name, color }));
+const CAT_BY_ID = new Map<string, AppCategory>(APP_CATEGORIES.map((c) => [c.id, c]));
+const BY_APP = new Map<string, AppCategory>();
 for (const rule of RULES) for (const app of rule.apps) BY_APP.set(app, rule);
 
-export function appCategory(app: string): AppCategory {
-  return BY_APP.get(app.trim().toLowerCase()) ?? OTHER;
+/** 用户自定义覆盖规则：exe 文件名 → 分类 id */
+export interface AppRule {
+  app: string;
+  cat: string;
 }
 
-export function categoryTotals(apps: AppMs[]): { cat: AppCategory; ms: number; pct: number }[] {
+export type AppClassifier = (app: string) => AppCategory;
+
+/** 归一化程序名：忽略大小写；完整路径只取文件名；不写 .exe 自动补 */
+function normalizeAppName(app: string): string {
+  const raw = app.trim().toLowerCase();
+  if (!raw) return "";
+  const base = raw.split(/[\\/]/).pop() ?? raw;
+  return base.endsWith(".exe") ? base : `${base}.exe`;
+}
+
+/** 自定义规则优先于内置规则；分类 id 非法或程序名为空的规则直接忽略。 */
+export function buildAppClassifier(rules: AppRule[] = []): AppClassifier {
+  const custom = new Map<string, AppCategory>();
+  for (const rule of rules) {
+    const cat = CAT_BY_ID.get(rule.cat);
+    const key = normalizeAppName(rule.app);
+    if (!cat || !key) continue;
+    custom.set(key, cat);
+  }
+  return (app: string) => {
+    const key = normalizeAppName(app);
+    return custom.get(key) ?? BY_APP.get(key) ?? OTHER;
+  };
+}
+
+const classifyBuiltin = buildAppClassifier();
+
+export function appCategory(app: string): AppCategory {
+  return classifyBuiltin(app);
+}
+
+export function categoryTotals(
+  apps: AppMs[],
+  classify: AppClassifier = appCategory,
+): { cat: AppCategory; ms: number; pct: number }[] {
   const acc = new Map<string, { cat: AppCategory; ms: number }>();
   let total = 0;
   for (const a of apps) {
-    const cat = appCategory(a.app);
+    const cat = classify(a.app);
     const row = acc.get(cat.id) ?? { cat, ms: 0 };
     row.ms += a.ms;
     total += a.ms;
