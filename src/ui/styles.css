@@ -1900,8 +1900,6 @@ select.field:focus {
 }
 .dt-date-box,
 .dt-time-box {
-  cursor: ew-resize;
-  user-select: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1978,7 +1976,6 @@ select.field:focus {
   color: var(--info);
 }
 .dt-time-input {
-  cursor: text;
   width: 58px;
   padding: 2px 0;
   border: 0;

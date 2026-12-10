@@ -337,36 +337,12 @@ export function TimeField({
     return true;
   });
 
-  // 左右拖动 scrub：1px = 1 分钟，从按下位置的当前值起算；输入框内按下不算
-  const dragRef = useRef<{ x: number; base: number } | null>(null);
-  const onBoxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled || dragRef.current) return;
-    if ((e.target as HTMLElement).tagName === "INPUT") return;
-    const fromDraft = draft != null ? parseTimeText(draft, base) : null;
-    dragRef.current = { x: e.clientX, base: fromDraft ?? base };
-    e.currentTarget.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  };
-  const onBoxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const d = dragRef.current;
-    if (!d) return;
-    const target = d.base + Math.round(e.clientX - d.x);
-    if (target !== timeToMinutes(value)) commit(target);
-  };
-  const onBoxPointerEnd = () => {
-    dragRef.current = null;
-  };
-
   return (
     <div className="dt-field dt-time">
       <div
         ref={ref}
         className={`dt-time-box${disabled ? " disabled" : ""}`}
-        title="滚轮 ±1 分钟，Shift ±5，Ctrl ±15；↑↓ 微调；左右拖动按分钟调"
-        onPointerDown={onBoxPointerDown}
-        onPointerMove={onBoxPointerMove}
-        onPointerUp={onBoxPointerEnd}
-        onPointerCancel={onBoxPointerEnd}
+        title="滚轮 ±1 分钟，Shift ±5，Ctrl ±15；↑↓ 微调"
       >
         <input
           ref={inputRef}
@@ -414,7 +390,7 @@ export function TimeField({
         <span className="dt-time-unit">时:分</span>
         {extra}
       </div>
-      {hint && <span className="dt-hint">滚轮 ±1 分 · Shift ±5 · Ctrl ±15 · 拖动微调 · 直接输入 10:59 / +5</span>}
+      {hint && <span className="dt-hint">滚轮 ±1 分 · Shift ±5 · Ctrl ±15 · 直接输入 10:59 / +5</span>}
     </div>
   );
 }
