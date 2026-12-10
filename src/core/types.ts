@@ -57,6 +57,8 @@ export interface Task {
   plannedDate?: string;
   /** 计划开始分钟（0-1439）；null = 当天做但不排具体时间 */
   plannedMin?: number | null;
+  /** 截止日期（本地 YYYY-MM-DD，只到天）；与 plannedDate / plannedMin 完全独立 */
+  dueDate?: string;
   /** 预计耗时（分钟）；null = 没估 */
   estimateMin?: number | null;
   /** 完成后冻结的实际耗时（毫秒）；未完成或用旧数据时按片段实时算 */

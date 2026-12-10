@@ -15,7 +15,7 @@ import {
   UNCATEGORIZED_NAME,
 } from "./types";
 import { MIN, addDays, dateKey, fmtClock } from "./format";
-import { isTaskOverdueAt, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
+import { isTaskOverdueAt, daysBetweenKeys, addDaysToKey, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
 import { clipRestToWorkWindows, isRestSegment } from "./workTime";
 import { countInterrupts } from "./insight";
 
@@ -105,6 +105,14 @@ export class TimeStackCore {
     return n;
   }
 
+  /** 校验截止日期：只接受合法的本地 YYYY-MM-DD；否则返回 undefined（当作没设） */
+  private cleanDueDate(v?: string | null): string | undefined {
+    if (typeof v !== "string") return undefined;
+    return /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(`${v}T00:00:00`).getTime())
+      ? v
+      : undefined;
+  }
+
   private sanitizeTasks(raw: Task[], slotIds: Set<string>): Task[] {
     const out: Task[] = [];
     const seen = new Set<string>();
@@ -134,6 +142,7 @@ export class TimeStackCore {
             })()
           : undefined;
       const remind = t.remind === false ? false : undefined;
+      const dueDate = this.cleanDueDate(t.dueDate);
       const remindedAt =
         typeof t.remindedAt === "number" && Number.isFinite(t.remindedAt) && t.remindedAt > 0
           ? Math.round(t.remindedAt)
@@ -148,6 +157,7 @@ export class TimeStackCore {
         categoryId,
         plannedDate,
         plannedMin,
+        dueDate,
         actualMs,
         recur,
         remind,
@@ -333,6 +343,13 @@ export class TimeStackCore {
     return this.sortTasks(this.openTasks().filter((t) => t.plannedDate === date));
   }
 
+  /** 某天「今日计划」：计划日期在当天，或只设了截止日期且截止在当天（未完成） */
+  todayTasks(date: string): Task[] {
+    return this.sortTasks(
+      this.openTasks().filter((t) => t.plannedDate === date || t.dueDate === date),
+    );
+  }
+
   /** 某天计划的任务；甘特图要连已完成一起画（实际耗时都记在它们身上） */
   plannedTasksOn(date: string, opts: { includeDone?: boolean } = {}): Task[] {
     const src = opts.includeDone ? this.tasks : this.openTasks();
@@ -380,17 +397,14 @@ export class TimeStackCore {
     return { plannedMin, taskCount: list.length, doneCount, actualMs };
   }
 
-  /** 逾期未做：计划日期早于今天的未完成任务；今天列表会单独置顶展示 */
+  /** 逾期未做：有截止日期时只看截止日期；否则计划日期早于今天。今天列表会单独置顶展示 */
   carriedTasks(): Task[] {
     const today = dateKey(this.now());
-    return this.tasks
-      .filter((t) => !t.done && !!t.plannedDate && t.plannedDate < today)
-      .sort(
-        (a, b) =>
-          a.plannedDate!.localeCompare(b.plannedDate!) ||
-          (a.plannedMin ?? 9999) - (b.plannedMin ?? 9999) ||
-          a.createdAt - b.createdAt,
-      );
+    return this.sortTasks(
+      this.tasks.filter(
+        (t) => !t.done && (t.dueDate ? t.dueDate < today : !!t.plannedDate && t.plannedDate < today),
+      ),
+    );
   }
 
   tasksForCategory(categoryId: string | null): Task[] {
@@ -434,13 +448,13 @@ export class TimeStackCore {
   /** 某天计划（含已完成）的实际耗时合计 */
   plannedActualMs(date: string): number {
     return this.tasks
-      .filter((t) => t.plannedDate === date)
+      .filter((t) => t.plannedDate === date || t.dueDate === date)
       .reduce((s, t) => s + this.taskSpentMs(t), 0);
   }
 
   /** 某天计划的估时合计（分钟），没估的不计 */
   plannedEstimateMin(date: string): number {
-    return this.plannedTasks(date).reduce((s, t) => s + (t.estimateMin ?? 0), 0);
+    return this.todayTasks(date).reduce((s, t) => s + (t.estimateMin ?? 0), 0);
   }
 
   /** 计划 vs 实际汇总：计划日期落在 [startDate, endDate] 的任务 */
@@ -519,6 +533,12 @@ export class TimeStackCore {
       const bHas = typeof bm === "number";
       if (aHas !== bHas) return aHas ? -1 : 1;
       if (aHas && bHas && am !== bm) return am - bm;
+      // 开始时间相同 / 都没有开始时间：先看截止日期，再按创建时间
+      if (a.dueDate !== b.dueDate) {
+        if (!a.dueDate) return 1;
+        if (!b.dueDate) return -1;
+        return a.dueDate.localeCompare(b.dueDate);
+      }
       return a.createdAt - b.createdAt;
     });
   }
@@ -529,12 +549,14 @@ export class TimeStackCore {
     categoryId?: string | null;
     plannedDate?: string;
     plannedMin?: number | null;
+    dueDate?: string | null;
     estimateMin?: number;
     recur?: TaskRecur;
   }): Task | null {
     const text = input.text.trim();
     if (!text) return null;
     const categoryId = input.categoryId && this.getSlot(input.categoryId) ? input.categoryId : null;
+    const dueDate = this.cleanDueDate(input.dueDate);
     const recurDate = input.recur && input.plannedDate === undefined
       ? nextWeekdayOnOrAfter(input.recur.weekdays, dateKey(this.now())) ?? undefined
       : input.plannedDate;
@@ -544,6 +566,10 @@ export class TimeStackCore {
       if (recurDate !== undefined) {
         existing.plannedDate = recurDate;
         existing.plannedMin = input.plannedMin ?? null;
+      }
+      if (input.dueDate !== undefined) {
+        if (dueDate) existing.dueDate = dueDate;
+        else delete existing.dueDate;
       }
       if (input.estimateMin !== undefined) existing.estimateMin = input.estimateMin;
       if (input.recur !== undefined) existing.recur = input.recur;
@@ -562,6 +588,7 @@ export class TimeStackCore {
       categoryId,
       plannedDate: recurDate,
       plannedMin: recurDate ? input.plannedMin ?? null : undefined,
+      dueDate,
       estimateMin: input.estimateMin,
       recur: input.recur,
       done: false,
@@ -584,6 +611,17 @@ export class TimeStackCore {
     if (!task) return false;
     if (estimateMin == null || estimateMin <= 0) delete task.estimateMin;
     else task.estimateMin = Math.round(estimateMin);
+    this.emit();
+    return true;
+  }
+
+  /** 设置 / 清空截止日期（只到天）；与计划日期、开始时间互不影响 */
+  setTaskDue(id: string, dueDate: string | null): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    const clean = this.cleanDueDate(dueDate);
+    if (clean) task.dueDate = clean;
+    else delete task.dueDate;
     this.emit();
     return true;
   }
@@ -727,8 +765,10 @@ export class TimeStackCore {
       task.plannedDate = date;
       task.plannedMin = typeof min === "number" ? Math.max(0, Math.min(1439, Math.round(min))) : null;
     } else {
+      // 「移出计划」= 计划日期、开始时间、截止日期一起清掉
       delete task.plannedDate;
       delete task.plannedMin;
+      delete task.dueDate;
     }
     // 改了排期就让到点提醒重新计时，否则提前提醒过再改晚也不会再响
     delete task.remindedAt;
@@ -751,6 +791,9 @@ export class TimeStackCore {
     const base = est != null ? Math.floor(est / n) : null;
     const rem = est != null && base != null ? est - base * n : 0;
     const plannedMin = typeof min === "number" ? Math.max(0, Math.min(1439, Math.round(min))) : null;
+    // 多天排期：整件事的截止日期只挂在最后一天；单天保持原样
+    const due = task.dueDate;
+    if (n > 1) delete task.dueDate;
 
     task.plannedDate = date;
     task.plannedMin = plannedMin;
@@ -766,6 +809,7 @@ export class TimeStackCore {
         categoryId: task.categoryId,
         plannedDate: dateKey(addDays(startMs, i)),
         plannedMin,
+        dueDate: i === n - 1 ? due : undefined,
         estimateMin: base != null ? base + (i < rem ? 1 : 0) : task.estimateMin,
         done: false,
         createdAt: this.now(),
@@ -796,11 +840,18 @@ export class TimeStackCore {
       const dup =
         !!nextDate &&
         this.tasks.some((t) => !t.done && t.text === task.text && t.plannedDate === nextDate);
+      // 截止日期随计划日期一起平移；没有计划日期的重复任务，下一条截止 = 下一次计划日
+      let nextDue: string | undefined;
+      if (nextDate && task.dueDate) {
+        const diff = task.plannedDate ? daysBetweenKeys(task.plannedDate, task.dueDate) : null;
+        nextDue = diff == null ? nextDate : addDaysToKey(nextDate, diff);
+      }
       if (nextDate && !dup) {
         this.tasks.push({
           ...task,
           id: uid("tk_"),
           plannedDate: nextDate,
+          dueDate: nextDue,
           done: false,
           doneAt: undefined,
           actualMs: undefined,
@@ -1963,12 +2014,8 @@ export class TimeStackCore {
       }
       this.active.startMs = rec.endMs;
     }
-    // 挂起栈的累计时长按现存片段重算（被裁掉的部分不再虚计）
-    for (const e of this.stack) {
-      e.accumulatedMs = this.segments
-        .filter((r) => r.sessionId === e.sessionId)
-        .reduce((s, r) => s + (r.endMs - r.startMs), 0);
-    }
+    // 挂起栈 / 当前计时段的累计时长按现存片段重算（被裁掉的部分不再虚计）
+    this.recalcAccumulated();
   }
 
   /**
@@ -1978,21 +2025,105 @@ export class TimeStackCore {
   updateSegment(segId: string, patch: { slotId?: string; itemName?: string; startMs?: number; endMs?: number }): Segment | null {
     const rec = this.segments.find((r) => r.id === segId);
     if (!rec) return null;
-    const startMs = patch.startMs ?? rec.startMs;
-    const endMs = patch.endMs ?? rec.endMs;
+    const startMs = Math.max(0, patch.startMs ?? rec.startMs);
+    // 结束时间不能晚于现在，避免凭空造出未来时长
+    const endMs = Math.min(patch.endMs ?? rec.endMs, this.now());
     if (endMs - startMs < MIN) return null;
     this.snapshotUndoable("修改记录");
     if (patch.slotId !== undefined) {
       rec.slotId = patch.slotId;
-      rec.slotName = this.getSlot(patch.slotId)?.name ?? "";
+      rec.slotName = patch.slotId === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : this.getSlot(patch.slotId)?.name ?? "";
     }
     if (patch.itemName !== undefined) rec.itemName = patch.itemName.trim() || rec.itemName;
-    rec.startMs = Math.max(0, startMs);
+    rec.startMs = startMs;
     rec.endMs = endMs;
     this.resolveOverlaps(rec);
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
     return rec;
+  }
+
+  /** 同一 session 的累计时长按现存片段重算（编辑 / 收回时间后防止重复计时） */
+  private recalcAccumulated() {
+    const sumOf = (sessionId: string) =>
+      this.segments
+        .filter((r) => r.sessionId === sessionId)
+        .reduce((s, r) => s + Math.max(0, r.endMs - r.startMs), 0);
+    if (this.active) this.active.accumulatedMs = sumOf(this.active.sessionId);
+    for (const e of this.stack) e.accumulatedMs = sumOf(e.sessionId);
+  }
+
+  /**
+   * 调整正在计时那段的开始时间（例如离座误选「丢弃」后用这里收回时间）。
+   * 新范围优先：落在 [startMs, now) 里的既有片段会被裁掉；8 秒内可撤销。
+   */
+  updateActiveStart(startMs: number): boolean {
+    if (!this.active) return false;
+    const now = this.now();
+    const next = Math.max(0, Math.min(Math.round(startMs), now - MIN));
+    if (next === this.active.startMs) return true;
+    this.snapshotUndoable("调整开始时间");
+    const kept: Segment[] = [];
+    for (const r of this.segments) {
+      if (r.endMs <= next || r.startMs >= now) {
+        kept.push(r);
+      } else if (r.startMs >= next && r.endMs <= now) {
+        // 完全被正在计时的段覆盖 → 删除
+      } else if (r.startMs < next) {
+        kept.push({ ...r, id: uid("R"), endMs: next });
+      } else {
+        kept.push({ ...r, id: uid("R"), startMs: now });
+      }
+    }
+    this.segments = kept;
+    this.active.startMs = next;
+    this.recalcAccumulated();
+    this.emit();
+    return true;
+  }
+
+  /** 修改正在计时那段的归属方块 / 事项名 */
+  updateActive(patch: { slotId?: string; itemName?: string }): boolean {
+    if (!this.active) return false;
+    if (patch.slotId !== undefined) {
+      if (patch.slotId === UNCATEGORIZED_ID) {
+        this.active.slotId = UNCATEGORIZED_ID;
+        this.active.slotName = UNCATEGORIZED_NAME;
+      } else {
+        const slot = this.getSlot(patch.slotId);
+        if (!slot) return false;
+        this.active.slotId = slot.id;
+        this.active.slotName = slot.name;
+      }
+    }
+    if (patch.itemName !== undefined) {
+      const name = patch.itemName.trim();
+      if (name) this.active.itemName = name;
+    }
+    this.emit();
+    return true;
+  }
+
+  /**
+   * 预览编辑 / 补录的影响：不落库，只算 [startMs, endMs) 会删除几段、截短几段。
+   * segId 传 "ACTIVE" 时表示正在计时那段；传片段 id 时忽略它自身。
+   */
+  describeOverlap(segId: string, startMs: number, endMs: number): { removed: number; trimmed: number } {
+    const start = Math.max(0, startMs);
+    const end = Math.min(endMs, this.now());
+    let removed = 0;
+    let trimmed = 0;
+    for (const r of this.segments) {
+      if (r.id === segId) continue;
+      if (r.endMs <= start || r.startMs >= end) continue;
+      if (r.startMs >= start && r.endMs <= end) removed++;
+      else trimmed++;
+    }
+    if (segId !== "ACTIVE" && this.active) {
+      const activeEnd = this.now();
+      if (this.active.startMs < end && activeEnd > start) trimmed++;
+    }
+    return { removed, trimmed };
   }
 
   setNote(segId: string, note: string) {

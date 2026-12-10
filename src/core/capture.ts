@@ -13,6 +13,8 @@ export interface CaptureResult {
   plannedMin?: number | null;
   /** 末尾 ~30m / ~1h / ~1h30 估出的分钟数 */
   estimateMin?: number;
+  /** 末尾 !周五 / !12-12 / !明天 解析出的截止日期（只到天） */
+  dueDate?: string;
   /** 末尾「每周五」这类重复规则 */
   recur?: TaskRecur;
   error?: "empty" | "no-slot";
@@ -53,6 +55,17 @@ export function parseCaptureInput(raw: string, slots: Slot[], todayKey: string):
     if (total > 0 && total < 24 * 60) {
       estimateMin = total;
       rest = rest.slice(0, estMatch.index).trim();
+    }
+  }
+
+  // 末尾截止日期：!周五 / !明天 / !12-12；解析不到就当普通文本，不误吞
+  let dueDate: string | undefined;
+  const dueMatch = /(?:^|\s)!(\S+)\s*$/.exec(rest);
+  if (dueMatch) {
+    const date = resolveNaturalDate(dueMatch[1], todayKey);
+    if (date) {
+      dueDate = date;
+      rest = rest.slice(0, dueMatch.index).trim();
     }
   }
 
@@ -134,10 +147,11 @@ export function parseCaptureInput(raw: string, slots: Slot[], todayKey: string):
       plannedDate,
       plannedMin,
       estimateMin,
+      dueDate,
       recur,
       error: "empty",
     };
   }
 
-  return { ok: true, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin, estimateMin, recur };
+  return { ok: true, text: rest, note: notes.join("\n"), categoryId, plannedDate, plannedMin, estimateMin, dueDate, recur };
 }

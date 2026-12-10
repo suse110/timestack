@@ -88,6 +88,20 @@ export function addDaysToKey(key: string, days: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+/** 两个本地日期键之间相差的天数（to - from）；解析失败返回 null */
+export function daysBetweenKeys(fromKey: string, toKey: string): number | null {
+  const a = parseKey(fromKey);
+  const b = parseKey(toKey);
+  if (!a || !b) return null;
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
+}
+
+/** 毫秒 → 本地日期键（与 format.dateKey 同义，plan 内部用，避免循环依赖） */
+function localDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 /** ISO 星期：1=周一 … 7=周日 */
 export function isoWeekdayOfKey(key: string): number {
   const d = parseKey(key);
@@ -184,14 +198,15 @@ export function taskPlanStartMs(task: { plannedDate?: string; plannedMin?: numbe
   return d.getTime();
 }
 
-/** 逾期：过了计划日期；或今天已过计划开始 + 缓冲。没排点的任务当天不算逾期 */
+/** 逾期：有截止日期时只看截止日期；否则看计划日期 / 今天已过计划开始 + 缓冲。 */
 export function isTaskOverdueAt(
-  task: { plannedDate?: string; plannedMin?: number | null; done: boolean },
+  task: { plannedDate?: string; plannedMin?: number | null; dueDate?: string; done: boolean },
   nowMs: number,
 ): boolean {
-  if (task.done || !task.plannedDate) return false;
-  const today = new Date(nowMs);
-  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  if (task.done) return false;
+  const todayKey = localDateKey(nowMs);
+  if (task.dueDate) return task.dueDate < todayKey;
+  if (!task.plannedDate) return false;
   if (task.plannedDate < todayKey) return true;
   if (task.plannedDate > todayKey) return false;
   const start = taskPlanStartMs(task);

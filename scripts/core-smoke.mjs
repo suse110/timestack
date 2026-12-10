@@ -924,5 +924,146 @@ check("每周文案", m.fmtRecur({ weekdays: [1, 3, 5] }) === "每周一、三�
 check("本周一", m.startOfWeekKey("2026-12-09") === "2026-12-07");
 check("下一次周五", m.nextOccurrenceKey([5], "2026-12-07") === "2026-12-11");
 
+// 34. 截止日期：捕获、今日计划、逾期、排序、多天、重复平移
+const capDue = m.parseCaptureInput("写周报 明天 14:00 !周五 ~1h", m.emptySnapshot().slots, "2026-12-07");
+check(
+  "捕获截止日期并与时间/估时共存",
+  capDue.ok &&
+    capDue.text === "写周报" &&
+    capDue.plannedDate === "2026-12-08" &&
+    capDue.plannedMin === 840 &&
+    capDue.dueDate === "2026-12-11" &&
+    capDue.estimateMin === 60,
+);
+const capDueBad = m.parseCaptureInput("写周报 !随便", m.emptySnapshot().slots, "2026-12-07");
+check("解析不到的 ! 当普通文本", capDueBad.ok && capDueBad.text === "写周报 !随便" && capDueBad.dueDate === undefined);
+
+const dueBadSnap = m.emptySnapshot();
+dueBadSnap.tasks = [
+  { id: "tk_baddue", text: "坏截止", categoryId: null, dueDate: "2026-13-40", done: false, createdAt: at1410 },
+];
+const cBad = new m.TimeStackCore(() => at1410);
+cBad.load(dueBadSnap);
+check("非法截止日期在载入时丢弃", cBad.getTask("tk_baddue").dueDate === undefined);
+
+const cDue = new m.TimeStackCore(() => at1410);
+cDue.load(m.emptySnapshot());
+const dueOnly = cDue.addTask({ text: "只设截止", dueDate: "2026-12-07" });
+const futureDue = cDue.addTask({ text: "未来截止", dueDate: "2026-12-09" });
+const pastDue = cDue.addTask({ text: "计划日已过但截止未到", plannedDate: "2026-12-01", dueDate: "2026-12-08" });
+const overdueDue = cDue.addTask({ text: "截止已过", dueDate: "2026-12-06" });
+check(
+  "只设截止的任务当天进今日计划",
+  !!dueOnly && dueOnly.plannedDate === undefined && cDue.todayTasks("2026-12-07").some((t) => t.id === dueOnly.id),
+);
+check("未来截止不进今天", !cDue.todayTasks("2026-12-07").some((t) => t.id === futureDue.id));
+check("截止当天不算逾期", !cDue.isTaskOverdue(dueOnly));
+check("有截止时计划日已过但截止未到不算逾期", !cDue.isTaskOverdue(pastDue));
+check("截止已过算逾期", cDue.isTaskOverdue(overdueDue));
+check("逾期列表包含截止已过", cDue.carriedTasks().some((t) => t.id === overdueDue.id));
+check("有截止时不走旧计划日逾期", !cDue.carriedTasks().some((t) => t.id === pastDue.id));
+
+const cSort = new m.TimeStackCore(() => at1410);
+cSort.load(m.emptySnapshot());
+cSort.addTask({ text: "晚截止", categoryId: "dev", dueDate: "2026-12-12" });
+cSort.addTask({ text: "早截止", categoryId: "dev", dueDate: "2026-12-10" });
+cSort.addTask({ text: "有开始时间", categoryId: "dev", plannedDate: "2026-12-07", plannedMin: 600 });
+check(
+  "排序：开始时间 → 截止日期 → 创建时间",
+  cSort.tasksForCategory("dev").map((t) => t.text).join("|") === "有开始时间|早截止|晚截止",
+);
+check("可单独清空截止日期", cSort.setTaskDue(cSort.tasks[0].id, null) && cSort.tasks[0].dueDate === undefined);
+
+const cRangeDue = new m.TimeStackCore(() => at1410);
+cRangeDue.load(m.emptySnapshot());
+const rangeDueTask = cRangeDue.addTask({
+  text: "多天带截止",
+  plannedDate: "2026-12-09",
+  plannedMin: 540,
+  dueDate: "2026-12-12",
+});
+cRangeDue.planTaskRange(rangeDueTask.id, "2026-12-09", 540, 3);
+const rangeDueDays = ["2026-12-09", "2026-12-10", "2026-12-11"];
+check(
+  "多天排期只有最后一天带截止",
+  rangeDueDays.map((d) => cRangeDue.plannedTasks(d)[0].dueDate ?? "").join("|") === "||2026-12-12",
+);
+
+const cRecDue = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());
+cRecDue.load(m.emptySnapshot());
+const recurDue = cRecDue.addTask({
+  text: "带截止的周报",
+  plannedDate: "2026-12-11",
+  plannedMin: 600,
+  dueDate: "2026-12-14",
+  recur: { kind: "weekly", weekdays: [5] },
+});
+cRecDue.markTaskDone(recurDue.id);
+const recurDueNext = cRecDue.tasks.find((t) => !t.done && t.text === "带截止的周报");
+check(
+  "重复任务的下一条截止按天数差平移",
+  !!recurDueNext && recurDueNext.plannedDate === "2026-12-18" && recurDueNext.dueDate === "2026-12-21",
+);
+
+// 35. 程序分类覆盖表
+const classify = m.buildAppClassifier([
+  { app: "AutoClaw2", cat: "dev" },
+  { app: "C:\\Program Files\\Foo\\bar.exe", cat: "chat" },
+  { app: "x-unknown.exe", cat: "not-a-category" },
+]);
+check("自定义规则忽略大小写并自动补 .exe", classify("autoclaw2.EXE").id === "dev");
+check("完整路径只取文件名", classify("C:\\Program Files\\Foo\\BAR.EXE").id === "chat");
+check("非法分类回落内置规则", classify("x-unknown.exe").id === "other");
+check("AI 助手内置分类收录 AutoClaw 与豆包", m.appCategory("AutoClaw2.exe").id === "ai" && m.appCategory("doubao.exe").id === "ai");
+check("内置分类清单包含 AI 助手", m.APP_CATEGORIES.some((c) => c.id === "ai"));
+const customTotals = m.categoryTotals(
+  [
+    { app: "AutoClaw2.exe", ms: 60000 },
+    { app: "chrome.exe", ms: 30000 },
+  ],
+  m.buildAppClassifier([{ app: "AutoClaw2.exe", cat: "dev" }]),
+);
+check("分类统计接受自定义分类器", customTotals[0].cat.id === "dev" && customTotals[1].cat.id === "web");
+
+// 36. 正在计时的记录：收回时间 / 重叠预览 / 结束时间钳制
+let actNow = new Date(2026, 11, 2, 9, 0).getTime();
+const cAct = new m.TimeStackCore(() => actNow);
+cAct.load(m.emptySnapshot());
+cAct.tap("dev");
+const actStart = actNow;
+actNow += 30 * MIN;
+cAct.splitActiveAt(actStart + 10 * MIN, actStart + 20 * MIN);
+check("丢弃离座后主动段从归来时刻继续", cAct.active.startMs === actStart + 20 * MIN && cAct.segments.length === 1);
+const actOverlap = cAct.describeOverlap("ACTIVE", actStart, actNow);
+check("收回时间预览会删除被覆盖的旧片段", actOverlap.removed === 1 && actOverlap.trimmed === 0);
+check("updateActiveStart 收回时间", cAct.updateActiveStart(actStart) && cAct.active.startMs === actStart);
+check("收回后旧片段被删除且累计不重复", cAct.segments.length === 0 && cAct.active.accumulatedMs === 0);
+check(
+  "正在计时那段的开始时间不能晚于现在 1 分钟",
+  (() => {
+    const before = cAct.active.startMs;
+    const ok = cAct.updateActiveStart(actNow);
+    return ok && cAct.active.startMs === actNow - MIN && cAct.active.startMs > before;
+  })(),
+);
+check(
+  "正在计时那段可改为未分类",
+  cAct.updateActive({ slotId: "uncategorized" }) &&
+    cAct.active.slotId === "uncategorized" &&
+    cAct.active.slotName === "未分类",
+);
+check("正在计时那段可改事项名", cAct.updateActive({ itemName: "改过名的任务" }) && cAct.active.itemName === "改过名的任务");
+
+let futNow = new Date(2026, 11, 2, 9, 0).getTime();
+const cFut = new m.TimeStackCore(() => futNow);
+cFut.load(m.emptySnapshot());
+cFut.tap("dev");
+futNow += 20 * MIN;
+cFut.tap("dev");
+const futSeg = cFut.segments[0];
+futNow += 10 * MIN;
+const futUpdated = cFut.updateSegment(futSeg.id, { endMs: futNow + 60 * MIN });
+check("updateSegment 结束时间钳到现在", !!futUpdated && futUpdated.endMs === futNow);
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
