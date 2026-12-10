@@ -1885,6 +1885,123 @@ select.field:focus {
   margin-top: 2px;
   flex-shrink: 0;
 }
+/* ---------- 日期 / 时间控件：滚轮 + 键盘 + 快捷片 ---------- */
+.dt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.dt-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dt-date-box,
+.dt-time-box {
+  cursor: ew-resize;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--r-input);
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+.dt-date-box:hover,
+.dt-time-box:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+}
+.dt-date-box:focus-within,
+.dt-time-box:focus-within {
+  border-color: var(--info);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 22%, transparent);
+}
+.dt-date-box.disabled,
+.dt-time-box.disabled {
+  opacity: 0.5;
+}
+.dt-date-label {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  min-width: 62px;
+}
+.dt-date-label b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.dt-date-label span {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.dt-date-label.dt-empty b {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+.dt-native {
+  min-width: 130px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.dt-native::-webkit-calendar-picker-indicator {
+  opacity: 0.7;
+  cursor: pointer;
+}
+.dt-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dt-quick .mini {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.dt-quick .mini.on {
+  border-color: color-mix(in srgb, var(--info) 55%, var(--line));
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  color: var(--info);
+}
+.dt-time-input {
+  cursor: text;
+  width: 58px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 14px;
+  text-align: center;
+  letter-spacing: 0.5px;
+  outline: none;
+}
+.dt-time-input.invalid {
+  color: var(--danger);
+}
+.dt-time-unit {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.dt-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
 .tpl-list {
   display: flex;
   flex-direction: column;

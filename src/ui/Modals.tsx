@@ -8,6 +8,7 @@ import { UNCATEGORIZED_ID, UNCATEGORIZED_NAME, type Slot } from "../core/types";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 import { AttachmentEditor } from "./attachments";
+import { DateField, TimeField, combineDateTime, minutesToTime, splitDateTime, timeToMinutes } from "./DateTimeFields";
 
 export type ModalState =
   | { kind: "note"; segId: string }
@@ -248,26 +249,21 @@ function PlanModal({ taskId }: { taskId: string }) {
     >
       <div className="field">
         日期（不填 = 先不排期，只记估时 / 截止日期）
-        <input
-          type="date"
-          className="input"
+        <DateField
           value={date}
-          onChange={(e) => {
-            setDate(e.target.value);
-            if (!e.target.value) setDays("1");
+          onChange={(v) => {
+            setDate(v);
+            if (!v) setDays("1");
           }}
+          allowEmpty
+          emptyLabel="不排期"
+          quick="future"
+          ariaLabel="排期日期"
         />
       </div>
       <div className="field">
         截止日期（可选，只到天）
-        <div className="row">
-          <input type="date" className="input" value={due} onChange={(e) => setDue(e.target.value)} />
-          {due && (
-            <button type="button" className="mini" onClick={() => setDue("")}>
-              清空
-            </button>
-          )}
-        </div>
+        <DateField value={due} onChange={setDue} allowEmpty emptyLabel="不设" quick="future" ariaLabel="截止日期" hint={false} />
         <span className="muted" style={{ fontSize: 11 }}>
           截止日期与开始时间互不影响；只设截止日期也会在当天进入今日计划。
         </span>
@@ -332,7 +328,7 @@ function PlanModal({ taskId }: { taskId: string }) {
       {date && fixed && (
         <div className="field">
           开始时间
-          <input type="time" className="input" value={time} onChange={(e) => setTime(e.target.value)} step={60} />
+          <TimeField value={time} onChange={setTime} ariaLabel="计划开始时间" />
         </div>
       )}
       {dayCount > 1 && previewDates.length > 0 && (
@@ -430,19 +426,6 @@ function fromTimeInput(v: string, fallback: number): number {
   const d = new Date(fallback);
   d.setHours(Number(m[1]), Number(m[2]), 0, 0);
   return d.getTime();
-}
-
-/** 毫秒 → datetime-local 值（本地时区，精确到分钟） */
-function toDateTimeInput(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-function fromDateTimeInput(v: string, fallback: number): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v);
-  if (!m) return fallback;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0, 0);
-  return Number.isNaN(d.getTime()) ? fallback : d.getTime();
 }
 
 /** 模板编辑器：可编辑任意模板（内置模板编辑后会保存为同名用户模板并优先生效） */
@@ -597,20 +580,43 @@ function EditSegModal({ segId }: { segId: string }) {
   if (!seg) return null;
   const [slotId, setSlotId] = useState(seg.slotId);
   const [itemName, setItemName] = useState(seg.itemName);
-  const [startV, setStartV] = useState(toDateTimeInput(seg.startMs));
-  const [endV, setEndV] = useState(live ? "" : toDateTimeInput(seg.endMs));
-  const [note, setNoteV] = useState(seg.note ?? "");
   const nowMs = Date.now();
-  const startMs = fromDateTimeInput(startV, seg.startMs);
-  const endMs = live ? nowMs : fromDateTimeInput(endV, seg.endMs);
+  const todayK = dateKey(nowMs);
+  const initStart = splitDateTime(seg.startMs);
+  const initEnd = splitDateTime(live ? nowMs : seg.endMs);
+  const [startDateV, setStartDateV] = useState(initStart.date);
+  const [startTimeV, setStartTimeV] = useState(initStart.time);
+  const [endDateV, setEndDateV] = useState(initEnd.date);
+  const [endTimeV, setEndTimeV] = useState(initEnd.time);
+  const [note, setNoteV] = useState(seg.note ?? "");
+  const startMs = combineDateTime(startDateV, startTimeV, seg.startMs);
+  const endMs = live ? nowMs : combineDateTime(endDateV, endTimeV, seg.endMs);
   const overlap = startMs < endMs && endMs <= nowMs ? core.describeOverlap(segId, startMs, endMs) : null;
+  // 时间字段的边界：同一天时不能让开始≥结束；结束最晚停到现在
+  const startMin = timeToMinutes(startTimeV) ?? 0;
+  const endMin = timeToMinutes(endTimeV) ?? 0;
+  const sameDay = startDateV === endDateV;
+  const nowMin = new Date(nowMs).getHours() * 60 + new Date(nowMs).getMinutes();
+  const startMaxMin = sameDay ? Math.max(0, endMin - 1) : 1439;
+  const endMinBound = sameDay ? Math.min(1439, startMin + 1) : 0;
+  const endMaxBound = endDateV === todayK ? Math.max(endMinBound, nowMin) : 1439;
+  const setStartAt = (t: number) => {
+    const p = splitDateTime(t);
+    setStartDateV(p.date);
+    setStartTimeV(p.time);
+  };
+  const setEndAt = (t: number) => {
+    const p = splitDateTime(t);
+    setEndDateV(p.date);
+    setEndTimeV(p.time);
+  };
   const shift = (which: "start" | "end", minutes: number) => {
     if (which === "start") {
       const t = startMs + minutes * 60000;
-      if (t >= 0 && t < endMs) setStartV(toDateTimeInput(t));
+      if (t >= 0 && t < endMs) setStartAt(t);
     } else if (!live) {
       const t = Math.min(nowMs, endMs + minutes * 60000);
-      if (t > startMs) setEndV(toDateTimeInput(t));
+      if (t > startMs) setEndAt(t);
     }
   };
   const shifts = (which: "start" | "end") => (
@@ -676,13 +682,17 @@ function EditSegModal({ segId }: { segId: string }) {
     >
       <div className="field">
         开始时间
-        <input
-          type="datetime-local"
-          className="input"
-          step={60}
-          value={startV}
-          onChange={(e) => setStartV(e.target.value)}
-        />
+        <div className="dt-line">
+          <DateField
+            value={startDateV}
+            onChange={setStartDateV}
+            quick="past"
+            maxKey={endDateV}
+            hint={false}
+            ariaLabel="开始日期"
+          />
+          <TimeField value={startTimeV} onChange={setStartTimeV} maxMinute={startMaxMin} ariaLabel="开始时间" />
+        </div>
         {shifts("start")}
       </div>
       <div className="field">
@@ -691,13 +701,28 @@ function EditSegModal({ segId }: { segId: string }) {
           <div className="mono muted">进行中 · 目前 {fmtDur(Math.max(0, nowMs - startMs))}</div>
         ) : (
           <>
-            <input
-              type="datetime-local"
-              className="input"
-              step={60}
-              value={endV}
-              onChange={(e) => setEndV(e.target.value)}
-            />
+            <div className="dt-line">
+              <DateField
+                value={endDateV}
+                onChange={(v) => {
+                  setEndDateV(v);
+                  if (v === todayK && endMin > nowMin) setEndTimeV(minutesToTime(Math.max(startMin + 1, nowMin)));
+                }}
+                quick="past"
+                minKey={startDateV}
+                maxKey={todayK}
+                hint={false}
+                ariaLabel="结束日期"
+              />
+              <TimeField
+                value={endTimeV}
+                onChange={setEndTimeV}
+                minMinute={endMinBound}
+                maxMinute={endMaxBound}
+                hint={false}
+                ariaLabel="结束时间"
+              />
+            </div>
             {shifts("end")}
           </>
         )}
@@ -852,6 +877,10 @@ function GapModal({ startMs, endMs }: { startMs: number; endMs: number }) {
   const [end, setEnd] = useState(endMs);
   const clampStart = (v: number) => setStart(Math.max(startMs, Math.min(v, end - 60000)));
   const clampEnd = (v: number) => setEnd(Math.max(start + 60000, Math.min(v, endMs)));
+  const startMinRaw = timeToMinutes(toTimeInput(startMs)) ?? 0;
+  const endMinRaw = timeToMinutes(toTimeInput(endMs)) ?? 0;
+  const curStartMin = timeToMinutes(toTimeInput(start)) ?? 0;
+  const curEndMin = timeToMinutes(toTimeInput(end)) ?? 0;
   return (
     <Modal
       title={`补录 ${fmtClock(startMs)}–${fmtClock(endMs)} 的空白`}
@@ -870,12 +899,25 @@ function GapModal({ startMs, endMs }: { startMs: number; endMs: number }) {
     >
       <div className="field">
         实际时间段（可拖动微调；空白里没做事的部分留空即可）
-        <div className="row">
-          <input type="time" className="input" value={toTimeInput(start)} onChange={(e) => clampStart(fromTimeInput(e.target.value, start))} step={60} />
+        <div className="dt-line">
+          <TimeField
+            value={toTimeInput(start)}
+            onChange={(v) => clampStart(fromTimeInput(v, start))}
+            minMinute={startMinRaw}
+            maxMinute={Math.max(startMinRaw, curEndMin - 1)}
+            ariaLabel="补录开始时间"
+          />
           <span className="muted" style={{ alignSelf: "center" }}>
             至
           </span>
-          <input type="time" className="input" value={toTimeInput(end)} onChange={(e) => clampEnd(fromTimeInput(e.target.value, end))} step={60} />
+          <TimeField
+            value={toTimeInput(end)}
+            onChange={(v) => clampEnd(fromTimeInput(v, end))}
+            minMinute={Math.min(endMinRaw, curStartMin + 1)}
+            maxMinute={endMinRaw}
+            hint={false}
+            ariaLabel="补录结束时间"
+          />
           <span className="mono muted" style={{ alignSelf: "center", whiteSpace: "nowrap" }}>
             {fmtDur(end - start)}
           </span>

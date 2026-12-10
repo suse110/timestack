@@ -25,6 +25,7 @@ writeFileSync(
    import { DayRibbon } from "${root}/src/ui/DayRibbon";
    import { HelpPanel } from "${root}/src/ui/HelpPanel";
    import { Modals } from "${root}/src/ui/Modals";
+   import { DateField, TimeField } from "${root}/src/ui/DateTimeFields";
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
@@ -63,6 +64,10 @@ writeFileSync(
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
      HelpPanel: () => renderToString(createElement(HelpPanel, { onClose() {} })),
+     DateTime: () => renderToString(createElement("div", null,
+       createElement(DateField, { value: todayKey, onChange() {}, quick: "due", allowEmpty: true, emptyLabel: "不设" }),
+       createElement(TimeField, { value: "10:59", onChange() {} }),
+     )),
    };
    export async function seed() {
      await initStore();
@@ -121,7 +126,7 @@ const run = (phase, names) => {
   }
 };
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
-run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel"]);
+run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel", "DateTime"]);
 await m.seed();
 run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar"]);
 const expect = [
@@ -140,7 +145,9 @@ const expect = [
   ["收件箱任务显示排期入口", m.cases.TaskRowInbox().includes("排期"), "TaskRowInbox"],
   ["任务行显示截止日期", m.cases.TaskRowDue().includes("截止 "), "TaskRowDue"],
   ["只设截止的任务显示今天截止", m.cases.TaskRowDueOnly().includes("今天截止"), "TaskRowDueOnly"],
-  ["正在计时的记录可编辑开始时间", m.cases.ActiveEdit().includes("datetime-local") && m.cases.ActiveEdit().includes("进行中"), "ActiveEdit"],
+  ["正在计时的记录可编辑开始时间", m.cases.ActiveEdit().includes("dt-time-input") && m.cases.ActiveEdit().includes("进行中"), "ActiveEdit"],
+  ["日期控件渲染快捷片与不设", m.cases.DateTime().includes("dt-quick") && m.cases.DateTime().includes("不设"), "DateTime"],
+  ["时间控件渲染时分输入", m.cases.DateTime().includes("dt-time-input") && m.cases.DateTime().includes("10:59"), "DateTime"],
 ];
 for (const [name, ok, from] of expect) {
   console.log(`${ok ? "ok  " : "FAIL"} 文案 / ${name}  (${from})`);
