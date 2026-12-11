@@ -13,6 +13,9 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const active = c.active?.taskId === task.id;
   const overdue = c.isTaskOverdue(task);
   const remindOn = c.taskReminderOn(task);
+  const checklist = c.checklistProgress(task);
+  const blockedBy = c.taskBlockedBy(task.id);
+  const tags = task.tags ?? [];
   const planTime = fmtPlanMin(task.plannedMin);
   const dueToday = task.dueDate === today;
   const dueState = task.dueDate ? (task.dueDate < today ? "over" : dueToday ? "today" : "") : "";
@@ -51,11 +54,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         fn: () => c.setTaskReminder(task.id, !remindOn),
       });
     }
-    items.push("sep", { label: "✎ 重命名任务…", fn: () => ui.openRenameTask(task.id) });
-    items.push({
-      label: task.note ? "📝 编辑任务备注…" : "📝 补充任务备注…",
-      fn: () => ui.openTaskNote(task.id),
-    });
+    items.push("sep", { label: "⚙ 任务设置…（名称/分类/排期/标签/清单/依赖）", fn: () => ui.openTaskDetail(task.id) });
     items.push({ label: "删除任务", danger: true, fn: () => deleteTaskAction(c, ui, task.id) });
     ui.openCtx(e.clientX, e.clientY, task.text, items);
   };
@@ -82,7 +81,13 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   const name = (
     <button
       className="task-name"
-      title={active ? "点击停止" : `开始计时：${task.text}`}
+      title={
+        blockedBy.length
+          ? `等待「${blockedBy.map((t) => t.text).join("」「")}」完成后才能开始`
+          : active
+            ? "点击停止"
+            : `开始计时：${task.text}`
+      }
       onClick={() => tapTaskAction(c, ui, task.id)}
     >
       {task.text}
@@ -117,6 +122,31 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
   })();
 
   const remind = remindOn ? <span className="task-remind" title="到点提醒">🔔</span> : null;
+  const tagChips = tags.length ? (
+    <span className="task-tags" title={tags.map((t) => `#${t}`).join(" ")}>
+      {tags.slice(0, 3).map((t) => (
+        <span key={t} className="task-tag">#{t}</span>
+      ))}
+      {tags.length > 3 ? <span className="task-tag">+{tags.length - 3}</span> : null}
+    </span>
+  ) : null;
+  const checkBadge = checklist.total > 0 ? (
+    <button
+      className={`task-check-progress${checklist.done === checklist.total ? " all" : ""}`}
+      title={`检查清单 ${checklist.done}/${checklist.total}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        ui.openTaskDetail(task.id);
+      }}
+    >
+      ☑ {checklist.done}/{checklist.total}
+    </button>
+  ) : null;
+  const blockedBadge = blockedBy.length > 0 ? (
+    <span className="task-blocked" title={`等待：${blockedBy.map((t) => t.text).join("、")}`}>
+      ⏳ 等 {blockedBy[0].text}
+    </span>
+  ) : null;
   const taskNoteCount = (task.note?.trim() ? 1 : 0) + (task.attachments?.length ?? 0);
   const taskNote = taskNoteCount > 0
     ? (
@@ -125,7 +155,7 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
           title={`任务备注${task.attachments?.length ? ` · ${task.attachments.length} 张图片` : ""}${task.note ? `：${task.note}` : ""}`}
           onClick={(e) => {
             e.stopPropagation();
-            ui.openTaskNote(task.id);
+            ui.openTaskDetail(task.id);
           }}
         >
           📝{taskNoteCount > 1 ? ` ${taskNoteCount}` : ""}
@@ -142,6 +172,9 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
         {name}
         <div className="task-meta">
           {time}
+          {tagChips}
+          {blockedBadge}
+          {checkBadge}
           {dueChip}
           {estimate}
           {actual}
@@ -171,17 +204,20 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       {check}
       {time}
       {name}
+      {tagChips}
+      {blockedBadge}
+      {checkBadge}
       {dueChip}
       {taskNote}
       <button
         className="task-rename"
-        title="重命名任务"
+        title="任务设置（名称/分类/排期/标签/清单/依赖）"
         onClick={(e) => {
           e.stopPropagation();
-          ui.openRenameTask(task.id);
+          ui.openTaskDetail(task.id);
         }}
       >
-        ✎
+        ⚙
       </button>
       {estimate}
       {task.recur && (

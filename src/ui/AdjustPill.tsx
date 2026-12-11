@@ -4,7 +4,10 @@ import { fmtClock, fmtDur } from "../core/format";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 
-export type PillState = { kind: "backfill"; gapMin?: number; prefillMin?: number } | { kind: "rollback"; segId: string } | null;
+export type PillState =
+  | { kind: "backfill"; gapMin?: number; prefillMin?: number; awayStartMs?: number; awayEndMs?: number }
+  | { kind: "rollback"; segId: string }
+  | null;
 
 const AUTO_HIDE_MS = 9000;
 
@@ -25,6 +28,11 @@ export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>
   const paused = useRef(false);
 
   const isBackfill = state.kind === "backfill";
+  // 刚结束的那段无任务离座：可以改成「那段时间在做别的事」，单独记一条
+  const away =
+    isBackfill && state.awayStartMs != null && state.awayEndMs != null
+      ? { from: state.awayStartMs, to: state.awayEndMs }
+      : null;
   const seg = isBackfill ? null : core.segments.find((r) => r.id === state.segId) ?? null;
   const maxMin = isBackfill ? 240 : Math.max(0, Math.floor(((seg?.endMs ?? 0) - (seg?.startMs ?? 0)) / 60000) - 1);
 
@@ -137,6 +145,15 @@ export function AdjustPill({ state, onClose }: { state: Exclude<PillState, null>
           <button className={`pill-btn primary ${min > 0 ? "" : "disabled"}`} disabled={min <= 0} onClick={apply} title={min > 0 ? "" : "先把分钟数调成大于 0"}>
             {btn}
           </button>
+          {away && (
+            <button
+              className="pill-btn"
+              onClick={() => { onClose(); ui.openAway(away.from, away.to); }}
+              title="那段时间在做别的事：记成一条单独的记录，不动现在的计时"
+            >
+              做别的…
+            </button>
+          )}
           <button className="pill-btn" onClick={() => { onClose(); ui.openNote(isBackfill ? "ACTIVE" : state.segId); }}>
             补备注
           </button>

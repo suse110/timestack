@@ -4,7 +4,7 @@ import { PALETTE, item } from "../core/defaults";
 import { fmtClock, fmtDateTime, fmtDur, addDays, dateKey } from "../core/format";
 import { fmtEstimate, fmtPlanMin, parseEstimateInput } from "../core/plan";
 import { parseTasks, type ImportRow } from "../core/import";
-import { UNCATEGORIZED_ID, UNCATEGORIZED_NAME, type Slot } from "../core/types";
+import { UNCATEGORIZED_ID, UNCATEGORIZED_NAME, type Slot, type Task } from "../core/types";
 import { sfx } from "../core/sound";
 import { useUi } from "./hooks";
 import { AttachmentEditor } from "./attachments";
@@ -18,10 +18,12 @@ export type ModalState =
   | { kind: "import"; prefill?: string }
   | { kind: "gap"; startMs: number; endMs: number }
   | { kind: "idle"; awayBeganAt: number; returnAt: number; minutes: number }
+  | { kind: "away"; startMs: number; endMs: number }
   | { kind: "template"; name: string | null; fromCurrent?: boolean; slots?: import("../core/types").Slot[]; existingNames?: string[] }
   | { kind: "plan"; taskId: string }
-  | { kind: "renametask"; taskId: string }
   | { kind: "tasknote"; taskId: string }
+  | { kind: "taskdetail"; taskId: string }
+  | { kind: "focus" }
   | null;
 
 function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
@@ -69,7 +71,14 @@ function Modal({ title, desc, children, footer, saveText, onSave, wide }: {
   );
 }
 
-export function Modals({ state, legacyMajor = false, accountId = "owner" }: { state: ModalState; legacyMajor?: boolean; accountId?: string }) {
+export function Modals({ state, legacyMajor = false, accountId = "owner", idleChoice = null, onIdleChoice }: {
+  state: ModalState;
+  legacyMajor?: boolean;
+  accountId?: string;
+  /** 上次在离座弹窗里选了什么（连同当时的离开时长档位） */
+  idleChoice?: IdleMemory | null;
+  onIdleChoice?: (choice: IdleChoice, bucket: IdleBucket) => void;
+}) {
   if (!state) return null;
   switch (state.kind) {
     case "note":
@@ -87,21 +96,163 @@ export function Modals({ state, legacyMajor = false, accountId = "owner" }: { st
     case "template":
       return <TemplateModal name={state.name} fromCurrent={state.fromCurrent} slots={state.slots} existingNames={state.existingNames} />;
     case "idle":
-      return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} />;
+      return <IdleModal awayBeganAt={state.awayBeganAt} returnAt={state.returnAt} minutes={state.minutes} remembered={idleChoice} onChoose={onIdleChoice} />;
+    case "away":
+      return <AwayModal startMs={state.startMs} endMs={state.endMs} />;
     case "plan":
       return <PlanModal taskId={state.taskId} />;
-    case "renametask":
-      return <RenameTaskModal taskId={state.taskId} />;
     case "tasknote":
       return <TaskNoteModal taskId={state.taskId} accountId={accountId} />;
+    case "taskdetail":
+      return <TaskDetailModal taskId={state.taskId} accountId={accountId} />;
+    case "focus":
+      return <FocusModal />;
   }
 }
 
+/** 离开时长分档：短（10 分钟内）/ 中 / 长（半小时以上），决定选项的先后顺序 */
+export type IdleBucket = "short" | "mid" | "long";
+export type IdleChoice = "discard" | "keep" | "rest" | "other";
+export interface IdleMemory {
+  choice: IdleChoice;
+  bucket: IdleBucket;
+}
+
+export function idleBucket(minutes: number): IdleBucket {
+  return minutes < 10 ? "short" : minutes < 30 ? "mid" : "long";
+}
+
+/**
+ * 选项顺序：把更可能的排前面（短离开多半在原任务上想事情；长离开更可能是被叫去做别的事）。
+ * 上次在同类时长下选过什么，就把它排第一。不替你决定，只调顺序。
+ */
+export function orderIdleChoices(minutes: number, remembered?: IdleMemory | null): IdleChoice[] {
+  const bucket = idleBucket(minutes);
+  const order: IdleChoice[] =
+    bucket === "short"
+      ? ["keep", "discard", "rest", "other"]
+      : bucket === "long"
+        ? ["discard", "other", "rest", "keep"]
+        : ["discard", "keep", "rest", "other"];
+  if (remembered && remembered.bucket === bucket) {
+    return [remembered.choice, ...order.filter((c) => c !== remembered.choice)];
+  }
+  return order;
+}
+
+/** 最近 30 天记录里用过的名字（新的在前、去重、最多 6 个）：给「别的事」当快捷填入 */
+function recentItemNames(limit = 6): string[] {
+  const since = Date.now() - 30 * 86400000;
+  const out: string[] = [];
+  for (let i = core.segments.length - 1; i >= 0 && out.length < limit; i--) {
+    const s = core.segments[i];
+    const name = s.itemName.trim();
+    if (s.endMs < since || !name || name === "离座" || name === core.active?.itemName || out.includes(name)) continue;
+    out.push(name);
+  }
+  return out;
+}
+
+/** 「这段时间在做什么」：填个名字（可点最近用过的），选归到哪个方块，记成一条记录 */
+function OtherForm({ startMs, endMs, onDone }: { startMs: number; endMs: number; onDone: () => void }) {
+  const ui = useUi();
+  const [name, setName] = useState("");
+  const [slotId, setSlotId] = useState(() => core.active?.slotId ?? core.slots[0]?.id ?? "");
+  const recent = recentItemNames();
+  const slot = core.getSlot(slotId);
+  const submit = () => {
+    const text = name.trim();
+    if (!text || !slot) return;
+    const seg = core.recordAway({ startMs, endMs, slotId: slot.id, itemName: text });
+    if (!seg) return;
+    sfx.done();
+    ui.toast(
+      `${fmtClock(startMs)}–${fmtClock(endMs)} 已记入「${slot.name} / ${text}」（8 秒内可撤销；选错了可在逐段明细里改时间）`,
+    );
+    onDone();
+  };
+  return (
+    // 输入法组字时的回车是选字，不是提交
+    <div className="away-form" onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && submit()}>
+      <input
+        className="input away-input"
+        type="text"
+        value={name}
+        maxLength={40}
+        placeholder="这段时间在做什么？"
+        autoFocus
+        onChange={(e) => setName(e.target.value)}
+      />
+      {recent.length > 0 && (
+        <div className="away-chips">
+          {recent.map((n) => (
+            <button key={n} className="mini" onClick={() => setName(n)}>
+              {n}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="row">
+        <span className="muted">归到</span>
+        <select className="input" value={slotId} onChange={(e) => setSlotId(e.target.value)}>
+          {core.slots.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <button className="primary" disabled={!name.trim() || !slot} onClick={submit}>
+          记上
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** 归座弹窗：键鼠无输入超过阈值，归来后问这段时间怎么算（提示而非猜测） */
-function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; returnAt: number; minutes: number }) {
+function IdleModal({ awayBeganAt, returnAt, minutes, remembered, onChoose }: {
+  awayBeganAt: number;
+  returnAt: number;
+  minutes: number;
+  remembered?: IdleMemory | null;
+  onChoose?: (choice: IdleChoice, bucket: IdleBucket) => void;
+}) {
   const ui = useUi();
   const rest = core.getSlot("rest");
   const awayDur = minutes * 60000;
+  const [other, setOther] = useState(false);
+  const order = orderIdleChoices(minutes, remembered).filter((c) => c !== "rest" || !!rest);
+  const remember = (c: IdleChoice) => onChoose?.(c, idleBucket(minutes));
+
+  const apply = (c: IdleChoice) => {
+    if (c === "discard") {
+      const r = core.splitActiveAt(awayBeganAt, returnAt);
+      sfx.stop();
+      ui.toast(
+        `${r?.finished ? `已丢弃离开的 ${fmtDur(awayDur)}，记为一次打断，计时从归来继续` : "离开时间已丢弃"}（8 秒内可撤销；选错了可在逐段明细里改时间）`,
+      );
+      remember(c);
+      ui.closeModal();
+    } else if (c === "keep") {
+      remember(c);
+      ui.closeModal();
+      ui.toast("离开时间保留在原任务里（8 秒内可撤销；选错了可在逐段明细里改时间）");
+    } else if (c === "rest" && rest) {
+      core.recordAway({ startMs: awayBeganAt, endMs: returnAt, slotId: rest.id, itemName: "离座" });
+      sfx.done();
+      ui.toast(`离开的 ${fmtDur(awayDur)} 已记入「${rest.name} / 离座」（8 秒内可撤销；选错了可在逐段明细里改时间）`);
+      remember(c);
+      ui.closeModal();
+    }
+  };
+
+  const meta: Record<IdleChoice, { title: string; hint: string }> = {
+    discard: { title: "算打断，丢弃离开时间", hint: "当前任务只记离开前的部分，打断统计 +1" },
+    keep: { title: "保留在原任务", hint: "离开也照算工作（适合想事情、看白板）" },
+    rest: { title: `记为离座（${rest?.name ?? "休息"}）`, hint: "把这段时间归到休息方块" },
+    other: { title: "记到别的事…", hint: "临时被打断去做了别的：填个名字，记成一条记录" },
+  };
+
   return (
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && ui.closeModal()}>
       <div className="modal">
@@ -115,45 +266,49 @@ function IdleModal({ awayBeganAt, returnAt, minutes }: { awayBeganAt: number; re
           {fmtClock(awayBeganAt)}–{fmtClock(returnAt)} 键鼠无输入 {fmtDur(awayDur)}。这段时间怎么算？
         </div>
         <div className="modal-body idle-choices">
-          <button
-            className="idle-choice primary"
-            onClick={() => {
-              const r = core.splitActiveAt(awayBeganAt, returnAt);
-              sfx.stop();
-              ui.toast(
-                `${r?.finished ? `已丢弃离开的 ${fmtDur(awayDur)}，记为一次打断，计时从归来继续` : "离开时间已丢弃"}（8 秒内可撤销；选错了可在逐段明细里改时间）`,
-              );
-              ui.closeModal();
-            }}
-          >
-            算打断，丢弃离开时间
-            <span className="muted">当前任务只记离开前的部分，打断统计 +1</span>
-          </button>
-          <button
-            className="idle-choice"
-            onClick={() => {
-              ui.closeModal();
-              ui.toast("离开时间保留在原任务里（8 秒内可撤销；选错了可在逐段明细里改时间）");
-            }}
-          >
-            保留在原任务
-            <span className="muted">离开也照算工作（适合想事情、看白板）</span>
-          </button>
-          {rest && (
+          {order.map((c, i) => (
             <button
-              className="idle-choice"
-              onClick={() => {
-                core.splitActiveAt(awayBeganAt, returnAt);
-                core.insertSegment({ startMs: awayBeganAt, endMs: returnAt, slotId: rest.id, itemName: "离座" });
-                sfx.done();
-                ui.toast(`离开的 ${fmtDur(awayDur)} 已记入「${rest.name} / 离座」（8 秒内可撤销；选错了可在逐段明细里改时间）`);
+              key={c}
+              className={`idle-choice${i === 0 ? " primary" : ""}`}
+              onClick={() => (c === "other" ? setOther(true) : apply(c))}
+            >
+              {meta[c].title}
+              <span className="muted">{meta[c].hint}</span>
+            </button>
+          ))}
+          {other && (
+            <OtherForm
+              startMs={awayBeganAt}
+              endMs={returnAt}
+              onDone={() => {
+                remember("other");
                 ui.closeModal();
               }}
-            >
-              记为离座（{rest.name}）
-              <span className="muted">把这段时间归到休息方块</span>
-            </button>
+            />
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 无任务时的离座：从补时浮条点「做别的…」进来，把那段时间记成一条记录（不影响刚开始的计时） */
+function AwayModal({ startMs, endMs }: { startMs: number; endMs: number }) {
+  const ui = useUi();
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && ui.closeModal()}>
+      <div className="modal">
+        <div className="modal-head">
+          <span>刚才在做什么？</span>
+          <button className="mini" onClick={ui.closeModal}>
+            ×
+          </button>
+        </div>
+        <div className="modal-desc">
+          {fmtClock(startMs)}–{fmtClock(endMs)} 键鼠无输入 {fmtDur(endMs - startMs)}。记成一条单独的记录，不影响刚开始的计时。
+        </div>
+        <div className="modal-body">
+          <OtherForm startMs={startMs} endMs={endMs} onDone={ui.closeModal} />
         </div>
       </div>
     </div>
@@ -341,37 +496,459 @@ function PlanModal({ taskId }: { taskId: string }) {
   );
 }
 
-/** 只改任务名；历史记录、排期、估时都不动。 */
-function RenameTaskModal({ taskId }: { taskId: string }) {
+const WEEK_CHARS = "一二三四五六日";
+
+/**
+ * 任务设置总入口：名称、分类、估时、排期、截止、每周重复、到点提醒、备注都在这一个弹窗里。
+ * 名称/分类/排期等表单字段点「保存」统一生效；标签 / 检查清单 / 依赖是列表编辑，立即生效。
+ */
+function TaskDetailModal({ taskId, accountId }: { taskId: string; accountId: string }) {
   const ui = useUi();
   const task = core.getTask(taskId);
   const [text, setText] = useState(task?.text ?? "");
+  const [categoryId, setCategoryId] = useState(task?.categoryId ?? "");
+  const [estimate, setEstimate] = useState(task?.estimateMin ? fmtEstimate(task.estimateMin) : "");
+  const [date, setDate] = useState(task?.plannedDate ?? "");
+  const [fixed, setFixed] = useState(task?.plannedMin != null);
+  const [time, setTime] = useState(task?.plannedMin != null ? fmtPlanMin(task.plannedMin) : "09:00");
+  const [days, setDays] = useState("1");
+  const [due, setDue] = useState(task?.dueDate ?? "");
+  const [weekdays, setWeekdays] = useState<number[]>(task?.recur?.weekdays ?? []);
+  const [remind, setRemind] = useState(task ? core.taskReminderOn(task) : true);
+  const [note, setNote] = useState(task?.note ?? "");
+  const [atts, setAtts] = useState(task?.attachments ?? []);
+  const [tag, setTag] = useState("");
+  const [check, setCheck] = useState("");
+  const [tab, setTab] = useState<"basic" | "plan" | "sub" | "note">("basic");
   if (!task) return null;
+  const tags = task.tags ?? [];
+  const checklist = task.checklist ?? [];
+  const progress = core.checklistProgress(task);
+  const taskNoteCount = (note.trim() ? 1 : 0) + atts.length;
+  const blockedBy = core.taskBlockedBy(task.id);
+  const deps = (task.dependsOn ?? [])
+    .map((id) => core.getTask(id))
+    .filter((t): t is Task => !!t);
+  const candidates = core
+    .openTasks()
+    .filter((t) => t.id !== task.id && !task.dependsOn?.includes(t.id));
+
+  const addTag = () => {
+    if (!tag.trim()) return;
+    if (!core.addTaskTag(task.id, tag)) ui.toast("标签为空或已存在");
+    setTag("");
+  };
+  const addCheck = () => {
+    if (!check.trim()) return;
+    if (!core.addChecklistItem(task.id, check)) ui.toast("检查项为空或已达上限");
+    setCheck("");
+  };
+
   return (
     <Modal
-      title="重命名任务"
-      desc="只改这条任务的名字，排期、估时和历史时间记录都不受影响。"
+      title={`任务设置：${task.text}`}
+      desc="分「基本 / 排期与重复 / 清单与依赖 / 备注」四个页签；表单字段点「保存」统一生效，标签、检查清单、依赖改了立即生效。"
       saveText="保存"
+      wide
       onSave={() => {
-        const r = core.renameTask(taskId, text);
-        if (!r.ok) {
-          ui.toast(r.err);
+        if (text.trim() !== task.text) {
+          const r = core.renameTask(taskId, text);
+          if (!r.ok) {
+            setTab("basic");
+            ui.toast(r.err);
+            return false;
+          }
+        }
+        const cat = categoryId || null;
+        if (cat !== (task.categoryId ?? null)) core.setTaskCategory(taskId, cat);
+        const estMin = estimate.trim() ? parseEstimateInput(estimate) : null;
+        if (estimate.trim() && estMin == null) {
+          setTab("basic");
+          ui.toast("估时看不懂，用 45m / 1h30 / 90 这样的写法");
           return false;
         }
-        ui.toast(`已重命名为「${r.task.text}」`);
+        core.setTaskEstimate(taskId, estMin);
+        // 截止要先于多天排期写回：planTaskRange 会把截止分发到最后一天
+        if ((due || "") !== (task.dueDate ?? "")) core.setTaskDue(taskId, due || null);
+        const matched = /^(\d{1,2}):(\d{2})$/.exec(time);
+        const min = fixed && matched ? Number(matched[1]) * 60 + Number(matched[2]) : null;
+        if (date && fixed && min == null) {
+          setTab("plan");
+          ui.toast("固定时间没填好，请重新选择");
+          return false;
+        }
+        const dayCount = Math.max(1, Math.min(14, Math.floor(Number(days) || 1)));
+        const planChanged =
+          date !== (task.plannedDate ?? "") || min !== (task.plannedMin ?? null) || (!!date && dayCount > 1);
+        if (planChanged) {
+          if (!date) core.planTask(taskId, null);
+          else if (dayCount > 1) core.planTaskRange(taskId, date, min, dayCount);
+          else core.planTask(taskId, date, min);
+        }
+        const oldW = (task.recur?.weekdays ?? []).slice().sort().join(",");
+        const newW = [...weekdays].sort().join(",");
+        if (oldW !== newW)
+          core.setTaskRecur(taskId, weekdays.length ? { kind: "weekly", weekdays: [...weekdays].sort() } : null);
+        if (remind !== core.taskReminderOn(task)) core.setTaskReminder(taskId, remind);
+        if (note !== (task.note ?? "") || atts !== (task.attachments ?? [])) core.setTaskNoteBundle(taskId, note, atts);
+        sfx.done();
+        ui.toast(`任务设置已保存：${text.trim() || task.text}`);
       }}
     >
+      {blockedBy.length > 0 && (
+        <div className="task-detail-blocked">
+          等待完成：{blockedBy.map((t) => t.text).join("、")}（完成后才能开始计时）
+        </div>
+      )}
+
+      <div className="seg" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+        <button type="button" className={tab === "basic" ? "on" : ""} onClick={() => setTab("basic")}>
+          基本
+        </button>
+        <button type="button" className={tab === "plan" ? "on" : ""} onClick={() => setTab("plan")}>
+          排期与重复
+        </button>
+        <button type="button" className={tab === "sub" ? "on" : ""} onClick={() => setTab("sub")}>
+          清单与依赖{checklist.length ? ` ${progress.done}/${progress.total}` : ""}
+        </button>
+        <button type="button" className={tab === "note" ? "on" : ""} onClick={() => setTab("note")}>
+          备注{taskNoteCount > 0 ? " •" : ""}
+        </button>
+      </div>
+
+      {tab === "basic" && (
+        <>
+          <div className="field">
+            任务名称
+            <input className="input" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="任务名称" />
+          </div>
+          <label className="field">
+            分类（方块）
+            <select className="input" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value="">未分类</option>
+              {core.slots.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="field">
+            估时（做这件事大概要多久）
+            <div className="row">
+              <input
+                className="input"
+                value={estimate}
+                onChange={(e) => setEstimate(e.target.value)}
+                placeholder="如 45m / 1h30 / 90"
+                style={{ maxWidth: 180 }}
+              />
+              {[30, 60, 90, 120].map((m) => (
+                <button key={m} type="button" className="mini" onClick={() => setEstimate(fmtEstimate(m))}>
+                  {fmtEstimate(m)}
+                </button>
+              ))}
+              {estimate && (
+                <button type="button" className="mini" onClick={() => setEstimate("")}>
+                  清空
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {tab === "plan" && (
+        <>
+          <div className="field">
+            排期日期（不填 = 先不排期）
+            <DateField
+              value={date}
+              onChange={(v) => {
+                setDate(v);
+                if (!v) setDays("1");
+              }}
+              allowEmpty
+              emptyLabel="不排期"
+              quick="future"
+              ariaLabel="排期日期"
+            />
+          </div>
+          <div className="field">
+            截止日期（可选，只到天；与排期互不影响）
+            <DateField value={due} onChange={setDue} allowEmpty emptyLabel="不设" quick="future" ariaLabel="截止日期" hint={false} />
+          </div>
+          {date && (
+            <div className="field">
+              <div className="row">
+                <label className="chk" style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={fixed}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setFixed(on);
+                      if (on && !time) setTime("09:00");
+                    }}
+                  />
+                  固定开始时间
+                </label>
+                {fixed && <TimeField value={time} onChange={setTime} ariaLabel="计划开始时间" />}
+                <span className="muted" style={{ alignSelf: "center" }}>连排</span>
+                <input
+                  type="number"
+                  className="input"
+                  min={1}
+                  max={14}
+                  value={days}
+                  onChange={(e) => setDays(e.target.value)}
+                  style={{ maxWidth: 70 }}
+                />
+                <span className="muted" style={{ alignSelf: "center" }}>天（1–14）</span>
+              </div>
+            </div>
+          )}
+
+          <div className="field">
+            每周重复（完成时自动生成下一条）
+            <div className="row" style={{ gap: 4 }}>
+              {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`mini${weekdays.includes(d) ? " on" : ""}`}
+                  onClick={() => setWeekdays((w) => (w.includes(d) ? w.filter((x) => x !== d) : [...w, d]))}
+                >
+                  {WEEK_CHARS[d - 1]}
+                </button>
+              ))}
+              {weekdays.length > 0 && (
+                <button type="button" className="mini" onClick={() => setWeekdays([])}>
+                  不重复
+                </button>
+              )}
+            </div>
+          </div>
+          <label className="chk">
+            <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} />
+            到点提醒（排了具体时间后，到点弹提醒卡）
+          </label>
+        </>
+      )}
+
+      {tab === "note" && (
+        <div className="field">
+          备注（跟着任务走，不写进时间流水）
+          <textarea className="textarea" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="可空" />
+          <AttachmentEditor accountId={accountId} value={atts} onChange={setAtts} />
+        </div>
+      )}
+
+      {tab === "basic" && (
+        <div className="field">
+        标签
+        <div className="tag-row">
+          {tags.map((t) => (
+            <span key={t} className="tag-chip">
+              #{t}
+              <button className="tag-x" title="移除标签" onClick={() => core.removeTaskTag(task.id, t)}>
+                ×
+              </button>
+            </span>
+          ))}
+          <input
+            className="input tag-input"
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addTag();
+              }
+            }}
+            placeholder="输入标签后回车，如 项目甲"
+          />
+          <button className="mini" onClick={addTag}>
+            添加
+          </button>
+        </div>
+        {core.allTags().length > 0 && (
+          <div className="tag-suggest">
+            已有：
+            {core
+              .allTags()
+              .filter((t) => !tags.includes(t.name))
+              .slice(0, 8)
+              .map((t) => (
+                <button key={t.name} className="mini" onClick={() => core.addTaskTag(task.id, t.name)}>
+                  #{t.name}
+                </button>
+              ))}
+          </div>
+        )}
+      </div>
+      )}
+
+      {tab === "sub" && (
+        <>
+          <div className="field">
+            检查清单
+        {checklist.length > 0 && (
+          <div className="check-progress">
+            {progress.done}/{progress.total} 已完成
+          </div>
+        )}
+        <div className="check-list">
+          {checklist.map((it) => (
+            <div key={it.id} className={`check-item${it.done ? " done" : ""}`}>
+              <input
+                type="checkbox"
+                checked={it.done}
+                onChange={(e) => core.toggleChecklistItem(task.id, it.id, e.target.checked)}
+              />
+              <span>{it.text}</span>
+              <button className="mini" title="删除这一项" onClick={() => core.removeChecklistItem(task.id, it.id)}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="row">
+          <input
+            className="input"
+            value={check}
+            onChange={(e) => setCheck(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addCheck();
+              }
+            }}
+            placeholder="加一条子步骤，回车确认"
+          />
+          <button className="mini" onClick={addCheck}>
+            添加
+          </button>
+        </div>
+      </div>
+
+      <div className="field">
+        任务依赖（这些任务完成后才能开始）
+        <div className="dep-list">
+          {deps.map((t) => (
+            <span key={t.id} className={`dep-chip${t.done ? " done" : ""}`}>
+              {t.done ? "✓ " : "⏳ "}
+              {t.text}
+              <button className="tag-x" title="移除依赖" onClick={() => core.removeTaskDependency(task.id, t.id)}>
+                ×
+              </button>
+            </span>
+          ))}
+          {!deps.length && <span className="muted">没有依赖</span>}
+        </div>
+        {candidates.length > 0 && (
+          <select
+            className="input"
+            value=""
+            onChange={(e) => {
+              const depId = e.target.value;
+              e.currentTarget.value = "";
+              if (!depId) return;
+              const r = core.addTaskDependency(task.id, depId);
+              if (!r.ok) ui.toast(r.err);
+            }}
+          >
+            <option value="">＋ 添加一个依赖任务…</option>
+            {candidates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.text}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+/** 专注模式：倒计时、绑定任务（可选）、结束提示 */
+function FocusModal() {
+  const ui = useUi();
+  const today = dateKey(Date.now());
+  const summary = core.focusSummaryOn(today);
+  const [minutes, setMinutes] = useState(25);
+  const [taskId, setTaskId] = useState(core.active?.taskId ?? "");
+  const [label, setLabel] = useState("");
+  return (
+    <Modal
+      title="专注模式"
+      desc="选一个时长开始倒计时。专注期间切到别的任务会记一次打断；到点会响铃并归档一段专注记录。"
+      saveText="开始专注"
+      onSave={() => {
+        if (core.focus) {
+          if (!window.confirm("已有专注在进行，开始新的一段会先结束当前专注。继续？")) return false;
+        }
+        const f = core.startFocus({
+          minutes,
+          taskId: taskId || undefined,
+          label: label.trim() || undefined,
+        });
+        if (!f) {
+          ui.toast("专注时长要在 1–240 分钟之间");
+          return false;
+        }
+        sfx.done();
+        ui.toast(`开始专注 ${f.plannedMin} 分钟：${f.label}`);
+      }}
+    >
+      <div className="field">
+        时长（分钟）
+        <div className="row">
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={240}
+            value={minutes}
+            onChange={(e) => setMinutes(Math.max(1, Math.min(240, Number(e.target.value) || 0)))}
+            style={{ maxWidth: 100 }}
+          />
+          {[15, 25, 45, 60, 90].map((m) => (
+            <button key={m} className="mini" onClick={() => setMinutes(m)}>
+              {m} 分
+            </button>
+          ))}
+        </div>
+      </div>
       <label className="field">
-        任务名称
+        绑定任务（可选）
+        <select className="input" value={taskId} onChange={(e) => setTaskId(e.target.value)}>
+          <option value="">不绑定，只做倒计时</option>
+          {core.openTasks().map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.text}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        名称（不绑定任务时使用）
         <input
           className="input"
-          autoFocus
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onFocus={(e) => e.currentTarget.select()}
-          placeholder="输入新的任务名"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          placeholder="默认「专注」"
         />
       </label>
+      {(summary.count > 0 || summary.active) && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          今天已专注 {summary.count} 段 · {fmtDur(summary.totalMs)} · 打断 {summary.interruptCount} 次
+          {summary.active ? "（有一段进行中）" : ""}
+        </div>
+      )}
     </Modal>
   );
 }

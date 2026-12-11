@@ -3,6 +3,8 @@ import { DAY, addDays, dateKey, startOfWeek } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
 import { tapTaskAction } from "../store/actions";
+import { tasksToIcs } from "../core/calendar";
+import { saveText } from "./save";
 import { useCore, useNow, useUi } from "./hooks";
 
 type Scale = "day" | "week" | "month";
@@ -515,6 +517,32 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
             回顾这天
           </button>
         )}
+        <button
+          className="mini"
+          onClick={() => {
+            const n = c.autoScheduleDay(anchorKey);
+            ui.toast(n ? `已自动排好 ${anchorKey} 的 ${n} 项任务（9:00–18:00，避开固定时间）` : "这一天没有需要排具体时间的任务");
+          }}
+          title="把这一天只排了日期、没排时间的任务按估时依次填进空档"
+        >
+          自动排程
+        </button>
+        <button
+          className="mini"
+          onClick={async () => {
+            const base: PlanTask[] = scale === "day" ? dayTasks : scale === "week" ? weekTasks : monthTasks;
+            const list = base.filter((t) => !t.virtual);
+            if (!list.length) {
+              ui.toast("这一区间还没有可导出的排期");
+              return;
+            }
+            const path = await saveText(`timestack-${anchorKey}.ics`, tasksToIcs(list), "text/calendar");
+            ui.toast(path ? `日历已导出到 ${path}` : "已导出日历文件（.ics）");
+          }}
+          title="把当前日 / 周 / 月视图里的任务导出为 .ics，可导入系统日历"
+        >
+          导出日历
+        </button>
         <span className="plan-sum">{summary}</span>
       </div>
 

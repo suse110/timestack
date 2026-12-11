@@ -16,6 +16,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 tungstenite = "0.27"
 ureq = { version = "2", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,13 +29,15 @@ base64 = "0.22"
 zip = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-# 离座检测：GetLastInputInfo / GetTickCount；前台程序：GetForegroundWindow / QueryFullProcessImageName
+# 离座检测：GetLastInputInfo / GetTickCount / OpenInputDesktop（锁屏）；前台程序：GetForegroundWindow / QueryFullProcessImageName
 windows-sys = { version = "0.59", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_SystemInformation",
+  "Win32_System_StationsAndDesktops",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_Threading",
   "Win32_Foundation",
+  "Win32_System_Diagnostics_Debug",
 ] }
 
 [profile.release]

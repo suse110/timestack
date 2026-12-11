@@ -57,6 +57,10 @@ impl DbRegistry {
     pub(crate) fn attachment_dir(&self, account_id: &str) -> PathBuf {
         self.dir.join("attachments").join(account_id)
     }
+
+    fn backup_dir(&self, account_id: &str) -> PathBuf {
+        self.dir.join("backups").join(account_id)
+    }
     fn get(&self, account_id: &str) -> Result<DbHandle, String> {
         if !valid_account_id(account_id) {
             return Err("账号不存在".into());
@@ -86,6 +90,13 @@ impl DbRegistry {
         Ok(handle)
     }
 
+    /// 只关连接、不动文件：恢复损坏的库之前必须先把手里的连接放掉（Windows 上文件被占用时挪不动）。
+    fn close(&self, account_id: &str) {
+        if let Ok(mut conns) = self.conns.lock() {
+            conns.remove(account_id);
+        }
+    }
+
     /// 拉黑账号：之后任何 `get` 都会失败，挂起的保存无法把库重新建出来。
     fn mark_removed(&self, account_id: &str) -> Result<(), String> {
         self.removed
@@ -113,6 +124,180 @@ impl DbRegistry {
         }
         Ok(())
     }
+
+    /// 给当前库留一份备份，返回备份时间戳。
+    /// with_attachments：连附件目录一起拷一份（恢复前留底用，错了能连图片一起退回去）。
+    fn make_backup(
+        &self,
+        account_id: &str,
+        conn: &Connection,
+        with_attachments: bool,
+        tz_offset_min: i64,
+    ) -> Result<i64, String> {
+        let dir = self.backup_dir(account_id);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let snapshot = read_snapshot(conn)?;
+        let stamp = now_ms();
+        let name = backup_name(stamp, &snapshot);
+        write_atomic(&dir.join(&name), snapshot.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        if with_attachments {
+            // 附件留底是锦上添花：拷失败不影响这份数据备份
+            let tmp = dir.join(format!("{}.tmp", attachment_backup_name(stamp)));
+            let _ = copy_dir(&self.attachment_dir(account_id), &tmp);
+            if std::fs::rename(&tmp, dir.join(attachment_backup_name(stamp))).is_err() {
+                let _ = std::fs::remove_dir_all(&tmp);
+            }
+        }
+        prune_backups(&dir, stamp, tz_offset_min);
+        Ok(stamp)
+    }
+
+    /// 保存成功后调用：离上一份备份超过 10 分钟就再备一份。失败只打日志，不影响保存。
+    fn maybe_backup(&self, account_id: &str, conn: &Connection, tz_offset_min: i64) {
+        let dir = self.backup_dir(account_id);
+        let newest = std::fs::read_dir(&dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| parse_backup_name(e.file_name().to_str()?).map(|(stamp, ..)| stamp))
+            .max();
+        if newest.is_some_and(|n| now_ms() - n < BACKUP_INTERVAL_MS) {
+            return;
+        }
+        if let Err(e) = self.make_backup(account_id, conn, false, tz_offset_min) {
+            eprintln!("自动备份失败（{account_id}）：{e}");
+        }
+    }
+}
+
+/// 自动备份：最多每 10 分钟一份；保留最近 20 份，再加最近 30 天里每天最新的一份
+const BACKUP_INTERVAL_MS: i64 = 10 * 60 * 1000;
+const BACKUP_KEEP_RECENT: usize = 20;
+const BACKUP_KEEP_DAYS: i64 = 30;
+/// 保存记录只留最近 200 条
+const SAVE_LOG_KEEP: i64 = 200;
+/// 保存被拒：库里版本和这次写入基于的版本对不上（前端据此停止保存并提示重新载入）
+const ERR_STALE: &str = "STALE:";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 库版本号：每次保存 +1
+fn db_rev(conn: &Connection) -> Result<i64, String> {
+    Ok(conn
+        .query_row("SELECT rev FROM db_meta WHERE id = 1", [], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or(0))
+}
+
+/// 备份文件名：b-<时间戳>-<方块数>-<任务数>-<记录数>-<提醒数>.json
+fn backup_name(stamp: i64, snapshot: &Value) -> String {
+    format!(
+        "b-{stamp}-{}-{}-{}-{}.json",
+        arr_len(snapshot, "slots"),
+        arr_len(snapshot, "tasks"),
+        arr_len(snapshot, "segments"),
+        arr_len(snapshot, "alarms")
+    )
+}
+
+fn attachment_backup_name(stamp: i64) -> String {
+    format!("b-{stamp}-att")
+}
+
+/// 原子写文件：先写同目录的临时文件，再改名覆盖。
+/// 写到一半崩溃只会留下一个 .tmp（不会被当成备份），目标文件要么是旧的完整内容，要么是新的完整内容。
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 解析备份文件名 → (时间戳, 方块数, 任务数, 记录数, 提醒数)；不是备份文件返回 None
+fn parse_backup_name(name: &str) -> Option<(i64, i64, i64, i64, i64)> {
+    let stem = name.strip_prefix("b-")?.strip_suffix(".json")?;
+    let mut parts = stem.split('-').map(str::parse::<i64>);
+    let mut next = || parts.next()?.ok();
+    let parsed = (next()?, next()?, next()?, next()?, next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(parsed)
+}
+
+/// 备份所属的本地日期编号（tz_offset_min 是 JS 的 getTimezoneOffset：本地 = UTC - 偏移）
+fn local_day(ms: i64, tz_offset_min: i64) -> i64 {
+    (ms - tz_offset_min * 60_000).div_euclid(86_400_000)
+}
+
+/// 保留哪些备份：最近 20 份 + 最近 30 天里每天最新的一份
+fn backups_to_keep(stamps: &[i64], now_ms: i64, tz_offset_min: i64) -> HashSet<i64> {
+    let mut sorted = stamps.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let mut keep: HashSet<i64> = sorted.iter().take(BACKUP_KEEP_RECENT).copied().collect();
+    let today = local_day(now_ms, tz_offset_min);
+    let mut seen_days = HashSet::new();
+    for &stamp in &sorted {
+        let day = local_day(stamp, tz_offset_min);
+        if today - day > BACKUP_KEEP_DAYS {
+            break;
+        }
+        if seen_days.insert(day) {
+            keep.insert(stamp);
+        }
+    }
+    keep
+}
+
+/// 按保留规则删掉旧备份（含它们的附件留底）
+fn prune_backups(dir: &Path, now_ms: i64, tz_offset_min: i64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let files: Vec<(i64, String)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            Some((parse_backup_name(&name)?.0, name))
+        })
+        .collect();
+    let keep = backups_to_keep(&files.iter().map(|(stamp, _)| *stamp).collect::<Vec<_>>(), now_ms, tz_offset_min);
+    for (stamp, name) in files {
+        if keep.contains(&stamp) {
+            continue;
+        }
+        let _ = std::fs::remove_file(dir.join(name));
+        let _ = std::fs::remove_dir_all(dir.join(attachment_backup_name(stamp)));
+    }
+}
+
+/// 把 src 目录里的文件拷进 dst（只拷一层；src 不存在视为没东西可拷）
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !path.is_file() || !safe_file_name(name) {
+            continue;
+        }
+        std::fs::copy(&path, dst.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// 账号 id 只允许主人固定值或 u-<12 位十六进制>，避免前端传任意路径
@@ -190,6 +375,44 @@ fn num(v: &Value, key: &str) -> i64 {
     v.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
+fn arr_len(v: &Value, key: &str) -> usize {
+    v.get(key).and_then(Value::as_array).map(|a| a.len()).unwrap_or(0)
+}
+
+/// 看起来像「还没读完库的内存」：什么都没有，连会话序号都是 0。
+/// 正常用过的库不可能长这样，所以拿它当「空快照」的指纹，用来拦住误清库。
+fn looks_like_unloaded(s: &Value) -> bool {
+    arr_len(s, "slots") == 0
+        && arr_len(s, "tasks") == 0
+        && arr_len(s, "alarms") == 0
+        && arr_len(s, "segments") == 0
+        && arr_len(s, "stack") == 0
+        && s.get("active").map(|v| v.is_null()).unwrap_or(true)
+        && s.get("sessionSeq").and_then(Value::as_i64).unwrap_or(0) == 0
+}
+
+/// 库里现在有没有数据（方块 / 片段 / 任务 / 提醒 / 会话序号）
+fn db_has_data(conn: &Connection) -> Result<bool, String> {
+    let count = |table: &str| -> Result<i64, String> {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let seq: i64 = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("sessionSeq").and_then(Value::as_i64))
+        .unwrap_or(0);
+    Ok(count("slots")? > 0
+        || count("segments")? > 0
+        || count("tasks")? > 0
+        || count("alarms")? > 0
+        || seq > 0)
+}
+
 fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         r#"
@@ -229,6 +452,32 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS db_meta(
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            rev INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO db_meta (id, rev) VALUES (1, 0);
+        CREATE TABLE IF NOT EXISTS tasks(
+            id TEXT PRIMARY KEY,
+            sort INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS alarms(
+            id TEXT PRIMARY KEY,
+            sort INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS save_log(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at_ms INTEGER NOT NULL,
+            rev INTEGER NOT NULL,
+            window TEXT NOT NULL,
+            slots INTEGER NOT NULL,
+            tasks INTEGER NOT NULL,
+            segments INTEGER NOT NULL,
+            alarms INTEGER NOT NULL,
+            forced INTEGER NOT NULL DEFAULT 0
+        );
         "#,
     )?;
     // 旧库升级：忽略「列已存在」错误
@@ -238,7 +487,55 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     );
     // 备注写入/修改时间（毫秒）；旧记录为 NULL，前端不显示时间
     let _ = conn.execute("ALTER TABLE segments ADD COLUMN note_at INTEGER", []);
+    migrate_runtime(conn)?;
     Ok(())
+}
+
+/// 旧库升级：任务和提醒原来整块塞在 runtime_state 的 JSON 里，现在按 id 拆成独立表。
+/// 只要 JSON 里还带着这两个键，就以 JSON 为准重写表并删掉键
+/// （这样「新版存过 → 退回旧版又存过」的库也不会留下旧版删不掉的任务）。
+fn migrate_runtime(conn: &Connection) -> rusqlite::Result<()> {
+    let raw: Option<String> = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| r.get(0))
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(());
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let Some(map) = v.as_object_mut() else {
+        return Ok(());
+    };
+    if !map.contains_key("tasks") && !map.contains_key("alarms") {
+        return Ok(());
+    }
+    let legacy = [("tasks", map.remove("tasks")), ("alarms", map.remove("alarms"))];
+    let tx = conn.unchecked_transaction()?;
+    for (table, items) in legacy {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+        for (i, item) in items
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let id = str(item, "id");
+            if id.is_empty() {
+                continue;
+            }
+            tx.execute(
+                &format!("INSERT INTO {table} (id, sort, data) VALUES (?1, ?2, ?3)"),
+                params![id, i as i64, item.to_string()],
+            )?;
+        }
+    }
+    tx.execute(
+        "UPDATE runtime_state SET data = ?1 WHERE id = 1",
+        params![v.to_string()],
+    )?;
+    tx.commit()
 }
 
 /// 导出文本到系统下载目录，重名自动加序号，返回完整路径。
@@ -488,29 +785,22 @@ fn attachment_cleanup(
     Ok(removed)
 }
 
-/// 前端启动时调用：把三张表拼回一份快照
-#[tauri::command]
-fn db_load(    window: tauri::WebviewWindow,
-    db: State<'_, DbRegistry>,
-    account_id: String,
-) -> Result<Value, String> {
-    require_caller(&window, &account_id)?;
-    let handle = db.get(&account_id)?;
-    let conn = handle.lock().map_err(|e| e.to_string())?;
-    init_db(&conn).map_err(|e| e.to_string())?;
-
-    let mut slots: Vec<Value> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare("SELECT data FROM slots ORDER BY sort")
-            .map_err(|e| e.to_string())?;
+/// 把库里的方块 / 记录 / 任务 / 提醒 / 运行现场拼成前端要的那份快照
+fn read_snapshot(conn: &Connection) -> Result<Value, String> {
+    let rows_of = |sql: &str| -> Result<Vec<Value>, String> {
+        let mut out: Vec<Value> = Vec::new();
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
         for row in rows {
-            slots.push(serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?);
+            out.push(serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?);
         }
-    }
+        Ok(out)
+    };
+    let slots = rows_of("SELECT data FROM slots ORDER BY sort")?;
+    let tasks = rows_of("SELECT data FROM tasks ORDER BY sort, id")?;
+    let alarms = rows_of("SELECT data FROM alarms ORDER BY sort, id")?;
 
     let mut segments: Vec<Value> = Vec::new();
     {
@@ -565,16 +855,136 @@ fn db_load(    window: tauri::WebviewWindow,
         .optional()
         .map_err(|e| e.to_string())?
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({ "active": null, "stack": [], "sessionSeq": 0, "tasks": [] }));
+        .unwrap_or_else(|| json!({ "active": null, "stack": [], "sessionSeq": 0 }));
 
     Ok(json!({
         "slots": slots,
-        "tasks": runtime.get("tasks").cloned().unwrap_or_else(|| json!([])),
+        "tasks": tasks,
+        "alarms": alarms,
         "segments": segments,
         "active": runtime.get("active").cloned().unwrap_or(Value::Null),
         "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
         "sessionSeq": runtime.get("sessionSeq").cloned().unwrap_or(json!(0)),
+        "focus": runtime.get("focus").cloned().unwrap_or(Value::Null),
+        "focusSessions": runtime.get("focusSessions").cloned().unwrap_or_else(|| json!([])),
     }))
+}
+
+/// 前端启动时调用：读回快照和库版本号（之后每次保存都带着这个版本号）
+/// 库是不是坏了：quick_check 能过、且不是「文件不是数据库 / 映像损坏」才算好。
+/// 只认这两类错误；被别的进程占用、权限问题一律不当损坏，免得误触发恢复。
+fn db_is_corrupt(conn: &Connection) -> bool {
+    match conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)) {
+        Ok(s) => s != "ok",
+        Err(rusqlite::Error::SqliteFailure(e, _)) => {
+            matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        }
+        Err(_) => false,
+    }
+}
+
+/// 库损坏后的自愈：坏文件挪开保留（不删），用最新一份能解析的备份在原地重建一个干净的库。
+/// 返回（备份文件名, 备份时间戳, 挪开的坏文件路径）；没有可用备份或重建失败返回 None，调用方继续报错。
+fn recover_from_backup(db: &DbRegistry, account_id: &str) -> Option<(String, i64, String)> {
+    let dir = db.backup_dir(account_id);
+    let mut files: Vec<(i64, String)> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            Some((parse_backup_name(&name)?.0, name))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0)); // 新的在前
+
+    // 挑最新一份「能解析且有方块」的备份；半截文件直接跳过
+    let mut picked: Option<(Value, String, i64)> = None;
+    for (stamp, name) in &files {
+        let Ok(raw) = std::fs::read_to_string(dir.join(name)) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        if v.get("slots").and_then(Value::as_array).is_some_and(|s| !s.is_empty()) {
+            picked = Some((v, name.clone(), *stamp));
+            break;
+        }
+    }
+    let (snapshot, name, stamp) = picked?;
+
+    // 先在临时位置把库建好：写成功才换文件，换之前失败不会留下一个空库
+    let path = db.path_for(account_id);
+    let tmp = PathBuf::from(format!("{}.recover", path.to_string_lossy()));
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut conn = Connection::open(&tmp).ok()?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").ok()?;
+        init_db(&conn).ok()?;
+        save_snapshot(&mut conn, &snapshot, &[], true, None, "recover").ok()?;
+    }
+
+    // 关掉连接再换文件；别的窗口可能还攥着连接，挪不动就重试几次
+    db.close(account_id);
+    let bad = format!("{}.corrupt-{}", path.to_string_lossy(), now_ms());
+    let mut moved = false;
+    for _ in 0..10 {
+        if std::fs::rename(&path, &bad).is_ok() {
+            moved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if !moved {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    // 旧库的 WAL/SHM 必须一起挪走：留在原地会被新库当成自己的日志
+    for suffix in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{suffix}", path.to_string_lossy()));
+        if side.exists() {
+            let _ = std::fs::rename(&side, format!("{bad}{suffix}"));
+        }
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        // 换不回去：把坏库放回原位，保持原样报错
+        let _ = std::fs::rename(&bad, &path);
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", tmp.to_string_lossy()));
+        if from.exists() {
+            let _ = std::fs::rename(&from, PathBuf::from(format!("{}{suffix}", path.to_string_lossy())));
+        }
+    }
+    Some((name, stamp, bad))
+}
+
+#[tauri::command]
+fn db_load(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    // 启动先体检：库坏了就自动从最新一份备份自愈，而不是只报错让用户干等
+    let corrupt = match db.get(&account_id) {
+        Ok(handle) => {
+            let conn = handle.lock().map_err(|e| e.to_string())?;
+            db_is_corrupt(&conn)
+        }
+        // 连库都打不开：多半是文件本身坏了（不是数据库），也可能是被占用 / 没权限
+        Err(_) => match Connection::open(db.path_for(&account_id)) {
+            Ok(conn) => db_is_corrupt(&conn),
+            Err(_) => false,
+        },
+    };
+    let mut recovered = Value::Null;
+    if corrupt {
+        let (file, created_ms, bad) = recover_from_backup(&db, &account_id)
+            .ok_or("数据库已损坏，且没有可用的备份可以恢复（损坏的文件原样保留）")?;
+        recovered = json!({ "file": file, "createdMs": created_ms, "corruptFile": bad });
+    }
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    Ok(json!({ "rev": db_rev(&conn)?, "snapshot": read_snapshot(&conn)?, "recovered": recovered }))
 }
 
 /// 只读查询某个时间范围内的片段：报表/历史页不必把全部记录搬进前端。
@@ -589,7 +999,6 @@ fn db_segments_range(
     require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
-    init_db(&conn).map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
             "SELECT id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, note_at, ai_meta, attachments
@@ -641,22 +1050,79 @@ fn db_segments_range(
     Ok(json!(segments))
 }
 
-/// 每次状态变化后调用：方块整表替换，片段按 id 增量写入，运行现场单独存一行。
-/// Tauri 自动把前端传的 camelCase `deletedSegmentIds` 映射到 `deleted_segment_ids`。
-#[tauri::command]
-fn db_save(
-    window: tauri::WebviewWindow,
-    db: State<'_, DbRegistry>,
-    account_id: String,
-    snapshot: Value,
-    deleted_segment_ids: Vec<String>,
-) -> Result<(), String> {
-    require_caller(&window, &account_id)?;
-    let s = snapshot;
-    let handle = db.get(&account_id)?;
-    let mut conn = handle.lock().map_err(|e| e.to_string())?;
-    init_db(&conn).map_err(|e| e.to_string())?;
+/// 按 id 整表同步：快照里有的写入 / 更新，快照里没有的删掉（sort 记数组顺序，读回来顺序不变）
+fn sync_table(tx: &Connection, table: &str, items: Option<&Vec<Value>>) -> Result<(), String> {
+    let mut current: HashSet<String> = HashSet::new();
+    for (i, item) in items.into_iter().flatten().enumerate() {
+        let id = str(item, "id");
+        if id.is_empty() {
+            continue;
+        }
+        current.insert(id.clone());
+        tx.execute(
+            &format!(
+                "INSERT INTO {table} (id, sort, data) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data"
+            ),
+            params![id, i as i64, item.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let existing: Vec<String> = {
+        let mut stmt = tx
+            .prepare(&format!("SELECT id FROM {table}"))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+    };
+    for id in existing {
+        if !current.contains(&id) {
+            tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), params![id])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// 把一份快照写进库：方块整表替换，片段按 id 增量写入，任务 / 提醒按 id 同步，运行现场单独存一行。
+/// base_rev：这次写入基于哪个库版本；对不上说明别的窗口 / 进程已经改过库，拒绝覆盖。
+/// 返回写入后的库版本号。
+fn save_snapshot(
+    conn: &mut Connection,
+    s: &Value,
+    deleted_segment_ids: &[String],
+    forced: bool,
+    base_rev: Option<i64>,
+    window_label: &str,
+) -> Result<i64, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let rev = db_rev(&tx)?;
+
+    if !forced {
+        // 防覆盖：库里版本已经不是这次写入基于的版本，说明别的窗口 / 进程改过库
+        if let Some(base) = base_rev {
+            if base != rev {
+                return Err(format!(
+                    "{ERR_STALE}库里数据已被别处修改（库版本 {rev}，本窗口基于 {base}）"
+                ));
+            }
+        }
+        // 防覆盖：空快照（多半是没读完库就保存 / 退出）不许把库里的数据清掉
+        if looks_like_unloaded(s) && db_has_data(&tx)? {
+            return Err("已拒绝写入空数据：库里还有内容（可能是没读完库就保存或退出）。如需清空请用「从备份恢复」".into());
+        }
+        // 方块是整表替换：不允许把已有的方块清空
+        if arr_len(s, "slots") == 0 {
+            let slots: i64 = tx
+                .query_row("SELECT COUNT(*) FROM slots", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if slots > 0 {
+                return Err("已拒绝清空方块：库里还有方块。".into());
+            }
+        }
+    }
 
     tx.execute("DELETE FROM slots", []).map_err(|e| e.to_string())?;
     if let Some(slots) = s.get("slots").and_then(Value::as_array) {
@@ -704,15 +1170,19 @@ fn db_save(
             .map_err(|e| e.to_string())?;
         }
     }
-    for id in &deleted_segment_ids {
+    for id in deleted_segment_ids {
         tx.execute("DELETE FROM segments WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
     }
+
+    sync_table(&tx, "tasks", s.get("tasks").and_then(Value::as_array))?;
+    sync_table(&tx, "alarms", s.get("alarms").and_then(Value::as_array))?;
 
     let runtime = json!({
         "active": s.get("active").cloned().unwrap_or(Value::Null),
         "stack": s.get("stack").cloned().unwrap_or_else(|| json!([])),
         "sessionSeq": s.get("sessionSeq").cloned().unwrap_or(json!(0)),
-        "tasks": s.get("tasks").cloned().unwrap_or_else(|| json!([])),
+        "focus": s.get("focus").cloned().unwrap_or(Value::Null),
+        "focusSessions": s.get("focusSessions").cloned().unwrap_or_else(|| json!([])),
     });
     tx.execute(
         "INSERT INTO runtime_state (id, data) VALUES (1, ?1)
@@ -721,7 +1191,144 @@ fn db_save(
     )
     .map_err(|e| e.to_string())?;
 
-    tx.commit().map_err(|e| e.to_string())
+    tx.execute("UPDATE db_meta SET rev = rev + 1 WHERE id = 1", [])
+        .map_err(|e| e.to_string())?;
+    let new_rev = rev + 1;
+    tx.execute(
+        "INSERT INTO save_log (at_ms, rev, window, slots, tasks, segments, alarms, forced)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            now_ms(),
+            new_rev,
+            window_label,
+            arr_len(s, "slots") as i64,
+            arr_len(s, "tasks") as i64,
+            arr_len(s, "segments") as i64,
+            arr_len(s, "alarms") as i64,
+            forced as i64
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM save_log WHERE id <= (SELECT MAX(id) - ?1 FROM save_log)",
+        params![SAVE_LOG_KEEP],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(new_rev)
+}
+
+/// 每次状态变化后调用。Tauri 自动把前端传的 camelCase（`deletedSegmentIds` / `baseRev` / `tzOffsetMin`）
+/// 映射到 `deleted_segment_ids` / `base_rev` / `tz_offset_min`。
+#[tauri::command]
+fn db_save(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    snapshot: Value,
+    deleted_segment_ids: Vec<String>,
+    force: Option<bool>,
+    base_rev: Option<i64>,
+    tz_offset_min: Option<i64>,
+) -> Result<i64, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let mut conn = handle.lock().map_err(|e| e.to_string())?;
+    let rev = save_snapshot(
+        &mut conn,
+        &snapshot,
+        &deleted_segment_ids,
+        force.unwrap_or(false),
+        base_rev,
+        window.label(),
+    )?;
+    db.maybe_backup(&account_id, &conn, tz_offset_min.unwrap_or(0));
+    Ok(rev)
+}
+
+/// 破坏性操作（恢复备份）之前调用：强制给当前数据留一份备份（含附件）。
+/// 失败就报错，前端据此中止恢复 —— 没有退路就不覆盖。
+#[tauri::command]
+fn backup_now(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    tz_offset_min: Option<i64>,
+) -> Result<i64, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    db.make_backup(&account_id, &conn, true, tz_offset_min.unwrap_or(0))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupInfo {
+    file: String,
+    created_ms: i64,
+    slots: i64,
+    tasks: i64,
+    segments: i64,
+    alarms: i64,
+    has_attachments: bool,
+}
+
+/// 自动备份列表（新的在前），设置页「数据」里展示
+#[tauri::command]
+fn backup_list(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+) -> Result<Vec<BackupInfo>, String> {
+    require_caller(&window, &account_id)?;
+    let dir = db.backup_dir(&account_id);
+    let mut out: Vec<BackupInfo> = Vec::new();
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let Some(file) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some((created_ms, slots, tasks, segments, alarms)) = parse_backup_name(&file) else {
+            continue;
+        };
+        out.push(BackupInfo {
+            has_attachments: dir.join(attachment_backup_name(created_ms)).is_dir(),
+            file,
+            created_ms,
+            slots,
+            tasks,
+            segments,
+            alarms,
+        });
+    }
+    out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    Ok(out)
+}
+
+/// 读出一份自动备份的快照（前端确认后再写入）。备份带附件留底时把附件文件补回附件目录（只补不删）。
+#[tauri::command]
+fn backup_restore(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    file: String,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    if !safe_file_name(&file) {
+        return Err("备份文件名不合法".into());
+    }
+    let (stamp, ..) = parse_backup_name(&file).ok_or_else(|| "这不是自动备份文件".to_string())?;
+    let dir = db.backup_dir(&account_id);
+    let text = std::fs::read_to_string(dir.join(&file)).map_err(|e| e.to_string())?;
+    let snapshot: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if !snapshot.is_object() {
+        return Err("备份内容不是有效的快照".into());
+    }
+    let _ = copy_dir(
+        &dir.join(attachment_backup_name(stamp)),
+        &db.attachment_dir(&account_id),
+    );
+    Ok(snapshot)
 }
 
 /// 数据库文件位置，设置页展示用
@@ -765,6 +1372,114 @@ fn get_idle_ms() -> Option<u64> {
 #[tauri::command]
 fn idle_ms() -> Option<u64> {
     get_idle_ms()
+}
+
+/// 屏幕是否锁着：输入桌面切到 Winlogon 之后，普通进程打不开它。
+/// 锁屏期间键鼠空闲可能还在涨，也可能被锁屏界面上的鼠标移动清零，所以离座检测把锁屏直接当成离开。
+#[cfg(windows)]
+fn is_session_locked() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS};
+    unsafe {
+        let desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desk.is_null() {
+            return true;
+        }
+        CloseDesktop(desk);
+        false
+    }
+}
+
+#[cfg(not(windows))]
+fn is_session_locked() -> bool {
+    false
+}
+
+/// 锁屏信号：锁屏即视为离座，解锁即归来；非 Windows 恒为 false
+#[tauri::command]
+fn session_locked() -> bool {
+    is_session_locked()
+}
+
+/// 提醒铃声兜底：WebView 在后台或无用户手势时 WebAudio 可能被静音，
+/// 直接让 Windows 播放三声系统提示音，保证切到别的程序时也听得到。
+#[tauri::command]
+fn alarm_sound() {
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
+        for _ in 0..3 {
+            unsafe {
+                let _ = MessageBeep(MB_ICONEXCLAMATION);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(240));
+        }
+    });
+}
+
+/// 迷你条拖动：前端 mousedown 时直接调用系统窗口拖动。
+/// 不走 data-tauri-drag-region（子元素会盖住属性导致拖不动），也不依赖前端权限。
+#[tauri::command]
+fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+/// 退出流程：托盘「退出」先让每个有数据的窗口把改动写完，再真正退出（最多等 10 秒，给慢磁盘留足时间）
+/// 到点仍没回执才强退：库本身是事务写的，强退不会写坏，只是最后那一笔可能没落盘。
+const QUIT_WAIT_MS: u64 = 10_000;
+#[derive(Default)]
+struct QuitState {
+    requested: bool,
+    expected: usize,
+    /// 已回执的窗口标签：按窗口去重，同一窗口重复回执不会让退出提前
+    acked: HashSet<String>,
+}
+
+#[tauri::command]
+fn request_quit(app: tauri::AppHandle, state: State<'_, Mutex<QuitState>>) -> Result<(), String> {
+    // 只有主窗和家人账号窗有数据要存；迷你条不参与
+    let expected = app
+        .webview_windows()
+        .keys()
+        .filter(|l| l.as_str() == "main" || l.starts_with("acct-"))
+        .count();
+    {
+        let mut s = state.lock().map_err(|e| e.to_string())?;
+        if s.requested {
+            return Ok(());
+        }
+        s.requested = true;
+        s.expected = expected;
+        s.acked.clear();
+    }
+    let _ = app.emit("ts-quit-requested", ());
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(QUIT_WAIT_MS);
+        loop {
+            {
+                let st = handle.state::<Mutex<QuitState>>();
+                let s = st.lock().unwrap_or_else(|e| e.into_inner());
+                if s.acked.len() >= s.expected {
+                    break;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                eprintln!("退出等待超时（{QUIT_WAIT_MS}ms）：还有窗口没回执，直接退出");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        handle.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn quit_ack(window: tauri::WebviewWindow, state: State<'_, Mutex<QuitState>>) -> Result<(), String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    s.acked.insert(window.label().to_string());
+    Ok(())
 }
 
 fn toggle_main_window(app: &tauri::AppHandle) {
@@ -1223,7 +1938,6 @@ fn settings_load(
     require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
-    init_db(&conn).map_err(|e| e.to_string())?;
     conn.query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
         r.get::<_, String>(0)
     })
@@ -1242,7 +1956,6 @@ fn settings_save(
     require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
-    init_db(&conn).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO settings (id, data) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET data = excluded.data",
@@ -1425,6 +2138,14 @@ fn app_timeline(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 单实例：第二个进程直接退出，把已在运行的主窗亮出来。
+        // 两个进程同时开同一个库，就是「旧内存覆盖新数据」的来源之一。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -1433,6 +2154,7 @@ pub fn run() {
             app.manage(auth);
             app.manage(CompanionRegistry::new());
             app.manage(Arc::new(AppFocus::new()));
+            app.manage(Mutex::new(QuitState::default()));
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
             let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
@@ -1458,7 +2180,9 @@ pub fn run() {
                     "toggle-mini" => {
                         let _ = toggle_mini(app.clone());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let _ = request_quit(app.clone(), app.state::<Mutex<QuitState>>());
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -1491,8 +2215,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            db_load, db_save, db_path, idle_ms, toggle_mini, show_main, export_text_file,
-            db_segments_range,
+            db_load, db_save, db_path, idle_ms, session_locked, alarm_sound, start_window_drag, request_quit, quit_ack, toggle_mini, show_main, export_text_file,
+            db_segments_range, backup_now, backup_list, backup_restore,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
@@ -1528,4 +2252,261 @@ pub fn run() {
         ))
         .run(tauri::generate_context!())
         .expect("error while running TimeStack");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unloaded_snapshot_is_detected() {
+        let empty = json!({
+            "slots": [], "tasks": [], "alarms": [], "segments": [],
+            "stack": [], "active": null, "sessionSeq": 0
+        });
+        assert!(looks_like_unloaded(&empty));
+
+        let has_slot = json!({
+            "slots": [json!({ "id": "dev" })], "tasks": [], "alarms": [], "segments": [],
+            "stack": [], "active": null, "sessionSeq": 0
+        });
+        assert!(!looks_like_unloaded(&has_slot));
+
+        let has_task = json!({
+            "slots": [], "tasks": [json!({ "id": "t1" })], "alarms": [], "segments": [],
+            "stack": [], "active": null, "sessionSeq": 0
+        });
+        assert!(!looks_like_unloaded(&has_task));
+
+        let used = json!({
+            "slots": [], "tasks": [], "alarms": [], "segments": [],
+            "stack": [], "active": null, "sessionSeq": 7
+        });
+        assert!(!looks_like_unloaded(&used));
+    }
+
+    #[test]
+    fn db_has_data_reflects_content() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        assert!(!db_has_data(&conn).unwrap());
+
+        conn.execute("INSERT INTO slots (id, sort, data) VALUES ('dev', 0, '{}')", [])
+            .unwrap();
+        assert!(db_has_data(&conn).unwrap());
+    }
+
+    #[test]
+    fn db_has_data_sees_task_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        assert!(!db_has_data(&conn).unwrap());
+        conn.execute("INSERT INTO tasks (id, sort, data) VALUES ('t1', 0, '{}')", [])
+            .unwrap();
+        assert!(db_has_data(&conn).unwrap());
+    }
+
+    fn sample(tasks: usize) -> Value {
+        json!({
+            "slots": [json!({ "id": "dev", "name": "研发" })],
+            "tasks": (0..tasks)
+                .map(|i| json!({ "id": format!("t{i}"), "text": format!("任务{i}") }))
+                .collect::<Vec<_>>(),
+            "alarms": [],
+            "segments": [],
+            "active": null,
+            "stack": [],
+            "sessionSeq": 1,
+        })
+    }
+
+    #[test]
+    fn write_atomic_replaces_whole_file() {
+        let dir = std::env::temp_dir().join(format!("ts-atomic-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b-1-1-0-0-0.json");
+        write_atomic(&path, b"hello").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
+        write_atomic(&path, b"world").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "world");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, ["b-1-1-0-0-0.json"], "不应该留下临时文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_db_is_rebuilt_from_latest_backup() {
+        let dir = std::env::temp_dir().join(format!("ts-recover-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = DbRegistry::new(dir.clone());
+        {
+            let handle = db.get("owner").unwrap();
+            let mut conn = handle.lock().unwrap();
+            save_snapshot(&mut conn, &sample(2), &[], false, None, "main").unwrap();
+        }
+        db.make_backup("owner", &db.get("owner").unwrap().lock().unwrap(), false, 0)
+            .unwrap();
+        // 备份之后又存了一份更新的数据：恢复出来的应该是备份那一刻的内容
+        {
+            let handle = db.get("owner").unwrap();
+            let mut conn = handle.lock().unwrap();
+            save_snapshot(&mut conn, &sample(1), &[], false, None, "main").unwrap();
+        }
+        db.close("owner");
+        let path = db.path_for("owner");
+        std::fs::write(&path, b"this is not a sqlite database at all").unwrap();
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+        }
+
+        let (file, _stamp, bad) = recover_from_backup(&db, "owner").expect("应能从备份恢复");
+        assert!(file.starts_with("b-"), "用的是备份文件：{file}");
+        assert!(PathBuf::from(&bad).exists(), "坏文件要留着，不能删");
+        let handle = db.get("owner").unwrap();
+        let conn = handle.lock().unwrap();
+        assert!(!db_is_corrupt(&conn), "重建后的库必须是好的");
+        assert_eq!(read_snapshot(&conn).unwrap()["tasks"].as_array().unwrap().len(), 2);
+        drop(conn);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovery_without_usable_backup_keeps_files() {
+        let dir = std::env::temp_dir().join(format!("ts-norecover-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = DbRegistry::new(dir.clone());
+        let path = db.path_for("owner");
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(recover_from_backup(&db, "owner").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken", "没有可用备份时坏文件原样不动");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_base_rev_is_rejected() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let s = sample(1);
+        assert_eq!(save_snapshot(&mut conn, &s, &[], false, Some(0), "main").unwrap(), 1);
+        // 库已经是版本 1，还按版本 0 写 → 拒绝，库里什么都不变
+        let err = save_snapshot(&mut conn, &s, &[], false, Some(0), "main").unwrap_err();
+        assert!(err.starts_with(ERR_STALE));
+        assert_eq!(db_rev(&conn).unwrap(), 1);
+        // 恢复备份是故意覆盖，不看版本
+        assert_eq!(save_snapshot(&mut conn, &s, &[], true, Some(0), "main").unwrap(), 2);
+    }
+
+    #[test]
+    fn tasks_sync_by_id_and_round_trip() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        save_snapshot(&mut conn, &sample(3), &[], false, None, "main").unwrap();
+        let snap = read_snapshot(&conn).unwrap();
+        let ids: Vec<&str> = snap["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["t0", "t1", "t2"]);
+
+        // 快照里少了的按 id 删掉，剩下的原样保留
+        save_snapshot(&mut conn, &sample(1), &[], false, None, "main").unwrap();
+        assert_eq!(arr_len(&read_snapshot(&conn).unwrap(), "tasks"), 1);
+    }
+
+    #[test]
+    fn focus_state_round_trips() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let mut s = sample(0);
+        s["focus"] = json!({ "startedAt": 1, "endsAt": 2, "plannedMin": 25, "label": "专注", "interruptCount": 0 });
+        s["focusSessions"] = json!([{ "id": "fs1", "label": "专注", "startedAt": 1, "endedAt": 2, "plannedMin": 25, "interruptCount": 0, "completed": true }]);
+        save_snapshot(&mut conn, &s, &[], false, None, "main").unwrap();
+        let snap = read_snapshot(&conn).unwrap();
+        assert_eq!(snap["focus"]["plannedMin"], json!(25));
+        assert_eq!(arr_len(&snap, "focusSessions"), 1);
+    }
+
+    #[test]
+    fn legacy_runtime_tasks_move_to_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        // 旧版写法：任务和提醒塞在 runtime_state 的 JSON 里
+        let runtime = json!({
+            "tasks": [json!({ "id": "a" }), json!({ "id": "b" })],
+            "alarms": [json!({ "id": "x" })],
+            "sessionSeq": 5
+        });
+        conn.execute(
+            "INSERT INTO runtime_state (id, data) VALUES (1, ?1)",
+            params![runtime.to_string()],
+        )
+        .unwrap();
+        // 表里还留着更早的残留行：迁移时以 JSON 为准清掉
+        conn.execute("INSERT INTO tasks (id, sort, data) VALUES ('old', 0, '{}')", [])
+            .unwrap();
+        migrate_runtime(&conn).unwrap();
+
+        let snap = read_snapshot(&conn).unwrap();
+        assert_eq!(arr_len(&snap, "tasks"), 2);
+        assert_eq!(arr_len(&snap, "alarms"), 1);
+        assert_eq!(snap["sessionSeq"], json!(5));
+        let left: String = conn
+            .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(!left.contains("\"tasks\"") && !left.contains("\"alarms\""));
+    }
+
+    #[test]
+    fn save_log_records_each_save() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        save_snapshot(&mut conn, &sample(2), &[], false, None, "main").unwrap();
+        save_snapshot(&mut conn, &sample(0), &[], true, None, "acct-u1").unwrap();
+        let rows: Vec<(i64, String, i64, i64)> = {
+            let mut stmt = conn
+                .prepare("SELECT rev, window, tasks, forced FROM save_log ORDER BY id")
+                .unwrap();
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap();
+            mapped.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (1, "main".to_string(), 2, 0),
+                (2, "acct-u1".to_string(), 0, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn backup_retention_keeps_recent_and_daily() {
+        let day = 86_400_000;
+        let now = 100 * day + 3_600_000;
+        let mut stamps: Vec<i64> = (0..25).map(|i| now - i * 600_000).collect();
+        for d in 1..=40 {
+            stamps.push(now - d * day);
+            stamps.push(now - d * day - 3_600_000);
+        }
+        let keep = backups_to_keep(&stamps, now, 0);
+        for s in stamps.iter().take(20) {
+            assert!(keep.contains(s), "最近 20 份必须保留：{s}");
+        }
+        // 第 21~25 份落在更早的日期里，被那天更新的备份顶掉
+        assert!(!keep.contains(&(now - 24 * 600_000)));
+        for d in 2..=30 {
+            assert!(keep.contains(&(now - d * day)), "每天留一份：第 {d} 天");
+            assert!(!keep.contains(&(now - d * day - 3_600_000)), "同一天只留最新");
+        }
+        // 超过 30 天的不留
+        assert!(!keep.contains(&(now - 40 * day)));
+    }
 }

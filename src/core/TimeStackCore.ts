@@ -1,7 +1,11 @@
 import {
   ActiveTask,
+  Alarm,
   Attachment,
   BackfillPlan,
+  ChecklistItem,
+  FocusSession,
+  FocusState,
   Segment,
   Slot,
   Snapshot,
@@ -18,6 +22,7 @@ import { MIN, addDays, dateKey, fmtClock } from "./format";
 import { isTaskOverdueAt, daysBetweenKeys, addDaysToKey, nextOccurrenceKey, nextWeekdayOnOrAfter, reminderEnabled } from "./plan";
 import { clipRestToWorkWindows, isRestSegment } from "./workTime";
 import { countInterrupts } from "./insight";
+import { alarmRepeatEqual, alarmRepeatOccursOn, isValidAlarmRepeat } from "./alarms";
 
 export const uid = (prefix = ""): string =>
   prefix + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
@@ -29,6 +34,11 @@ const MAX_STACK = 4;
 const ADJACENT_GAP_MS = 2 * MIN;
 /** 单级撤销的保留窗口：与 cike-timer 一致，用「可撤销」替代「弹确认框」 */
 const UNDO_WINDOW_MS = 8_000;
+/** 提醒错过了精确分钟时的补偿窗口：睡醒/重启后 2 小时内仍补响 */
+const ALARM_GRACE_MS = 2 * 60 * MIN;
+const MAX_TAGS = 12;
+const MAX_TAG_LEN = 20;
+const MAX_CHECKLIST = 100;
 
 export type Listener = () => void;
 
@@ -39,10 +49,13 @@ export type Listener = () => void;
 export class TimeStackCore {
   slots: Slot[] = [];
   tasks: Task[] = [];
+  alarms: Alarm[] = [];
   active: ActiveTask | null = null;
   stack: StackEntry[] = [];
   segments: Segment[] = [];
   sessionSeq = 0;
+  focus: FocusState | null = null;
+  focusSessions: FocusSession[] = [];
   /** 最近一次破坏性操作的快照（单级撤销） */
   private undoState: { snap: Snapshot; label: string; at: number } | null = null;
   /** load() 时自愈修复了什么，供 UI 提示「数据为什么变了」 */
@@ -151,6 +164,25 @@ export class TimeStackCore {
         typeof t.noteAt === "number" && Number.isFinite(t.noteAt) && t.noteAt > 0
           ? Math.round(t.noteAt)
           : undefined;
+      const tags = this.normalizeTags(t.tags);
+      const checklist = Array.isArray(t.checklist)
+        ? t.checklist
+            .filter((it) => it && typeof it.id === "string" && it.id && typeof it.text === "string" && it.text.trim())
+            .slice(0, MAX_CHECKLIST)
+            .map((it) => ({
+              id: it.id,
+              text: it.text.trim(),
+              done: !!it.done,
+              doneAt:
+                it.done && typeof it.doneAt === "number" && Number.isFinite(it.doneAt) && it.doneAt > 0
+                  ? Math.round(it.doneAt)
+                  : undefined,
+            }))
+        : undefined;
+      const dependsOn =
+        Array.isArray(t.dependsOn) && t.dependsOn.length
+          ? [...new Set(t.dependsOn.filter((x) => typeof x === "string" && x && x !== t.id))]
+          : undefined;
       out.push({
         ...t,
         text: t.text.trim(),
@@ -163,8 +195,46 @@ export class TimeStackCore {
         remind,
         remindedAt,
         noteAt,
+        tags: tags.length ? tags : undefined,
+        checklist: checklist?.length ? checklist : undefined,
+        dependsOn,
         done: !!t.done,
       });
+    }
+    // 依赖自愈：只保留仍存在的任务；去掉会形成环的边
+    const byId = new Map(out.map((t) => [t.id, t]));
+    const reaches = (from: string, target: string, seen = new Set<string>()): boolean => {
+      if (from === target) return true;
+      if (seen.has(from)) return false;
+      seen.add(from);
+      const deps = byId.get(from)?.dependsOn ?? [];
+      return deps.some((d) => reaches(d, target, seen));
+    };
+    for (const t of out) {
+      if (!t.dependsOn) continue;
+      const kept: string[] = [];
+      for (const dep of t.dependsOn) {
+        if (!byId.has(dep) || kept.includes(dep)) continue;
+        // 当前图里 dep 已经能回到 t → 再加这条边就成环
+        if (reaches(dep, t.id)) continue;
+        kept.push(dep);
+      }
+      if (kept.length) t.dependsOn = kept;
+      else delete t.dependsOn;
+    }
+    return out;
+  }
+
+  /** 标签规范化：去 #、去空、去重、限长限量 */
+  private normalizeTags(raw?: string[]): string[] {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    for (const v of raw) {
+      if (typeof v !== "string") continue;
+      const tag = v.trim().replace(/^#+/, "").slice(0, MAX_TAG_LEN);
+      if (!tag || out.includes(tag)) continue;
+      out.push(tag);
+      if (out.length >= MAX_TAGS) break;
     }
     return out;
   }
@@ -174,12 +244,55 @@ export class TimeStackCore {
     this.slots = snapshot.slots ?? [];
     const slotIds = new Set(this.slots.map((s) => s.id));
     this.tasks = snapshot.tasks ?? [];
+    this.alarms = this.sanitizeAlarms(snapshot.alarms ?? []);
     const migrated = this.migrateLegacyPlans();
     if (migrated) notes.push(`已把 ${migrated} 条旧计划转为任务`);
     this.tasks = this.sanitizeTasks(this.tasks, slotIds);
     this.stack = snapshot.stack ?? [];
     this.segments = snapshot.segments ?? [];
     this.sessionSeq = snapshot.sessionSeq ?? 0;
+    this.focusSessions = Array.isArray(snapshot.focusSessions)
+      ? snapshot.focusSessions.filter(
+          (f) =>
+            f &&
+            typeof f.id === "string" &&
+            typeof f.startedAt === "number" &&
+            typeof f.endedAt === "number" &&
+            f.endedAt >= f.startedAt,
+        )
+      : [];
+    // 专注：结束时间已过的直接收尾，避免重启后永远停在 00:00
+    this.focus = null;
+    const rawFocus = snapshot.focus;
+    if (
+      rawFocus &&
+      typeof rawFocus.startedAt === "number" &&
+      typeof rawFocus.endsAt === "number" &&
+      rawFocus.endsAt > rawFocus.startedAt &&
+      rawFocus.startedAt <= this.now()
+    ) {
+      if (rawFocus.endsAt <= this.now()) {
+        this.focusSessions.push({
+          id: uid("fs_"),
+          label: rawFocus.label || "专注",
+          taskId: rawFocus.taskId,
+          startedAt: rawFocus.startedAt,
+          endedAt: rawFocus.endsAt,
+          plannedMin: Math.max(1, Math.round(rawFocus.plannedMin || (rawFocus.endsAt - rawFocus.startedAt) / MIN)),
+          interruptCount: Math.max(0, Math.round(rawFocus.interruptCount || 0)),
+          completed: true,
+        });
+      } else {
+        this.focus = {
+          startedAt: rawFocus.startedAt,
+          endsAt: rawFocus.endsAt,
+          plannedMin: Math.max(1, Math.round(rawFocus.plannedMin || (rawFocus.endsAt - rawFocus.startedAt) / MIN)),
+          taskId: rawFocus.taskId,
+          label: rawFocus.label || "专注",
+          interruptCount: Math.max(0, Math.round(rawFocus.interruptCount || 0)),
+        };
+      }
+    }
 
     // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分
     const seen = new Set<string>();
@@ -249,10 +362,13 @@ export class TimeStackCore {
     return {
       slots: this.slots,
       tasks: this.tasks,
+      alarms: this.alarms,
       active: this.active,
       stack: this.stack,
       segments: this.segments,
       sessionSeq: this.sessionSeq,
+      focus: this.focus,
+      focusSessions: this.focusSessions,
     };
   }
 
@@ -758,6 +874,153 @@ export class TimeStackCore {
     return true;
   }
 
+  /* ---------------------------- 标签 ---------------------------- */
+
+  /** 全部标签及使用次数；标签是跨方块的项目维度，不替代分类 */
+  allTags(): { name: string; count: number }[] {
+    const map = new Map<string, number>();
+    for (const t of this.tasks) {
+      for (const tag of t.tags ?? []) map.set(tag, (map.get(tag) ?? 0) + 1);
+    }
+    return [...map.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }
+
+  /** 整体替换任务标签；空数组 = 清空 */
+  setTaskTags(id: string, tags: string[]): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    const clean = this.normalizeTags(tags);
+    if (clean.length) task.tags = clean;
+    else delete task.tags;
+    this.emit();
+    return true;
+  }
+
+  addTaskTag(id: string, tag: string): boolean {
+    const task = this.getTask(id);
+    if (!task) return false;
+    const clean = this.normalizeTags([...(task.tags ?? []), tag]);
+    if (clean.length === (task.tags ?? []).length) return false;
+    task.tags = clean;
+    this.emit();
+    return true;
+  }
+
+  removeTaskTag(id: string, tag: string): boolean {
+    const task = this.getTask(id);
+    if (!task?.tags?.includes(tag)) return false;
+    task.tags = task.tags.filter((t) => t !== tag);
+    if (!task.tags.length) delete task.tags;
+    this.emit();
+    return true;
+  }
+
+  /* -------------------------- 检查清单 -------------------------- */
+
+  checklistProgress(task: Task): { done: number; total: number } {
+    const list = task.checklist ?? [];
+    return { done: list.filter((it) => it.done).length, total: list.length };
+  }
+
+  addChecklistItem(taskId: string, text: string): ChecklistItem | null {
+    const task = this.getTask(taskId);
+    const clean = text.trim();
+    if (!task || !clean) return null;
+    if ((task.checklist?.length ?? 0) >= MAX_CHECKLIST) return null;
+    const item: ChecklistItem = { id: uid("ck_"), text: clean, done: false };
+    task.checklist = [...(task.checklist ?? []), item];
+    this.emit();
+    return item;
+  }
+
+  setChecklistItemText(taskId: string, itemId: string, text: string): boolean {
+    const task = this.getTask(taskId);
+    const item = task?.checklist?.find((it) => it.id === itemId);
+    const clean = text.trim();
+    if (!task || !item || !clean) return false;
+    item.text = clean;
+    this.emit();
+    return true;
+  }
+
+  toggleChecklistItem(taskId: string, itemId: string, done?: boolean): boolean {
+    const task = this.getTask(taskId);
+    const item = task?.checklist?.find((it) => it.id === itemId);
+    if (!task || !item) return false;
+    item.done = done ?? !item.done;
+    if (item.done) item.doneAt = this.now();
+    else delete item.doneAt;
+    this.emit();
+    return true;
+  }
+
+  removeChecklistItem(taskId: string, itemId: string): boolean {
+    const task = this.getTask(taskId);
+    if (!task?.checklist?.some((it) => it.id === itemId)) return false;
+    task.checklist = task.checklist.filter((it) => it.id !== itemId);
+    if (!task.checklist.length) delete task.checklist;
+    this.emit();
+    return true;
+  }
+
+  /* ---------------------------- 依赖 ---------------------------- */
+
+  /** 直接依赖里尚未完成的任务；B 必须等这些 A 完成才能开始 */
+  taskBlockedBy(id: string): Task[] {
+    const task = this.getTask(id);
+    if (!task?.dependsOn?.length) return [];
+    return task.dependsOn
+      .map((dep) => this.getTask(dep))
+      .filter((t): t is Task => !!t && !t.done);
+  }
+
+  isTaskBlocked(id: string): boolean {
+    return this.taskBlockedBy(id).length > 0;
+  }
+
+  /** 设置依赖；自依赖、未知任务、形成环都会被拒绝 */
+  setTaskDependencies(id: string, ids: string[]): { ok: true } | { ok: false; err: string } {
+    const task = this.getTask(id);
+    if (!task) return { ok: false, err: "任务不存在" };
+    const clean = [...new Set(ids.filter((x) => typeof x === "string" && x && x !== id))];
+    for (const dep of clean) {
+      const target = this.getTask(dep);
+      if (!target) return { ok: false, err: "依赖的任务不存在" };
+      if (this.reachesTask(dep, id)) return { ok: false, err: `会形成循环依赖：${target.text}` };
+    }
+    if (clean.length) task.dependsOn = clean;
+    else delete task.dependsOn;
+    this.emit();
+    return { ok: true };
+  }
+
+  addTaskDependency(id: string, depId: string): { ok: true } | { ok: false; err: string } {
+    const task = this.getTask(id);
+    if (!task) return { ok: false, err: "任务不存在" };
+    if (id === depId) return { ok: false, err: "不能依赖自己" };
+    if (task.dependsOn?.includes(depId)) return { ok: true };
+    return this.setTaskDependencies(id, [...(task.dependsOn ?? []), depId]);
+  }
+
+  removeTaskDependency(id: string, depId: string): boolean {
+    const task = this.getTask(id);
+    if (!task?.dependsOn?.includes(depId)) return false;
+    task.dependsOn = task.dependsOn.filter((x) => x !== depId);
+    if (!task.dependsOn.length) delete task.dependsOn;
+    this.emit();
+    return true;
+  }
+
+  /** 从 from 沿依赖边能否走到 target（用于环检测） */
+  private reachesTask(from: string, target: string, seen = new Set<string>()): boolean {
+    if (from === target) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    return (this.getTask(from)?.dependsOn ?? []).some((d) => this.reachesTask(d, target, seen));
+  }
+
   planTask(id: string, date: string | null, min: number | null = null): boolean {
     const task = this.getTask(id);
     if (!task) return false;
@@ -814,11 +1077,56 @@ export class TimeStackCore {
         done: false,
         createdAt: this.now(),
         attachments: task.attachments,
+        tags: task.tags,
+        checklist: task.checklist?.map((it) => ({ ...it, done: false, doneAt: undefined })),
       });
     }
     this.emit();
     return n;
   }
+
+  /**
+   * 自动排程：把某天「只排了日期、没排具体时间」的任务按估时依次填进空档。
+   * 已有固定时间的任务视为占用；没估时的按 30 分钟算。
+   */
+  autoScheduleDay(
+    date: string,
+    opts: { startMin?: number; endMin?: number; gapMin?: number } = {},
+  ): number {
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
+    const startMin = clamp(opts.startMin ?? 9 * 60, 0, 1439);
+    const endMin = clamp(opts.endMin ?? 18 * 60, startMin + 1, 1439);
+    const gapMin = clamp(opts.gapMin ?? 5, 0, 120);
+    const sameDay = this.openTasks().filter((t) => t.plannedDate === date);
+    const busy = sameDay
+      .filter((t) => typeof t.plannedMin === "number")
+      .map((t) => ({
+        start: t.plannedMin as number,
+        end: (t.plannedMin as number) + (t.estimateMin && t.estimateMin > 0 ? t.estimateMin : 30),
+      }));
+    const targets = this.sortTasks(sameDay.filter((t) => typeof t.plannedMin !== "number"));
+    let cursor = startMin;
+    let n = 0;
+    for (const task of targets) {
+      const dur = task.estimateMin && task.estimateMin > 0 ? Math.round(task.estimateMin) : 30;
+      let start = cursor;
+      // 跳过与固定任务重叠的位置
+      for (let guard = 0; guard < 200; guard++) {
+        const conflict = busy.find((b) => start < b.end + gapMin && start + dur + gapMin > b.start);
+        if (!conflict) break;
+        start = conflict.end + gapMin;
+      }
+      if (start + dur > endMin) break;
+      task.plannedMin = start;
+      delete task.remindedAt;
+      busy.push({ start, end: start + dur });
+      cursor = start + dur + gapMin;
+      n++;
+    }
+    if (n) this.emit();
+    return n;
+  }
+
 
   markTaskDone(id: string): Task | null {
     const task = this.getTask(id);
@@ -856,6 +1164,8 @@ export class TimeStackCore {
           doneAt: undefined,
           actualMs: undefined,
           remindedAt: undefined,
+          dependsOn: undefined,
+          checklist: task.checklist?.map((it) => ({ ...it, done: false, doneAt: undefined })),
           createdAt: this.now(),
         });
       }
@@ -903,6 +1213,12 @@ export class TimeStackCore {
       if (this.stack.length > 0) this.resumeEntry(this.stack.pop()!, this.now());
     }
     this.tasks = this.tasks.filter((t) => t.id !== id);
+    // 删掉的任务不再作为别的任务的依赖
+    for (const t of this.tasks) {
+      if (!t.dependsOn?.includes(id)) continue;
+      t.dependsOn = t.dependsOn.filter((x) => x !== id);
+      if (!t.dependsOn.length) delete t.dependsOn;
+    }
     this.emit();
     return task;
   }
@@ -1149,6 +1465,7 @@ export class TimeStackCore {
     // 3. 空闲方块
     const item = this.currentItem(slot);
     if (this.active) {
+      this.noteFocusInterrupt();
       const interrupted = { ...this.active };
       this.pushCurrent(now);
       this.active = {
@@ -1229,6 +1546,7 @@ export class TimeStackCore {
     // 4. 开始目标子项；有其他任务在跑就先压栈
     const target = list[targetIdx];
     if (this.active) {
+      this.noteFocusInterrupt();
       const interrupted = { ...this.active };
       this.pushCurrent(now);
       this.active = {
@@ -1258,8 +1576,12 @@ export class TimeStackCore {
     return { type: "start", active: this.active };
   }
 
-  private activeForTask(task: Task, now: number): ActiveTask {
-    const category = task.categoryId ? this.getSlot(task.categoryId) : undefined;
+  /** 专注期间切到别的事：打断计数 +1（同一任务内的停止/继续不算） */
+  private noteFocusInterrupt() {
+    if (this.focus) this.focus.interruptCount += 1;
+  }
+
+  private activeForTask(task: Task, now: number): ActiveTask {    const category = task.categoryId ? this.getSlot(task.categoryId) : undefined;
     return {
       slotId: category?.id ?? UNCATEGORIZED_ID,
       slotName: category?.name ?? UNCATEGORIZED_NAME,
@@ -1298,6 +1620,10 @@ export class TimeStackCore {
       return { type: "resume", active: resumed };
     }
 
+    const blockedBy = this.taskBlockedBy(taskId);
+    if (blockedBy.length) return { type: "blocked", task, by: blockedBy };
+
+    if (this.active) this.noteFocusInterrupt();
     const next = this.activeForTask(task, now);
     if (this.active) {
       const interrupted = { ...this.active };
@@ -1316,14 +1642,15 @@ export class TimeStackCore {
    * 用于「离座归来丢弃离开时间」：atMs = 离座时刻，resumeAtMs = 归来时刻。
    * 断开后同一 session 分成两段 → 打断统计自动 +1。
    * startMs 到 atMs 不足 1 分钟时不落盘，只把开始时间移到 resumeAtMs（误触保护）。
+   * skipUndo：调用方已经自己留过撤销快照（见 recordAway）。
    */
-  splitActiveAt(atMs: number, resumeAtMs: number = this.now()): { finished: Segment | null; resumed: ActiveTask } | null {
+  splitActiveAt(atMs: number, resumeAtMs: number = this.now(), skipUndo = false): { finished: Segment | null; resumed: ActiveTask } | null {
     if (!this.active) return null;
     const now = this.now();
     const startMs = this.active.startMs;
     const at = Math.max(startMs, Math.min(atMs, now));
     const resume = Math.max(at, Math.min(resumeAtMs, now));
-    this.snapshotUndoable("归档离开时间");
+    if (!skipUndo) this.snapshotUndoable("归档离开时间");
     let finished: Segment | null = null;
     if (at - startMs >= MIN) {
       finished = {
@@ -1343,6 +1670,21 @@ export class TimeStackCore {
     this.active.startMs = resume;
     this.emit();
     return { finished, resumed: this.active };
+  }
+
+  /**
+   * 离开的这段时间记成一条独立记录（离座 / 被叫去做别的事）：
+   * 原任务在离开处切开、归来后继续；没有任务覆盖这段时间时只补记录。
+   * 整步只留一个撤销快照：撤销时「切开」和「补记录」一起退回。
+   */
+  recordAway(input: { startMs: number; endMs: number; slotId: string; itemName: string }): Segment | null {
+    const itemName = input.itemName.trim();
+    if (!itemName) return null;
+    this.snapshotUndoable("记录离开时间");
+    if (this.active && this.active.startMs < input.endMs) {
+      this.splitActiveAt(input.startMs, input.endMs, true);
+    }
+    return this.insertSegment({ ...input, itemName }, true);
   }
 
   /** 恢复挂起栈中指定的一项（顶栏面包屑点击，支持同方块多个挂起项） */
@@ -1948,12 +2290,12 @@ export class TimeStackCore {
    *  - 挂起栈里对应 session 的累计时长按裁剪后的片段重算，避免显示虚高。
    * 整个操作 8 秒内可撤销。
    */
-  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string; noteAt?: number }): Segment | null {
+  insertSegment(input: { startMs: number; endMs: number; slotId: string; itemName: string; note?: string; noteAt?: number }, skipUndo = false): Segment | null {
     const now = this.now();
     const startMs = Math.max(0, input.startMs);
     if (startMs >= now) return null;
     const endMs = Math.min(Math.max(input.endMs, startMs + 1000), now);
-    this.snapshotUndoable("补录区间");
+    if (!skipUndo) this.snapshotUndoable("补录区间");
     const slot = this.getSlot(input.slotId);
     const rec: Segment = {
       id: uid("G"),
@@ -2202,5 +2544,274 @@ export class TimeStackCore {
     this.stack = [];
     this.segments = [];
     this.emit();
+  }
+
+
+  /* ------------------------------------------------------------------ */
+  /* 专注模式：倒计时 + 打断计数 + 每日汇总                               */
+  /* ------------------------------------------------------------------ */
+
+  startFocus(input: { minutes: number; taskId?: string; label?: string }): FocusState | null {
+    const minutes = Math.round(input.minutes);
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 240) return null;
+    const task = input.taskId ? this.getTask(input.taskId) : undefined;
+    if (input.taskId && !task) return null;
+    // 已有专注段先按提前结束归档，开始新的一段
+    if (this.focus) this.endFocus(false);
+    const now = this.now();
+    this.focus = {
+      startedAt: now,
+      endsAt: now + minutes * MIN,
+      plannedMin: minutes,
+      taskId: task?.id,
+      label: (input.label?.trim() || task?.text || "专注").slice(0, 60),
+      interruptCount: 0,
+    };
+    this.emit();
+    return this.focus;
+  }
+
+  /** 结束专注；跑满计划时长才算 completed。不足 1 分钟的直接丢弃 */
+  endFocus(completed = false, nowMs = this.now()): FocusSession | null {
+    const f = this.focus;
+    if (!f) return null;
+    this.focus = null;
+    const endedAt = Math.max(f.startedAt, nowMs);
+    if (endedAt - f.startedAt < MIN) {
+      this.emit();
+      return null;
+    }
+    const session: FocusSession = {
+      id: uid("fs_"),
+      label: f.label,
+      taskId: f.taskId,
+      startedAt: f.startedAt,
+      endedAt,
+      plannedMin: f.plannedMin,
+      interruptCount: f.interruptCount,
+      completed: completed || nowMs >= f.endsAt,
+    };
+    this.focusSessions.push(session);
+    this.emit();
+    return session;
+  }
+
+  /** 每秒 tick：到点自动收尾。返回 true 表示刚刚结束，UI 可播放提示音 */
+  tickFocus(nowMs = this.now()): boolean {
+    if (!this.focus || nowMs < this.focus.endsAt) return false;
+    this.endFocus(true, nowMs);
+    return true;
+  }
+
+  focusRemainingMs(nowMs = this.now()): number {
+    return this.focus ? Math.max(0, this.focus.endsAt - nowMs) : 0;
+  }
+
+  /** 某天的专注汇总；包含正在进行的一段 */
+  focusSummaryOn(date: string): {
+    count: number;
+    totalMs: number;
+    completed: number;
+    interruptCount: number;
+    active: boolean;
+  } {
+    let count = 0;
+    let totalMs = 0;
+    let completed = 0;
+    let interruptCount = 0;
+    for (const f of this.focusSessions) {
+      if (dateKey(f.startedAt) !== date) continue;
+      count++;
+      totalMs += Math.max(0, f.endedAt - f.startedAt);
+      if (f.completed) completed++;
+      interruptCount += f.interruptCount;
+    }
+    const now = this.now();
+    if (this.focus && dateKey(this.focus.startedAt) === date) {
+      count++;
+      totalMs += Math.max(0, Math.min(now, this.focus.endsAt) - this.focus.startedAt);
+      interruptCount += this.focus.interruptCount;
+    }
+    return { count, totalMs, completed, interruptCount, active: !!this.focus };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 提醒：只到点响，不记时长，不能点击计时                                */
+  /* ------------------------------------------------------------------ */
+
+  private sanitizeAlarms(list: Alarm[]): Alarm[] {
+    return (Array.isArray(list) ? list : [])
+      .filter((a) => {
+        if (!a || typeof a.id !== "string" || !a.id) return false;
+        if (!Number.isFinite(a.minute) || a.minute < 0 || a.minute > 1439) return false;
+        if (typeof a.title !== "string" || !a.title.trim()) return false;
+        if (!a.repeat || !isValidAlarmRepeat(a.repeat)) return false;
+        return true;
+      })
+      .map((a) => {
+        // 待处理与延后互斥：脏数据里两个都有时以「待处理」为准
+        if (!Number.isFinite(a.pendingAt) || (a.pendingAt as number) <= 0) delete a.pendingAt;
+        if (!Number.isFinite(a.snoozeUntil) || (a.snoozeUntil as number) <= 0) delete a.snoozeUntil;
+        if (a.pendingAt != null) delete a.snoozeUntil;
+        return a;
+      });
+  }
+
+  addAlarm(input: { title: string; minute: number; repeat: Alarm["repeat"] }): Alarm | null {
+    const title = input.title.trim();
+    if (!title) return null;
+    if (!Number.isFinite(input.minute) || input.minute < 0 || input.minute > 1439) return null;
+    if (!isValidAlarmRepeat(input.repeat)) return null;
+    const alarm: Alarm = {
+      id: uid("al_"),
+      title,
+      minute: Math.round(input.minute),
+      repeat: input.repeat,
+      enabled: true,
+      createdAt: this.now(),
+    };
+    this.alarms.push(alarm);
+    this.emit();
+    return alarm;
+  }
+
+  updateAlarm(id: string, patch: Partial<Pick<Alarm, "title" | "minute" | "repeat" | "enabled">>): Alarm | null {
+    const a = this.alarms.find((x) => x.id === id);
+    if (!a) return null;
+    if (patch.title !== undefined) {
+      const t = patch.title.trim();
+      if (!t) return null;
+      a.title = t;
+    }
+    if (patch.minute !== undefined) {
+      if (!Number.isFinite(patch.minute) || patch.minute < 0 || patch.minute > 1439) return null;
+      const minute = Math.round(patch.minute);
+      // 只改标题、时间没变时，保留待处理状态和启用状态
+      if (minute !== a.minute) {
+        a.minute = minute;
+        // 改到未来时间视为重新启用；一次性提醒自动挪到下一次未来时刻
+        if (patch.enabled === undefined) a.enabled = true;
+        if (a.repeat.kind === "once") {
+          const nowMs = this.now();
+          const key = dateKey(nowMs);
+          const cur = new Date(nowMs).getHours() * 60 + new Date(nowMs).getMinutes();
+          // 未来日期保持不变；已经过期或当天已过点才挪到下一次未来时刻
+          if (a.repeat.date < key || (a.repeat.date === key && a.minute <= cur)) {
+            a.repeat = { kind: "once", date: a.minute > cur ? key : addDaysToKey(key, 1) };
+          }
+        }
+        // 时间变了，当天的去重键失效：改了提醒就允许今天再响
+        delete a.lastFiredDate;
+        delete a.pendingAt;
+        delete a.snoozeUntil;
+      }
+    }
+    if (patch.repeat !== undefined) {
+      if (!isValidAlarmRepeat(patch.repeat)) return null;
+      // 频次没变就保留待处理状态；改了频次才清掉当天的去重与提醒卡
+      if (!alarmRepeatEqual(a.repeat, patch.repeat)) {
+        a.repeat = patch.repeat;
+        delete a.lastFiredDate;
+        delete a.pendingAt;
+        delete a.snoozeUntil;
+      }
+    }
+    if (patch.enabled !== undefined) {
+      a.enabled = patch.enabled;
+      if (!patch.enabled) {
+        delete a.lastFiredDate;
+        delete a.pendingAt;
+        delete a.snoozeUntil;
+      }
+    }
+    this.emit();
+    return a;
+  }
+
+  removeAlarm(id: string): boolean {
+    const before = this.alarms.length;
+    this.alarms = this.alarms.filter((a) => a.id !== id);
+    if (this.alarms.length === before) return false;
+    this.emit();
+    return true;
+  }
+
+  /**
+   * 每秒 tick 调一次：返回这一秒刚到点（或延后到点）的提醒。
+   * 到点后写入 pendingAt 常驻，直到 acknowledgeAlarm / snoozeAlarm。
+   * 正常到点按天去重；一次性提醒响完自动关闭（延后仍可生效）。
+   */
+  checkAlarms(nowMs: number): Alarm[] {
+    const d = new Date(nowMs);
+    const cur = d.getHours() * 60 + d.getMinutes();
+    const fired: Alarm[] = [];
+    for (const a of this.alarms) {
+      // 延后分支优先：延后期间不再走正常的整点判断
+      if (a.snoozeUntil != null) {
+        if (a.snoozeUntil <= nowMs) {
+          delete a.snoozeUntil;
+          a.pendingAt = nowMs;
+          fired.push(a);
+        }
+        continue;
+      }
+      // 允许错过精确分钟：睡眠/重启后在补偿窗口内仍补响一次（跨午夜也支持）
+      const elapsedMin = cur >= a.minute ? cur - a.minute : 1440 + cur - a.minute;
+      if (elapsedMin * MIN > ALARM_GRACE_MS) continue;
+      const fireAtMs = nowMs - elapsedMin * MIN;
+      const fireKey = dateKey(fireAtMs);
+      const due =
+        a.enabled &&
+        a.lastFiredDate !== fireKey &&
+        alarmRepeatOccursOn(a.repeat, fireKey);
+      if (!due) continue;
+      a.lastFiredDate = fireKey;
+      a.pendingAt = nowMs;
+      if (a.repeat.kind === "once") a.enabled = false;
+      fired.push(a);
+    }
+    if (fired.length) this.emit();
+    return fired;
+  }
+
+  /** 到点后再改时间：自动重新启用并排到下一次未来时刻 */
+  rescheduleAlarm(id: string, minute: number, nowMs = this.now()): Alarm | null {
+    const a = this.alarms.find((x) => x.id === id);
+    if (!a) return null;
+    if (!Number.isFinite(minute) || minute < 0 || minute > 1439) return null;
+    a.minute = Math.round(minute);
+    a.enabled = true;
+    if (a.repeat.kind === "once") {
+      const key = dateKey(nowMs);
+      const cur = new Date(nowMs).getHours() * 60 + new Date(nowMs).getMinutes();
+      a.repeat = { kind: "once", date: a.minute > cur ? key : addDaysToKey(key, 1) };
+    }
+    delete a.lastFiredDate;
+    delete a.pendingAt;
+    delete a.snoozeUntil;
+    this.emit();
+    return a;
+  }
+
+  /** 用户已处理：撤掉常驻提醒卡 */
+  acknowledgeAlarm(id: string): boolean {
+    const a = this.alarms.find((x) => x.id === id);
+    if (!a) return false;
+    const had = a.pendingAt != null || a.snoozeUntil != null;
+    delete a.pendingAt;
+    delete a.snoozeUntil;
+    if (had) this.emit();
+    return true;
+  }
+
+  /** 延后：先撤掉当前提醒卡，到点后由 checkAlarms 重新置为待处理 */
+  snoozeAlarm(id: string, minutes: number, nowMs = this.now()): Alarm | null {
+    const a = this.alarms.find((x) => x.id === id);
+    if (!a) return null;
+    if (!Number.isFinite(minutes) || minutes <= 0) return null;
+    delete a.pendingAt;
+    a.snoozeUntil = nowMs + Math.round(minutes) * 60_000;
+    this.emit();
+    return a;
   }
 }

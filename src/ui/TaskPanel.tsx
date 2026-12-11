@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { Task } from "../core/types";
+import { alarmOccursOn, describeAlarmRepeat, minutesToAlarmTime } from "../core/alarms";
+import type { Alarm, Task } from "../core/types";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
 import { dateKey } from "../core/format";
 import { useCore, useNow } from "./hooks";
 import { DoneTaskRow, TaskRow } from "./TaskRow";
 import { PlanView } from "./PlanView";
+import { AlarmEditor } from "./AlarmCard";
 
-type Tab = "inbox" | "today" | "plan" | "all";
+type Tab = "inbox" | "today" | "plan" | "reminders" | "all";
 
 /** 任务卡：方块面板三筛选；今天页只显示今日计划。 */
 export function TaskPanel({
@@ -28,6 +30,7 @@ export function TaskPanel({
   const [showDone, setShowDone] = useState(false);
   const [showDoneAll, setShowDoneAll] = useState(false);
   const [doneLimit, setDoneLimit] = useState(50);
+  const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
   const [onboarding, setOnboarding] = useState(() => {
     try {
       return localStorage.getItem("timestack.onboarded.v1") !== "1";
@@ -59,6 +62,9 @@ export function TaskPanel({
   }, [open, variant]);
 
   const todayKey = dateKey(nowMs);
+  const alarms = c.alarms.slice().sort((a, b) => a.minute - b.minute);
+  const todayReminders = alarms.filter((a) => alarmOccursOn(a, date));
+  const activeReminderCount = alarms.filter((a) => a.enabled).length;
   const inbox = c.inboxTasks();
   const planned = c.todayTasks(date);
   const carried = c.carriedTasks();
@@ -77,10 +83,14 @@ export function TaskPanel({
   const plannedCount = all.filter((t) => !!t.plannedDate || !!t.dueDate).length;
 
   const kw = query.trim();
+  const remindersShown = alarms.filter((a) => !kw || a.title.includes(kw));
+  const todayRemindersShown = todayReminders.filter((a) => !kw || a.title.includes(kw));
   const matches = (t: Task) =>
     !kw ||
     t.text.includes(kw) ||
     (t.note ?? "").includes(kw) ||
+    (t.tags ?? []).some((tag) => tag.includes(kw)) ||
+    (t.checklist ?? []).some((it) => it.text.includes(kw)) ||
     (c.getSlot(t.categoryId ?? "")?.name ?? "").includes(kw);
   const sorted = (tasks: Task[]) => {
     const out = tasks.filter(matches);
@@ -115,8 +125,46 @@ export function TaskPanel({
     </div>
   );
 
-  const todayContent = plannedShown.length || doneTodayShown.length || carriedShown.length ? (
+  const reminderRow = (a: Alarm) =>
+    editingAlarmId === a.id ? (
+      <AlarmEditor
+        key={a.id}
+        alarm={a}
+        onSave={(title, minute, repeat) => {
+          c.updateAlarm(a.id, { title, minute, repeat });
+          setEditingAlarmId(null);
+        }}
+        onCancel={() => setEditingAlarmId(null)}
+      />
+    ) : (
+      <div key={a.id} className={`task-row alarm-row${a.enabled ? "" : " off"}`}>
+        <span className="alarm-row-bell" title="提醒（只响，不记时）">🔔</span>
+        <b className="alarm-row-time mono">{minutesToAlarmTime(a.minute)}</b>
+        <span className="alarm-row-title" title={`${a.title}（提醒不能点击计时）`}>{a.title}</span>
+        <span className="alarm-row-repeat">{describeAlarmRepeat(a.repeat)}</span>
+        {a.pendingAt != null && <span className="alarm-row-pending">待处理</span>}
+        <button className="mini" onClick={() => setEditingAlarmId(a.id)}>改</button>
+        <button className="mini" onClick={() => c.updateAlarm(a.id, { enabled: !a.enabled })}>
+          {a.enabled ? "关闭" : "开启"}
+        </button>
+        <button className="mini" onClick={() => c.removeAlarm(a.id)}>删</button>
+      </div>
+    );
+
+  const todayReminderGroup = todayRemindersShown.length > 0 && (
+    <div className="task-reminder-group">
+      <div className="task-group-head">
+        <i style={{ background: "var(--accent-amber-text)" }} />
+        今日提醒
+        <span>{todayRemindersShown.length}</span>
+      </div>
+      {todayRemindersShown.map(reminderRow)}
+    </div>
+  );
+
+  const todayContent = plannedShown.length || doneTodayShown.length || carriedShown.length || todayRemindersShown.length ? (
     <>
+      {todayReminderGroup}
       {carriedShown.length > 0 && (
         <div className="task-carry-group">
           <div className="task-group-head warn">
@@ -127,7 +175,7 @@ export function TaskPanel({
           {list(carriedShown)}
         </div>
       )}
-      {plannedShown.length ? list(plannedShown) : carriedShown.length ? null : (
+      {plannedShown.length ? list(plannedShown) : carriedShown.length || todayRemindersShown.length ? null : (
         <div className="task-empty"><span>{kw ? "没有匹配的今日任务。" : "今天的计划都完成了。"}</span></div>
       )}
       {doneTodayShown.length > 0 && (
@@ -141,12 +189,28 @@ export function TaskPanel({
     </>
   ) : empty(kw ? "没有匹配的任务。" : "今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
 
+  const remindersContent = remindersShown.length ? (
+    <div className="task-groups">
+      <div className="task-group">
+        <div className="task-group-head">
+          <i style={{ background: "var(--accent-amber-text)" }} />
+          提醒
+          <span>{remindersShown.length}</span>
+        </div>
+        {remindersShown.map(reminderRow)}
+        <div className="task-empty hint">提醒只会在到点时响，不能点击开始计时；新建可在上方输入 *14:30 起来走走。</div>
+      </div>
+    </div>
+  ) : empty(kw ? "没有匹配的提醒。" : "还没有提醒。在上方输入 *14:30 起来走走，或到设置里添加。");
+
   const content = variant === "today" ? todayContent : tab === "inbox" ? (
     inboxShown.length ? list(inboxShown) : empty(kw ? "收件箱没有匹配任务。" : "收件箱是空的。在上方输入框写一件事，回车就先放这里。")
   ) : tab === "today" ? (
     todayContent
   ) : tab === "plan" ? (
     <PlanView date={date} capacityMin={capacityMin} />
+  ) : tab === "reminders" ? (
+    remindersContent
   ) : tab === "all" ? (
     <div className="task-groups">
       {groups.map((g) => (
@@ -186,11 +250,13 @@ export function TaskPanel({
           <span className="muted">
             {variant === "today"
               ? todayCount
-                ? `${todayCount} 条待办${carried.length ? ` · 逾期 ${carried.length}` : ""}${estimateMin > 0 ? ` · 预计 ${fmtEstimate(estimateMin)}` : ""}${actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""}`
-                : "今天没有计划"
+                ? `${todayCount} 条待办${carried.length ? ` · 逾期 ${carried.length}` : ""}${todayReminders.length ? ` · 提醒 ${todayReminders.length}` : ""}${estimateMin > 0 ? ` · 预计 ${fmtEstimate(estimateMin)}` : ""}${actualMs >= 60000 ? ` · 实际 ${fmtActualMs(actualMs)}` : ""}`
+                : todayReminders.length ? `${todayReminders.length} 条提醒` : "今天没有计划"
               : tab === "plan"
                 ? `已排期 ${plannedCount} 项${carried.length ? ` · 逾期 ${carried.length}` : ""}`
-                : [
+                : tab === "reminders"
+                  ? `共 ${alarms.length} 条提醒${activeReminderCount < alarms.length ? ` · 已关闭 ${alarms.length - activeReminderCount}` : ""}`
+                  : [
                     `收件箱 ${inbox.length} · 今日 ${planned.length} · 全部 ${all.length}`,
                     carried.length ? ` · 逾期 ${carried.length}` : "",
                     estimateMin > 0 ? ` · 预计合计 ${fmtEstimate(estimateMin)}` : "",
@@ -212,6 +278,7 @@ export function TaskPanel({
           <button className={tab === "inbox" ? "on" : ""} onClick={() => { setTab("inbox"); setOpen(true); }}>收件箱 {inbox.length}</button>
           <button className={tab === "today" ? "on" : ""} onClick={() => { setTab("today"); setOpen(true); }}>今日计划 {planned.length}</button>
           <button className={tab === "plan" ? "on" : ""} onClick={() => { setTab("plan"); setOpen(true); }}>计划 {plannedCount}</button>
+          <button className={tab === "reminders" ? "on" : ""} onClick={() => { setTab("reminders"); setOpen(true); }}>提醒 {activeReminderCount}</button>
           <button className={tab === "all" ? "on" : ""} onClick={() => { setTab("all"); setOpen(true); }}>全部 {all.length}</button>
         </div>
       )}
@@ -245,7 +312,7 @@ export function TaskPanel({
               <input
                 className="search"
                 type="search"
-                placeholder="搜索任务、备注或分类…"
+                placeholder="搜索任务、标签、清单项、备注或分类…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />

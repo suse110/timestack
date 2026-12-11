@@ -9,18 +9,40 @@ import { Snapshot } from "../core/types";
  * 每个账号一个独立库；核心状态机完全不知道数据存在哪。
  */
 export interface Repo {
-  load(): Promise<Snapshot | null>;
-  /** deletedSegmentIds：自上次保存以来被删掉的片段 */
-  save(snapshot: Snapshot, deletedSegmentIds: string[]): Promise<void>;
+  /** rev：库的版本号（只有 SQLite 后端有）；之后每次保存都基于它 */
+  load(): Promise<{ snapshot: Snapshot | null; rev: number | null; recovered?: DbRecovered | null }>;
+  /**
+   * deletedSegmentIds：自上次保存以来被删掉的片段；force：恢复/清空这类「故意覆盖」的写入；
+   * baseRev：这次写入基于哪个库版本（后端发现库里版本变了就拒绝）。返回写入后的库版本。
+   */
+  save(
+    snapshot: Snapshot,
+    deletedSegmentIds: string[],
+    force: boolean,
+    baseRev: number | null,
+  ): Promise<number | null>;
+}
+
+/** 启动自愈：库损坏时后端自动从备份重建，这里带回用了哪份备份、坏文件挪到了哪 */
+export interface DbRecovered {
+  file: string;
+  createdMs: number;
+  corruptFile: string;
 }
 
 const LS_KEY = "timestack.snapshot.v1";
+/** 攒批写库的时间：越短，异常退出时丢得越少 */
+const PERSIST_DEBOUNCE_MS = 100;
+/** 后端拒绝「基于旧版本」的保存时，错误信息带这个前缀 */
+const STALE_PREFIX = "STALE:";
 
 class MemoryRepo implements Repo {
-  async load(): Promise<Snapshot | null> {
+  async load(): Promise<{ snapshot: Snapshot | null; rev: number | null }> {
+    return { snapshot: null, rev: null };
+  }
+  async save(): Promise<number | null> {
     return null;
   }
-  async save(): Promise<void> {}
 }
 
 class LocalStorageRepo implements Repo {
@@ -28,16 +50,17 @@ class LocalStorageRepo implements Repo {
   constructor(accountId: string) {
     this.key = `${LS_KEY}.${accountId}`;
   }
-  async load(): Promise<Snapshot | null> {
+  async load(): Promise<{ snapshot: Snapshot | null; rev: number | null }> {
     try {
       const raw = localStorage.getItem(this.key);
-      return raw ? (JSON.parse(raw) as Snapshot) : null;
+      return { snapshot: raw ? (JSON.parse(raw) as Snapshot) : null, rev: null };
     } catch {
-      return null;
+      return { snapshot: null, rev: null };
     }
   }
-  async save(snapshot: Snapshot): Promise<void> {
+  async save(snapshot: Snapshot): Promise<number | null> {
     localStorage.setItem(this.key, JSON.stringify(snapshot));
+    return null;
   }
 }
 
@@ -49,11 +72,31 @@ class TauriRepo implements Repo {
     this.accountId = accountId;
     this.invoke = invoke;
   }
-  async load(): Promise<Snapshot | null> {
-    return this.invoke<Snapshot | null>("db_load", { accountId: this.accountId });
+  async load(): Promise<{ snapshot: Snapshot | null; rev: number | null; recovered?: DbRecovered | null }> {
+    const res = await this.invoke<{ rev: number; snapshot: Snapshot | null; recovered?: DbRecovered | null }>("db_load", {
+      accountId: this.accountId,
+    });
+    return {
+      snapshot: res?.snapshot ?? null,
+      rev: typeof res?.rev === "number" ? res.rev : null,
+      recovered: res?.recovered ?? null,
+    };
   }
-  async save(snapshot: Snapshot, deletedSegmentIds: string[]): Promise<void> {
-    await this.invoke("db_save", { accountId: this.accountId, snapshot, deletedSegmentIds });
+  async save(
+    snapshot: Snapshot,
+    deletedSegmentIds: string[],
+    force: boolean,
+    baseRev: number | null,
+  ): Promise<number | null> {
+    return await this.invoke<number>("db_save", {
+      accountId: this.accountId,
+      snapshot,
+      deletedSegmentIds,
+      force,
+      baseRev,
+      // 自动备份按本地日期保留，偏移量由前端给
+      tzOffsetMin: new Date().getTimezoneOffset(),
+    });
   }
 }
 
@@ -66,22 +109,80 @@ let lastError: string | null = null;
 /** 演示模式：只写内存，绝不把演示数据落进真实账号库 */
 let demoMode = false;
 let subscribed = false;
+/**
+ * 保险栓：只有成功读完库之后才允许写库。
+ * 没读完（启动中 / 读库失败）时内存是空的，这时写库会把真实数据整份覆盖掉。
+ */
+let loaded = false;
+/** 写库串行队列：同一时刻只有一次写库在飞，保证最后落库的永远是最新的状态 */
+let chain: Promise<unknown> = Promise.resolve();
+let errorListener: ((msg: string | null) => void) | null = null;
+/** 本窗口的保存基于哪个库版本；写成功后推进到后端返回的新版本 */
+let baseRev: number | null = null;
+/** 库被别处改过（后端拒绝了基于旧版本的保存）：停止自动保存，等用户重新载入 */
+let stale = false;
+/** 初始化序号：后发起的初始化作废先发起的 */
+let initSeq = 0;
 
 /** 持久化失败的提示（例如数据库目录不可写），UI 会显示出来 */
 export function getStorageError(): string | null {
   return lastError;
 }
 
+/** 库被别处改过、已停止保存：重新载入最新数据后才能继续保存 */
+export function isStale(): boolean {
+  return stale;
+}
+
+/** 订阅保存失败提示（会立即回调一次当前值），返回取消订阅函数 */
+export function onStorageError(fn: (msg: string | null) => void): () => void {
+  errorListener = fn;
+  fn(lastError);
+  return () => {
+    if (errorListener === fn) errorListener = null;
+  };
+}
+
+function setError(msg: string | null) {
+  lastError = msg;
+  errorListener?.(msg);
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * 库里没有方块 ≠ 新用户：还有任务/记录/提醒时保留数据，只补默认方块。
+ * 旧逻辑在这里直接换成空快照，是「计划内容丢失」的第二环。
+ */
+export function normalizeSnapshot(snapshot: Snapshot | null): Snapshot {
+  if (!snapshot) return emptySnapshot();
+  const slots = Array.isArray(snapshot.slots) ? snapshot.slots : [];
+  if (slots.length > 0) return { ...snapshot, slots };
+  const hasData =
+    (snapshot.tasks?.length ?? 0) > 0 ||
+    (snapshot.segments?.length ?? 0) > 0 ||
+    (snapshot.alarms?.length ?? 0) > 0 ||
+    (snapshot.stack?.length ?? 0) > 0 ||
+    !!snapshot.active;
+  return hasData ? { ...snapshot, slots: emptySnapshot().slots } : emptySnapshot();
+}
+
 export async function initStore(
   accountId: string = OWNER_ID,
   demo = false,
-): Promise<{ mode: "tauri" | "localStorage" | "demo"; sanitizeNotes: string[] }> {
+): Promise<{ mode: "tauri" | "localStorage" | "demo"; sanitizeNotes: string[]; recovered?: DbRecovered | null }> {
   // 切换演示 / 真实账号时，先清掉上一个库的待保存任务，避免把演示快照写进真实库
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer);
     saveTimer = undefined;
   }
+  // 先关保险栓：读完新库之前一律不写库
+  loaded = false;
+  stale = false;
   demoMode = demo;
+  const seq = ++initSeq;
   if (demo) {
     repo = new MemoryRepo();
   } else if ("__TAURI_INTERNALS__" in window) {
@@ -90,8 +191,23 @@ export async function initStore(
   } else {
     repo = new LocalStorageRepo(accountId);
   }
-  const snapshot = demo ? demoSnapshot() : await repo.load();
-  core.load(!snapshot || snapshot.slots.length === 0 ? emptySnapshot() : snapshot);
+  // 读库失败会直接抛出：repo 已经换成真实库，但 loaded 仍是 false，不会写库
+  const { snapshot, rev, recovered } = demo
+    ? { snapshot: demoSnapshot(), rev: null, recovered: null }
+    : await repo.load();
+  // 读库期间又发起了新的初始化（开发模式会连着发起两次）：这次作废，不碰任何状态。
+  // 否则上一次初始化已经打开保险栓，这次读到的内容会被当成「有变化」又写回库里。
+  if (seq !== initSeq) {
+    return {
+      mode: demo ? "demo" : repo instanceof TauriRepo ? "tauri" : "localStorage",
+      sanitizeNotes: [],
+      recovered: null,
+    };
+  }
+  baseRev = rev;
+  // 读库成功：上一次（比如被拒绝的保存）留下的报错不再成立
+  setError(null);
+  core.load(normalizeSnapshot(snapshot));
   knownSegmentIds = new Set(core.segments.map((s) => s.id));
   if (!demo && "__TAURI_INTERNALS__" in window) {
     void import("@tauri-apps/api/core")
@@ -104,35 +220,61 @@ export async function initStore(
     core.subscribe(schedulePersist);
     subscribed = true;
   }
+  loaded = true;
   return {
     mode: demo ? "demo" : repo instanceof TauriRepo ? "tauri" : "localStorage",
     // 启动自愈修了什么（重复/无效片段、失效挂起、异常时间），让 UI 提示一句
     sanitizeNotes: core.sanitizeNotes.slice(),
+    recovered: recovered ?? null,
   };
 }
 
 function schedulePersist() {
-  if (demoMode) return;
+  if (demoMode || !loaded || stale) return;
   if (saveTimer !== undefined) return;
-  saveTimer = window.setTimeout(() => void persistNow(), 250);
+  saveTimer = window.setTimeout(() => void persistNow(), PERSIST_DEBOUNCE_MS);
 }
 
-export async function persistNow(): Promise<void> {
-  if (demoMode) return;
-  if (saveTimer !== undefined) {
-    clearTimeout(saveTimer);
-    saveTimer = undefined;
-  }
+async function writeOnce(force: boolean): Promise<string | null> {
+  if (demoMode || !loaded) return null;
+  // 库已被别处改过：不硬写，等用户重新载入（恢复备份是故意覆盖，不受此限）
+  if (stale && !force) return lastError;
   const snapshot = core.toSnapshot();
   const current = new Set(snapshot.segments.map((s) => s.id));
   const deleted = [...knownSegmentIds].filter((id) => !current.has(id));
-  knownSegmentIds = current;
   try {
-    await repo.save(snapshot, deleted);
-    lastError = null;
+    const rev = await repo.save(snapshot, deleted, force, baseRev);
+    // 只有写成功才推进基线：失败时删除清单留给下一次重试
+    knownSegmentIds = current;
+    baseRev = rev ?? baseRev;
+    stale = false;
+    setError(null);
+    return null;
   } catch (e) {
-    lastError = e instanceof Error ? e.message : String(e);
+    const raw = errText(e);
+    const hitStale = raw.startsWith(STALE_PREFIX);
+    const msg = hitStale ? raw.slice(STALE_PREFIX.length) : raw;
+    if (hitStale) stale = true;
+    setError(msg);
+    return msg;
   }
 }
 
+/**
+ * 立刻写库（串行排队，后写的永远是最新的）。
+ * 返回错误信息，成功返回 null；演示模式或还没读完库时直接返回 null（不写）。
+ * force 仅用于「从备份恢复」这类故意覆盖的写入。
+ */
+export function persistNow(force = false): Promise<string | null> {
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
+  if (demoMode || !loaded) return Promise.resolve(null);
+  const run = chain.then(() => writeOnce(force));
+  chain = run.catch(() => {});
+  return run;
+}
+
 window.addEventListener("beforeunload", () => void persistNow());
+window.addEventListener("pagehide", () => void persistNow());

@@ -16,10 +16,12 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/report";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/insight";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/import";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/alarms";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/appUsage";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/plan";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/workTime";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/calendar";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/demo";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
@@ -578,6 +580,19 @@ check(
     cdemo.slots.length === demo.slots.length &&
     cdemo.statsInRange(new Date(2026, 11, 1, 0, 0).getTime(), new Date(2026, 11, 3, 0, 0).getTime()).totalMs > 0,
 );
+check(
+  "演示数据覆盖标签、清单、依赖、专注、提醒与挂起栈",
+  demo.tasks.filter((t) => (t.tags ?? []).length > 0).length >= 8 &&
+    demo.tasks.some((t) => (t.checklist ?? []).length > 0) &&
+    demo.tasks.some((t) => (t.dependsOn ?? []).length > 0) &&
+    cdemo.alarms.length >= 4 &&
+    cdemo.focus !== null &&
+    cdemo.focusSessions.length >= 2 &&
+    cdemo.stack.length === 2 &&
+    !!cdemo.active?.taskId &&
+    cdemo.taskBlockedBy("demo-task-deploy").length === 2,
+  `tags=${demo.tasks.filter((t) => (t.tags ?? []).length > 0).length}, alarm=${cdemo.alarms.length}, focus=${!!cdemo.focus}, fs=${cdemo.focusSessions.length}, stack=${cdemo.stack.length}, task=${!!cdemo.active?.taskId}, blocked=${cdemo.taskBlockedBy("demo-task-deploy").length}`,
+);
 
 // 31a2. 估时可单独设置 / 清空，不影响排期
 const ce = new m.TimeStackCore(() => clock);
@@ -1064,6 +1079,285 @@ const futSeg = cFut.segments[0];
 futNow += 10 * MIN;
 const futUpdated = cFut.updateSegment(futSeg.id, { endMs: futNow + 60 * MIN });
 check("updateSegment 结束时间钳到现在", !!futUpdated && futUpdated.endMs === futNow);
+
+// 37. 提醒（原闹钟）：解析、到点、去重、常驻待处理、延后、一次性关闭
+const aToday = "2026-12-07";
+const ap1 = m.parseAlarmInput("*14:30 起来走走", aToday);
+check(
+  "提醒语法：今天 14:30",
+  !!ap1 && ap1.minute === 870 && ap1.title === "起来走走" && ap1.repeat.kind === "once" && ap1.repeat.date === aToday,
+);
+const ap2 = m.parseAlarmInput("*每天 09:00 喝水", aToday);
+check("提醒语法：每天", !!ap2 && ap2.repeat.kind === "daily" && ap2.minute === 540);
+const ap3 = m.parseAlarmInput("*工作日 18:30 下班打卡", aToday);
+check(
+  "提醒语法：工作日",
+  !!ap3 && ap3.repeat.kind === "weekdays" && ap3.repeat.weekdays.join(",") === "1,2,3,4,5",
+);
+const ap4 = m.parseAlarmInput("*每周一三五 10:00 站会", aToday);
+check(
+  "提醒语法：自定义周几",
+  !!ap4 && ap4.repeat.kind === "weekdays" && ap4.repeat.weekdays.join(",") === "1,3,5",
+);
+const ap5 = m.parseAlarmInput("*明天 21:00 倒垃圾", aToday);
+check("提醒语法：指定日期", !!ap5 && ap5.repeat.kind === "once" && ap5.repeat.date === "2026-12-08");
+const ap6 = m.parseAlarmInput("*每3天 08:00 浇花", aToday);
+check(
+  "提醒语法：每 N 天",
+  !!ap6 &&
+    ap6.minute === 480 &&
+    ap6.title === "浇花" &&
+    ap6.repeat.kind === "interval" &&
+    ap6.repeat.days === 3 &&
+    ap6.repeat.anchor === aToday,
+);
+check("非 * 前缀不当作提醒", m.parseAlarmInput("14:30 起来走走", aToday) === null);
+check("提醒语法坏时间返回 null", m.parseAlarmInput("*25:00 起来走走", aToday) === null);
+check(
+  "提醒周期文案",
+  m.describeAlarmRepeat({ kind: "weekdays", weekdays: [1, 2, 3, 4, 5] }) === "工作日" &&
+    m.describeAlarmRepeat({ kind: "daily" }) === "每天" &&
+    m.describeAlarmRepeat({ kind: "interval", days: 3, anchor: aToday }) === "每 3 天",
+);
+check(
+  "每 N 天从起算日按间隔出现",
+  m.alarmRepeatOccursOn({ kind: "interval", days: 3, anchor: aToday }, aToday) &&
+    !m.alarmRepeatOccursOn({ kind: "interval", days: 3, anchor: aToday }, "2026-12-08") &&
+    m.alarmRepeatOccursOn({ kind: "interval", days: 3, anchor: aToday }, "2026-12-10") &&
+    !m.alarmRepeatOccursOn({ kind: "interval", days: 3, anchor: aToday }, "2026-12-06"),
+);
+check(
+  "提醒当天生效判断",
+  m.alarmActiveOn({ id: "a1", title: "喝水", minute: 540, repeat: { kind: "daily" }, enabled: true, createdAt: 0 }, aToday),
+);
+
+const ca = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());
+ca.load(m.emptySnapshot());
+const aDaily = ca.addAlarm({ title: "喝水", minute: 9 * 60, repeat: { kind: "daily" } });
+const aOnce = ca.addAlarm({ title: "交材料", minute: 9 * 60, repeat: { kind: "once", date: aToday } });
+check(
+  "提醒创建默认启用且随快照保存",
+  !!aDaily && !!aOnce && aDaily.enabled && ca.toSnapshot().alarms.length === 2,
+);
+check("未到点不响", ca.checkAlarms(new Date(2026, 11, 7, 8, 59, 59).getTime()).length === 0);
+const fireAt = new Date(2026, 11, 7, 9, 0, 5).getTime();
+const fired = ca.checkAlarms(fireAt);
+check("到点触发进入待处理", fired.length === 2 && aDaily.pendingAt === fireAt && aOnce.pendingAt === fireAt);
+check("一次性提醒响后自动关闭但待处理保留", aOnce.enabled === false && aOnce.pendingAt === fireAt);
+check("同一分钟不重复触发", ca.checkAlarms(fireAt + 1000).length === 0);
+
+const ci = new m.TimeStackCore(() => new Date(2026, 11, 7, 9, 0).getTime());
+ci.load(m.emptySnapshot());
+const aInterval = ci.addAlarm({ title: "浇花", minute: 9 * 60, repeat: { kind: "interval", days: 3, anchor: aToday } });
+const intFireAt = new Date(2026, 11, 7, 9, 0, 5).getTime();
+check(
+  "每 N 天提醒到点触发",
+  !!aInterval && ci.checkAlarms(intFireAt).length === 1 && aInterval.pendingAt === intFireAt,
+);
+ci.acknowledgeAlarm(aInterval.id);
+check(
+  "间隔日不响",
+  ci.checkAlarms(new Date(2026, 11, 8, 9, 0, 5).getTime()).length === 0 &&
+    ci.checkAlarms(new Date(2026, 11, 9, 9, 0, 5).getTime()).length === 0,
+);
+check("到第 3 天再次响", ci.checkAlarms(new Date(2026, 11, 10, 9, 0, 5).getTime()).length === 1);
+const changedRepeat = ci.updateAlarm(aInterval.id, { repeat: { kind: "weekdays", weekdays: [1, 3, 5] } });
+check(
+  "提醒频次可改",
+  !!changedRepeat &&
+    changedRepeat.repeat.kind === "weekdays" &&
+    changedRepeat.repeat.weekdays.join(",") === "1,3,5" &&
+    changedRepeat.pendingAt === undefined,
+);
+check(
+  "无效提醒频次被拒绝",
+  ci.updateAlarm(aInterval.id, { repeat: { kind: "weekdays", weekdays: [] } }) === null &&
+    ci.updateAlarm(aInterval.id, { repeat: { kind: "interval", days: 0, anchor: aToday } }) === null,
+);
+check("快照保留每 N 天设置", (() => {
+  const cSnap = new m.TimeStackCore(() => intFireAt);
+  cSnap.load({ ...ci.toSnapshot(), alarms: [{ ...aInterval, repeat: { kind: "interval", days: 4, anchor: aToday } }] });
+  return cSnap.alarms.length === 1 && cSnap.alarms[0].repeat.kind === "interval" && cSnap.alarms[0].repeat.days === 4;
+})());
+
+const reloaded = new m.TimeStackCore(() => fireAt);
+reloaded.load(ca.toSnapshot());
+check("待处理提醒随快照恢复（重启不丢）", reloaded.alarms.every((a) => a.pendingAt === fireAt));
+reloaded.acknowledgeAlarm(aDaily.id);
+check("知道了撤掉待处理", reloaded.alarms.find((a) => a.id === aDaily.id).pendingAt === undefined);
+const snoozeAt = fireAt + 60_000;
+reloaded.snoozeAlarm(aOnce.id, 5, snoozeAt);
+const snoozed = reloaded.alarms.find((a) => a.id === aOnce.id);
+check(
+  "延后先撤卡并记录到点时间",
+  snoozed.pendingAt === undefined && snoozed.snoozeUntil === snoozeAt + 5 * 60000,
+);
+check("延后未到点不响", reloaded.checkAlarms(snoozeAt + 60_000).length === 0);
+const refired = reloaded.checkAlarms(snoozeAt + 5 * 60000);
+check(
+  "延后到点重新进入待处理",
+  refired.length === 1 && refired[0].id === aOnce.id && refired[0].pendingAt === snoozeAt + 5 * 60000,
+);
+check("一次性提醒延后后仍可再次提醒", reloaded.alarms.find((a) => a.id === aOnce.id).enabled === false);
+const reschedNow = new Date(2026, 11, 7, 9, 10).getTime();
+const reFuture = reloaded.rescheduleAlarm(aOnce.id, 16 * 60, reschedNow);
+check(
+  "到期后可改到未来时间并自动重新启用",
+  !!reFuture &&
+    reFuture.enabled &&
+    reFuture.minute === 960 &&
+    reFuture.pendingAt === undefined &&
+    reFuture.repeat.kind === "once" &&
+    reFuture.repeat.date === "2026-12-07",
+);
+const rePast = reloaded.rescheduleAlarm(aOnce.id, 9 * 60, reschedNow);
+check(
+  "改到已过去的时间自动排到明天",
+  !!rePast && rePast.enabled && rePast.repeat.kind === "once" && rePast.repeat.date === "2026-12-08",
+);
+const rearmed = reloaded.updateAlarm(aOnce.id, { minute: 8 * 60 });
+check(
+  "普通改时间也会自动重新启用",
+  !!rearmed && rearmed.enabled && rearmed.pendingAt === undefined && rearmed.repeat.kind === "once" && rearmed.repeat.date === "2026-12-08",
+);
+const dailyBefore = reloaded.alarms.find((a) => a.id === aDaily.id);
+dailyBefore.pendingAt = 123;
+dailyBefore.enabled = false;
+const titleEdited = reloaded.updateAlarm(aDaily.id, { title: "改过的提醒事项" });
+check(
+  "只改提醒事项保留待处理与启用状态",
+  !!titleEdited && titleEdited.title === "改过的提醒事项" && titleEdited.pendingAt === 123 && !titleEdited.enabled,
+);
+const sameRepeatEdited = reloaded.updateAlarm(aDaily.id, { repeat: { kind: "daily" } });
+check("频次没变也保留待处理状态", !!sameRepeatEdited && sameRepeatEdited.pendingAt === 123 && !sameRepeatEdited.enabled);
+const sameMinute = reloaded.updateAlarm(aDaily.id, { title: "再改一次", minute: titleEdited.minute });
+check("时间没变仍保留待处理", !!sameMinute && sameMinute.pendingAt === 123 && !sameMinute.enabled);
+const retimed = reloaded.updateAlarm(aDaily.id, { minute: 10 * 60 });
+check("改时间会清掉待处理并重新启用", !!retimed && retimed.pendingAt === undefined && retimed.enabled);
+const offAlarm = reloaded.alarms.find((a) => a.id === aOnce.id);
+offAlarm.pendingAt = 1;
+offAlarm.snoozeUntil = 2;
+reloaded.updateAlarm(offAlarm.id, { enabled: false });
+check("关闭提醒会清掉待处理与延后", offAlarm.pendingAt === undefined && offAlarm.snoozeUntil === undefined);
+
+// 26. 标签、检查清单、依赖
+{
+let clock26 = new Date(2026, 11, 9, 9, 0).getTime();
+const c26 = new m.TimeStackCore(() => clock26);
+c26.load(m.emptySnapshot());
+const tA = c26.addTask({ text: "A 方案定稿" });
+const tB = c26.addTask({ text: "B 按方案实现" });
+check("标签可整体设置并汇总", c26.setTaskTags(tA.id, ["#项目甲", " 后端 ", "项目甲"]) && tA.tags.join(",") === "项目甲,后端" && c26.allTags().some((t) => t.name === "项目甲"));
+check("标签可单独增删", c26.addTaskTag(tB.id, "项目甲") && c26.removeTaskTag(tB.id, "项目甲") && !tB.tags);
+const ck1 = c26.addChecklistItem(tA.id, "写接口");
+const ck2 = c26.addChecklistItem(tA.id, "补测试");
+check("检查清单可添加并统计", !!ck1 && !!ck2 && c26.checklistProgress(tA).total === 2);
+c26.toggleChecklistItem(tA.id, ck1.id, true);
+check("检查清单勾选记录完成数与时间", c26.checklistProgress(tA).done === 1 && !!ck1.doneAt);
+check("检查清单可改文字与删除", c26.setChecklistItemText(tA.id, ck2.id, "补单测") && c26.removeChecklistItem(tA.id, ck2.id) && tA.checklist.length === 1);
+check("依赖设置成功", c26.setTaskDependencies(tB.id, [tA.id]).ok && c26.isTaskBlocked(tB.id));
+const blockedTap = c26.tapTask(tB.id);
+check("被依赖阻塞时不能开始计时", blockedTap.type === "blocked" && blockedTap.by[0].id === tA.id && c26.active === null);
+check("自依赖被拒绝", c26.addTaskDependency(tA.id, tA.id).ok === false);
+check("循环依赖被拒绝", c26.addTaskDependency(tA.id, tB.id).ok === false);
+c26.markTaskDone(tA.id);
+check("依赖完成后解除阻塞", !c26.isTaskBlocked(tB.id) && c26.tapTask(tB.id).type === "start");
+const c26b = new m.TimeStackCore(() => clock26);
+c26.load(m.emptySnapshot());
+const tDel1 = c26.addTask({ text: "会被删的依赖" });
+const tDel2 = c26.addTask({ text: "依赖它的任务" });
+c26.setTaskDependencies(tDel2.id, [tDel1.id]);
+c26.deleteTask(tDel1.id);
+check("删除任务会清理其他任务的依赖", !tDel2.dependsOn);
+
+// 27. 专注模式
+c26.load(m.emptySnapshot());
+const ft1 = c26.addTask({ text: "写周报" });
+const ft2 = c26.addTask({ text: "看邮件" });
+const f1 = c26.startFocus({ minutes: 25, taskId: ft1.id });
+check("专注开始并绑定任务", !!f1 && f1.label === "写周报" && c26.focusRemainingMs(clock26) === 25 * MIN);
+c26.tapTask(ft1.id);
+clock26 += 5 * MIN;
+c26.tapTask(ft2.id);
+check("专注期间切到别的事记一次打断", c26.focus.interruptCount === 1);
+clock26 += 19 * MIN;
+check("到点前 tick 不结束", c26.tickFocus(clock26) === false);
+clock26 += 2 * MIN;
+check("到点 tick 自动结束并归档", c26.tickFocus(clock26) === true && c26.focus === null && c26.focusSessions.length === 1 && c26.focusSessions[0].completed);
+const fsum = c26.focusSummaryOn("2026-12-09");
+check("专注汇总含时长与打断", fsum.count === 1 && fsum.totalMs === 26 * MIN && fsum.interruptCount === 1);
+const f2 = c26.startFocus({ minutes: 30, label: "写方案" });
+clock26 += 10 * MIN;
+const ended = c26.endFocus(false, clock26);
+check("提前结束记为未完成", !!f2 && !!ended && ended.completed === false && c26.focusSummaryOn("2026-12-09").count === 2);
+
+// 28. 提醒错过补偿
+let clock28 = new Date(2026, 11, 10, 9, 0).getTime();
+const c28 = new m.TimeStackCore(() => clock28);
+c28.load(m.emptySnapshot());
+const missed = c28.addAlarm({ title: "喝水", minute: 9 * 60, repeat: { kind: "daily" } });
+check("错过 30 分钟后仍补响一次", c28.checkAlarms(clock28 + 30 * MIN).length === 1 && missed.pendingAt === clock28 + 30 * MIN);
+c28.acknowledgeAlarm(missed.id);
+check("同一次到点不会重复补响", c28.checkAlarms(clock28 + 31 * MIN).length === 0);
+const c28b = new m.TimeStackCore(() => clock28);
+c28b.load(m.emptySnapshot());
+const oldAlarm = c28b.addAlarm({ title: "太久了", minute: 9 * 60, repeat: { kind: "daily" } });
+check("超出补偿窗口不再响", c28b.checkAlarms(clock28 + 3 * 60 * MIN).length === 0 && oldAlarm.pendingAt === undefined);
+const c28c = new m.TimeStackCore(() => new Date(2026, 11, 10, 23, 40).getTime());
+c28c.load(m.emptySnapshot());
+c28c.addAlarm({ title: "睡前提醒", minute: 23 * 60 + 50, repeat: { kind: "once", date: "2026-12-10" } });
+check("跨午夜也能补响错过的提醒", c28c.checkAlarms(new Date(2026, 11, 11, 0, 20).getTime()).length === 1);
+
+// 29. 自动排程与日历导出
+let clock29 = new Date(2026, 11, 11, 8, 0).getTime();
+const c29 = new m.TimeStackCore(() => clock29);
+c29.load(m.emptySnapshot());
+const s1 = c29.addTask({ text: "写方案", plannedDate: "2026-12-11", estimateMin: 30 });
+const s2 = c29.addTask({ text: "评审", plannedDate: "2026-12-11", estimateMin: 30 });
+const s3 = c29.addTask({ text: "固定会议", plannedDate: "2026-12-11", plannedMin: 9 * 60 + 30, estimateMin: 30 });
+const scheduled = c29.autoScheduleDay("2026-12-11", { startMin: 9 * 60, endMin: 12 * 60, gapMin: 5 });
+check("自动排程跳过固定占用", scheduled === 2 && s1.plannedMin === 10 * 60 + 5 && s2.plannedMin === 10 * 60 + 40 && s3.plannedMin === 570);
+const icsTask = { ...s1, id: "ics-task", plannedMin: 9 * 60, estimateMin: 30, recur: undefined };
+const ics = m.tasksToIcs([icsTask], clock29);
+check("ICS 导出含事件与固定时间", ics.includes("BEGIN:VCALENDAR") && ics.includes("BEGIN:VEVENT") && ics.includes("DTSTART:20261211T090000") && ics.includes("RRULE") === false);
+check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "2026-12-12" }], clock29).includes("DTSTART;VALUE=DATE:20261212"));
+}
+
+// 30. 离座归来「记到别的事」：原任务切开、离开段单独成一条、整步一次撤销
+{
+  let clock30 = new Date(2026, 11, 12, 9, 0).getTime();
+  const c30 = new m.TimeStackCore(() => clock30);
+  c30.load(m.emptySnapshot());
+  c30.tap("dev"); // 开始主线开发
+  const t0 = clock30;
+  clock30 += 30 * MIN; // 离开前做了 30 分钟
+  const awayBegan = clock30;
+  clock30 += 12 * MIN; // 离开 12 分钟
+  const back = clock30;
+  const seg = c30.recordAway({ startMs: awayBegan, endMs: back, slotId: "interrupt", itemName: " 帮同事看问题 " });
+  const main = c30.segments.filter((s) => s.itemName === "主线开发");
+  check(
+    "离开段记成一条独立记录",
+    !!seg && seg.itemName === "帮同事看问题" && seg.slotId === "interrupt" && seg.startMs === awayBegan && seg.endMs === back,
+  );
+  check(
+    "原任务在离开处切开、归来后继续",
+    c30.active.itemName === "主线开发" && c30.active.startMs === back && main.length === 1 && main[0].startMs === t0 && main[0].endMs === awayBegan,
+  );
+  check("空名字不记", c30.recordAway({ startMs: back - MIN, endMs: back, slotId: "dev", itemName: "   " }) === null);
+  const label = c30.undo();
+  check(
+    "一次撤销全部退回",
+    label === "记录离开时间" && c30.segments.length === 0 && c30.active.itemName === "主线开发" && c30.active.startMs === t0,
+  );
+  c30.tap("dev"); // 停掉
+  clock30 += 5 * MIN;
+  const s2 = c30.recordAway({ startMs: clock30 - 2 * MIN, endMs: clock30, slotId: "meeting", itemName: "临时会议" });
+  check(
+    "无任务时只补一条记录",
+    !!s2 && c30.active === null && c30.segments.filter((s) => s.itemName === "临时会议").length === 1,
+  );
+}
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

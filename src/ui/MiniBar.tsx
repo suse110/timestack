@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, emit } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { ActiveTask, Slot } from "../core/types";
 import { DAY, fmtClock, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
 import { useNow } from "./hooks";
@@ -126,7 +127,10 @@ export function MiniBar() {
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
-        const snap = await invoke<MiniSnapshot | null>("db_load", { accountId: "owner" });
+        const { snapshot: snap } = await invoke<{ rev: number; snapshot: MiniSnapshot | null }>(
+          "db_load",
+          { accountId: "owner" },
+        );
         if (snap) {
           const active = snap.active;
           const activeSlot = active ? snap.slots?.find((s) => s.id === active.slotId) : undefined;
@@ -175,6 +179,22 @@ export function MiniBar() {
     } catch {
       /* 非 Tauri 环境忽略 */
     }
+  };
+
+  /**
+   * 手动拖动窗口：data-tauri-drag-region 只认属性所在的元素本身，
+   * 子元素（文字/时间轴）盖住后就拖不动，所以统一在根节点 mousedown 里调系统拖动。
+   * 优先走原生命令（不受前端权限影响），失败再退回 JS API。
+   * 双击（detail 2）留给「打开主窗口」，按钮不触发拖动。
+   */
+  const dragStart = (e: ReactMouseEvent) => {
+    if (e.button !== 0 || e.detail > 1) return;
+    if ((e.target as HTMLElement).closest("button, input, select, a")) return;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    e.preventDefault();
+    void invoke("start_window_drag").catch(() => {
+      void getCurrentWebviewWindow().startDragging().catch(() => {});
+    });
   };
 
   const stop = async () => {
@@ -343,8 +363,8 @@ export function MiniBar() {
   return (
     <div
       className="minibar"
-      data-tauri-drag-region="deep"
       title={details}
+      onMouseDown={dragStart}
       onDoubleClick={openMain}
       onContextMenu={openMenu}
     >

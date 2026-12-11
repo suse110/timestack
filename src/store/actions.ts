@@ -25,9 +25,11 @@ function maybeBackfill(core: TimeStackCore, ui: UiApi) {
     away && Date.now() - away.endedAt <= 3 * 60_000 && away.awayMs >= 60_000
       ? Math.min(Math.round(away.awayMs / 60000), 240)
       : 0;
+  // 那段离座的时间范围：浮条里可以改成「做别的…」，单独记一条
+  const awayRange = away ? { awayStartMs: away.endedAt - away.awayMs, awayEndMs: away.endedAt } : {};
   if (lastEnd === 0) {
     // 今天第一段：最典型的「忘按开始」，弹；有离座信号则预填
-    ui.openBackfill(freshAway ? { prefillMin: freshAway } : undefined);
+    ui.openBackfill(freshAway ? { prefillMin: freshAway, ...awayRange } : undefined);
     if (freshAway) presence.lastAway = null;
     return;
   }
@@ -35,7 +37,7 @@ function maybeBackfill(core: TimeStackCore, ui: UiApi) {
   if (thresholdMin > 0 && gapMs >= thresholdMin * 60_000) {
     const gapMin = Math.round(gapMs / 60_000);
     if (freshAway) {
-      ui.openBackfill({ gapMin, prefillMin: Math.min(freshAway, gapMin) });
+      ui.openBackfill({ gapMin, prefillMin: Math.min(freshAway, gapMin), ...awayRange });
       presence.lastAway = null;
     } else {
       ui.openBackfill({ gapMin });
@@ -86,6 +88,10 @@ function applyTap(core: TimeStackCore, ui: UiApi, res: TapResult): TapResult {
       ui.resumeBanner(held ? `已恢复「${res.active.itemName}」· 挂起了 ${held} 分钟` : `恢复「${res.active.itemName}」`);
       break;
     }
+    case "blocked":
+      sfx.ui();
+      ui.toast(`先完成「${res.by.map((t) => t.text).join("」「")}」才能开始：${res.task.text}`);
+      break;
     case "amend":
       sfx.wheel();
       ui.toast(`不足 1 分钟，已改记为「${res.newName}」`);

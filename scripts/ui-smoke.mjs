@@ -24,8 +24,11 @@ writeFileSync(
    import { MiniBar } from "${root}/src/ui/MiniBar";
    import { DayRibbon } from "${root}/src/ui/DayRibbon";
    import { HelpPanel } from "${root}/src/ui/HelpPanel";
+   import { AlarmCard, AlarmEditor } from "${root}/src/ui/AlarmCard";
    import { Modals } from "${root}/src/ui/Modals";
    import { DateField, TimeField } from "${root}/src/ui/DateTimeFields";
+   import { FocusBar } from "${root}/src/ui/FocusBar";
+   import { LiveClock, LiveDuration } from "${root}/src/ui/LiveClock";
    import { UiContext } from "${root}/src/ui/hooks";
    import { core, initStore } from "${root}/src/store";
    import { emptySnapshot } from "${root}/src/core/defaults";
@@ -60,10 +63,39 @@ writeFileSync(
        }
      },
      TaskRowTileLong: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { variant: "tile", task: { id: "tk_tile", text: "把季度评审的所有接口文档和验收标准重新梳理一遍并给出结论", categoryId: "dev", plannedDate: todayKey, plannedMin: 840, estimateMin: 90, done: false, createdAt: Date.now() } }))),
+     TaskRowTags: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(TaskRow, { task: { id: "tk_tags", text: "带标签和清单的任务", categoryId: "dev", tags: ["项目甲", "后端"], checklist: [{ id: "ck1", text: "写接口", done: true }, { id: "ck2", text: "补测试", done: false }], done: false, createdAt: Date.now() } }))),
+     TaskDetail: () => {
+       const t = { id: "tk_detail", text: "带标签和清单的任务", categoryId: "dev", tags: ["项目甲"], checklist: [{ id: "ck1", text: "写接口", done: true }], done: false, createdAt: Date.now() };
+       core.tasks.push(t);
+       try {
+         return renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "taskdetail", taskId: t.id } })));
+       } finally {
+         core.tasks = core.tasks.filter((x) => x.id !== t.id);
+       }
+     },
+     FocusModal: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "focus" } }))),
+     Idle: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "idle", awayBeganAt: Date.now() - 12 * 60000, returnAt: Date.now(), minutes: 12 } }))),
+     IdleShort: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "idle", awayBeganAt: Date.now() - 6 * 60000, returnAt: Date.now(), minutes: 6 } }))),
+     IdleLong: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "idle", awayBeganAt: Date.now() - 45 * 60000, returnAt: Date.now(), minutes: 45 } }))),
+     IdleRemembered: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "idle", awayBeganAt: Date.now() - 6 * 60000, returnAt: Date.now(), minutes: 6 }, idleChoice: { choice: "rest", bucket: "short" } }))),
+     Away: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Modals, { state: { kind: "away", startMs: Date.now() - 8 * 60000, endMs: Date.now() } }))),
+     FocusBar: () => {
+       const prev = core.focus;
+       core.focus = { startedAt: Date.now() - 60000, endsAt: Date.now() + 24 * 60000, plannedMin: 25, label: "写方案", interruptCount: 1 };
+       try {
+         return renderToString(createElement(UiContext.Provider, { value: ui }, createElement(FocusBar)));
+       } finally {
+         core.focus = prev;
+       }
+     },
+     LiveClock: () => renderToString(createElement(LiveClock, { className: "clock mono" })),
+     LiveDuration: () => renderToString(createElement(LiveDuration, { startMs: Date.now() - 60000, baseMs: 30000 })),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
      HelpPanel: () => renderToString(createElement(HelpPanel, { onClose() {} })),
+     AlarmCard: () => renderToString(createElement(AlarmCard, { items: [{ id: "al_demo", title: "起来走走", minute: 870, repeat: { kind: "daily" }, enabled: true, pendingAt: Date.now(), createdAt: Date.now() }], now: Date.now(), onDismiss() {}, onSnooze() {}, onEdit() {} })),
+     AlarmEditor: () => renderToString(createElement(AlarmEditor, { alarm: { id: "al_edit", title: "起来走走", minute: 870, repeat: { kind: "daily" }, enabled: true, createdAt: Date.now() }, onSave() {}, onCancel() {} })),
      DateTime: () => renderToString(createElement("div", null,
        createElement(DateField, { value: todayKey, onChange() {}, quick: "due", allowEmpty: true, emptyLabel: "不设" }),
        createElement(TimeField, { value: "10:59", onChange() {} }),
@@ -80,6 +112,7 @@ writeFileSync(
       core.addTask({ text: "昨天的遗留", plannedDate: yesterdayKey, plannedMin: 600 });
       const tPlan = core.addTask({ text: "写周报", plannedDate: todayKey, plannedMin: 840, estimateMin: 45 });
       core.addTask({ text: "复习第 3 章", plannedDate: todayKey, estimateMin: 60 });
+     core.addAlarm({ title: "起来走走", minute: 600, repeat: { kind: "daily" } });
      const c = core;
      // 直接操作内部时钟不方便，这里用真实时间快速造几段历史数据
      const now = Date.now();
@@ -126,9 +159,9 @@ const run = (phase, names) => {
   }
 };
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
-run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel", "DateTime"]);
+run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel", "DateTime", "AlarmCard", "AlarmEditor"]);
 await m.seed();
-run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar"]);
+run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "TaskRowTags", "TaskDetail", "FocusModal", "FocusBar", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar", "Idle", "IdleShort", "IdleLong", "IdleRemembered", "Away"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染周列", m.cases.PlanGantt().includes("plan-week") && m.cases.PlanGantt().includes("plan-daycol"), "PlanGantt"],
@@ -138,6 +171,9 @@ const expect = [
   ["月视图渲染负载格", m.cases.PlanMonth().includes("gantt-cell load"), "PlanMonth"],
   ["今日计划显示实际耗时", m.cases.TodayPlan().includes("实际"), "TodayPlan"],
   ["今日计划展示逾期任务", m.cases.TodayPlan().includes("逾期未做"), "TodayPlan"],
+  ["今日计划展示今日提醒", m.cases.TodayPlan().includes("今日提醒") && m.cases.TodayPlan().includes("起来走走"), "TodayPlan"],
+  ["提醒卡强提示与大出口", m.cases.AlarmCard().includes("提醒时间到了") && m.cases.AlarmCard().includes("改事项/时间") && m.cases.AlarmCard().includes("知道了"), "AlarmCard"],
+  ["提醒可随时改事项、时间与频次", m.cases.AlarmEditor().includes("提醒事项") && m.cases.AlarmEditor().includes("提醒频次") && m.cases.AlarmEditor().includes("每 N 天") && m.cases.AlarmEditor().includes("保存") && m.cases.AlarmEditor().includes("取消"), "AlarmEditor"],
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],
   ["任务行显示实际耗时", m.cases.TaskRowDone().includes("实际"), "TaskRowDone"],
   ["任务行显示每周重复", m.cases.TaskRowRepeat().includes("每周五"), "TaskRowRepeat"],
@@ -145,9 +181,18 @@ const expect = [
   ["收件箱任务显示排期入口", m.cases.TaskRowInbox().includes("排期"), "TaskRowInbox"],
   ["任务行显示截止日期", m.cases.TaskRowDue().includes("截止 "), "TaskRowDue"],
   ["只设截止的任务显示今天截止", m.cases.TaskRowDueOnly().includes("今天截止"), "TaskRowDueOnly"],
+  ["任务行显示标签与清单进度", m.cases.TaskRowTags().includes("#项目甲") && m.cases.TaskRowTags().includes("1/2"), "TaskRowTags"],
+  ["任务设置弹窗按页签分区", m.cases.TaskDetail().includes("任务设置") && m.cases.TaskDetail().includes("基本") && m.cases.TaskDetail().includes("排期与重复") && m.cases.TaskDetail().includes("清单与依赖") && m.cases.TaskDetail().includes("备注"), "TaskDetail"],
+  ["专注弹窗含时长与绑定任务", m.cases.FocusModal().includes("专注模式") && m.cases.FocusModal().includes("绑定任务") && m.cases.FocusModal().includes("开始专注"), "FocusModal"],
+  ["专注条显示倒计时与打断", m.cases.FocusBar().includes("专注中") && m.cases.FocusBar().includes("focus-bar-int") && m.cases.FocusBar().includes("结束专注"), "FocusBar"],
   ["正在计时的记录可编辑开始时间", m.cases.ActiveEdit().includes("dt-time-input") && m.cases.ActiveEdit().includes("进行中"), "ActiveEdit"],
   ["日期控件渲染快捷片与不设", m.cases.DateTime().includes("dt-quick") && m.cases.DateTime().includes("不设"), "DateTime"],
   ["时间控件渲染时分输入", m.cases.DateTime().includes("dt-time-input") && m.cases.DateTime().includes("10:59"), "DateTime"],
+  ["离座弹窗有四个选项", ["算打断", "保留在原任务", "记为离座", "记到别的事"].every((t) => m.cases.Idle().includes(t)), "Idle"],
+  ["短离开把「保留在原任务」排第一", m.cases.IdleShort().indexOf("保留在原任务") < m.cases.IdleShort().indexOf("算打断"), "IdleShort"],
+  ["长离开把「记到别的事」排在保留前面", m.cases.IdleLong().indexOf("记到别的事") < m.cases.IdleLong().indexOf("保留在原任务"), "IdleLong"],
+  ["记住上次同类时长的选择", m.cases.IdleRemembered().indexOf("记为离座") < m.cases.IdleRemembered().indexOf("保留在原任务"), "IdleRemembered"],
+  ["无任务离座弹窗只问在做什么", m.cases.Away().includes("刚才在做什么") && m.cases.Away().includes("这段时间在做什么？"), "Away"],
 ];
 for (const [name, ok, from] of expect) {
   console.log(`${ok ? "ok  " : "FAIL"} 文案 / ${name}  (${from})`);

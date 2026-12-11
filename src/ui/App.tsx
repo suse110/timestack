@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { core, getStorageError, initStore } from "../store";
+import { core, getStorageError, initStore, isStale, onStorageError, persistNow } from "../store";
 import { demoSnapshot } from "../core/demo";
 import { DEFAULT_AI_CONFIG } from "../core/ai/config";
-import { DAY, dateKey, fmtClock, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
+import { DAY, dateKey, fmtDur, fmtDurShort, startOfDay, startOfWeek } from "../core/format";
 import { fmtPlanMin, fmtRecur, taskPlanStartMs } from "../core/plan";
 import { parseCaptureInput } from "../core/capture";
+import { describeAlarmRepeat, minutesToAlarmTime, parseAlarmInput } from "../core/alarms";
 import { APP_CATEGORIES, type AppRule } from "../core/appUsage";
-import { setSoundEnabled, sfx } from "../core/sound";
+import { isSoundEnabled, setSoundEnabled, sfx, unlockSound } from "../core/sound";
 import { UiContext, useCore, useNow, useUi, type CtxItem, type UiApi } from "./hooks";
 import { TileGrid } from "./Tile";
 import { TodayView } from "./TodayView";
@@ -16,13 +17,18 @@ import { AdjustPill, type PillState } from "./AdjustPill";
 import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
 import { getAuthToken, isTauri, OWNER_ID } from "../account";
 import { presence } from "./presence";
-import { Modals, type ModalState } from "./Modals";
+import { Modals, type IdleBucket, type IdleChoice, type ModalState } from "./Modals";
 import { saveText } from "./save";
 import { DayRibbon } from "./DayRibbon";
 import { HelpPanel } from "./HelpPanel";
 import { FamilyAccounts } from "./FamilyAccounts";
 import { ReminderCard } from "./ReminderCard";
-import type { Task, Snapshot } from "../core/types";
+import { AlarmCard, AlarmEditor } from "./AlarmCard";
+import { FocusBar } from "./FocusBar";
+import { LiveClock, LiveDuration } from "./LiveClock";
+import { UndoPill } from "./UndoPill";
+import { TimeField, timeToMinutes } from "./DateTimeFields";
+import type { AlarmRepeat, Task, Snapshot } from "../core/types";
 import { longPressSlot, markTaskDoneAction, tapItemSlot, tapSlot, tapTaskAction } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
@@ -106,9 +112,11 @@ interface Settings {
   /** 上次自动应用模板的日期，避免一天内反复重置 */
   lastAutoDate: string;
   /** 离座检测：键鼠无输入超过阈值，归来后弹「这段时间怎么算」（仅桌面版生效） */
-  idle: { enabled: boolean; thresholdMin: number };
+  idle: { enabled: boolean; thresholdMin: number; lastChoice?: { choice: IdleChoice; bucket: IdleBucket } };
   /** 长时提醒：当前任务连续运行超过阈值后发系统通知 + 界面横幅，之后每过一个周期再提醒一次 */
   longRun: { enabled: boolean; thresholdMin: number };
+  /** 免打扰：这个时段内提醒只弹卡不响铃 */
+  quietHours: { enabled: boolean; start: number; end: number };
   /** 手机外屏：局域网 HTTP+WS 服务（桌面为唯一数据源，手机只显示和发轻量指令） */
   companion: {
     enabled: boolean;
@@ -128,6 +136,9 @@ interface Settings {
   jira: { baseUrl: string; email: string; token: string };
 }
 
+/** 离座归来后至少离开这么久才弹窗询问（比检测阈值更长，避免几分钟的小停顿也弹） */
+const IDLE_ASK_MIN = 5;
+
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   layout: "normal",
@@ -143,6 +154,7 @@ const DEFAULT_SETTINGS: Settings = {
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
   longRun: { enabled: true, thresholdMin: 90 },
+  quietHours: { enabled: false, start: 22 * 60, end: 8 * 60 },
   companion: { enabled: false, port: 8789, columns: 0, stopHoldMs: 500, startHoldMs: 0, gestures: { ...DEFAULT_GESTURES } },
   backfill: { thresholdMin: 5 },
   appUsage: { enabled: true, recordTitles: true },
@@ -179,6 +191,7 @@ const QUICK_HINTS = [
   "1 写周报 → 按编号归到方块",
   "写周报 今天 → 今日计划",
   "写周报 14:00（或 @14:00）→ 今天 14:00",
+  "*14:30 起来走走 → 提醒（只响不记时；也支持 *每天 / *工作日 / *每周一三五 / *明天）",
   "写周报 明天 14:00 → 指定日期时间",
   "写周报 后天 → 也支持大后天 / 下周一",
   "写周报 周五 → 最近的周五",
@@ -189,6 +202,28 @@ const QUICK_HINTS = [
   "写周报 明天 ~45m #等评审 → 组合",
   "核心研发 写周报 明天 14:00 ~1h30 #带电脑 → 全部组合",
 ];
+
+/** 免打扰：跨午夜时段也正确判断（22:00–08:00） */
+function inQuietHours(q: Settings["quietHours"], nowMs: number): boolean {
+  if (!q.enabled) return false;
+  const d = new Date(nowMs);
+  const cur = d.getHours() * 60 + d.getMinutes();
+  const lo = Math.max(0, Math.min(1439, q.start));
+  const hi = Math.max(0, Math.min(1439, q.end));
+  if (lo === hi) return false;
+  return lo < hi ? cur >= lo && cur < hi : cur >= lo || cur < hi;
+}
+
+/** 提醒铃声：WebAudio + Windows 系统提示音双保险（后台/无手势时 WebAudio 可能被静音）。 */
+function ringAlarmSound() {
+  if (!isSoundEnabled()) return;
+  sfx.alarm();
+  if ("__TAURI_INTERNALS__" in window) {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("alarm_sound"))
+      .catch(() => {});
+  }
+}
 
 export function App({
   accountId = OWNER_ID,
@@ -204,14 +239,24 @@ export function App({
   onStartDemo?: () => void;
 }) {
   useCore();
-  const now = useNow();
+  // 主界面只需要 30 秒粒度（日期、汇总、长时提醒）；秒级时钟/计时交给局部组件，
+  // 避免每秒整棵树重渲染。
+  const now = useNow(30_000);
   const [ready, setReady] = useState(false);
+  /** 读库失败：界面明确报错并暂停保存，绝不当成「空库」继续用 */
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootTry, setBootTry] = useState(0);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  /** 库被别处改过：已停止保存，要用户点「重新载入」才能继续 */
+  const [stale, setStale] = useState(false);
   const [view, setView] = useState<View>("grid");
   const [dayStart, setDayStart] = useState(() => startOfDay(Date.now()));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   /** 到点提醒卡里的任务 id（常驻，直到用户处理或手动关掉） */
   const [reminderIds, setReminderIds] = useState<string[]>([]);
+
+
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings(accountId));
@@ -242,18 +287,90 @@ export function App({
   const [quickHint, setQuickHint] = useState(0);
   const toastTimer = useRef(0);
   const bannerTimer = useRef(0);
+  /** 未处理提醒的重复响铃节流 */
+  const lastAlarmChime = useRef(0);
   const quickRef = useRef<HTMLInputElement>(null);
   /** 手机外屏加任务回调：函数定义在后面，用 ref 让只注册一次的 listener 拿到最新闭包 */
   const addTaskRef = useRef<(text: string) => boolean>(() => false);
 
   useEffect(() => {
-    void initStore(accountId, demo).then((r) => {
-      setReady(true);
-      // 启动自愈修复了数据时提示一句，避免「我的记录怎么变了」的困惑
-      if (r.sanitizeNotes.length) window.setTimeout(() => toast(`数据自愈：${r.sanitizeNotes.join("；")}`), 400);
-    });
-  }, [accountId, demo]);
+    let alive = true;
+    setBootError(null);
+    void initStore(accountId, demo)
+      .then((r) => {
+        if (!alive) return;
+        setReady(true);
+        setStale(false);
+        // 启动自愈修复了数据时提示一句，避免「我的记录怎么变了」的困惑
+        if (r.sanitizeNotes.length) window.setTimeout(() => toast(`数据自愈：${r.sanitizeNotes.join("；")}`), 400);
+        // 库坏了被自动重建：必须让用户知道用的是哪份备份、坏文件挪到了哪
+        const rec = r.recovered;
+        if (rec) {
+          window.setTimeout(
+            () =>
+              showResumeBanner(
+                `数据库损坏，已自动从 ${new Date(rec.createdMs).toLocaleString()} 的备份恢复；损坏的文件保留在 ${rec.corruptFile}`,
+              ),
+            400,
+          );
+        }
+      })
+      .catch((e) => {
+        if (!alive) return;
+        // 读库失败绝不能当「空库」继续用：此时内存是空的，任何保存都会把真实数据覆盖掉
+        setBootError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [accountId, demo, bootTry]);
+  // 保存失败要主动通知界面（失败时不一定有别的重渲染）
+  useEffect(
+    () =>
+      onStorageError((msg) => {
+        setStorageError(msg);
+        setStale(isStale());
+      }),
+    [],
+  );
+  // 托盘「退出」：先把改动写完再回执，后端最多等 1.5 秒才真正退出
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/webviewWindow")
+      .then(({ getCurrentWebviewWindow }) => {
+        const current = getCurrentWebviewWindow();
+        const listen = current.listen.bind(current) as typeof import("@tauri-apps/api/event").listen;
+        return listen("ts-quit-requested", async () => {
+          try {
+            await persistNow();
+          } finally {
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("quit_ack").catch(() => {});
+          }
+        });
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => unlisten?.();
+  }, []);
   useEffect(() => setSoundEnabled(!host && settings.sound), [host, settings.sound]);
+  // 首次交互解锁浏览器音频，否则后台到点的提醒可能没有声音
+  useEffect(() => {
+    const unlock = () => {
+      unlockSound();
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
   useEffect(() => writeSettingsRaw(accountId, JSON.stringify(settings)), [accountId, settings]);
   // 桌面版开机自启动；开发预览和演示模式不碰系统启动项
   useEffect(() => {
@@ -344,8 +461,9 @@ export function App({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, settings.autoTemplate.enabled, settings.lastAutoDate]);
 
-  // 离座检测：桌面版每 10 秒问一次系统键鼠空闲时长；离开超阈值后开始盯，
-  // 归来（空闲回落）且离开时长达到阈值时弹「这段时间怎么算」。提示而非猜测。
+  // 离座检测：桌面版每 10 秒问一次系统键鼠空闲时长和锁屏状态；离开（空闲超阈值或锁屏）后开始盯，
+  // 归来（空闲回落且已解锁）且离开时长达到询问门槛时弹「这段时间怎么算」。提示而非猜测。
+  // 不足 5 分钟的离开不弹（时间留在原任务里），免得频繁打断。
   useEffect(() => {
     if (host || !ready || !settings.idle.enabled) return;
     if (!("__TAURI_INTERNALS__" in window)) return;
@@ -356,11 +474,15 @@ export function App({
       if (stop) return;
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const idle = await invoke<number | null>("idle_ms");
+        const [idle, locked] = await Promise.all([
+          invoke<number | null>("idle_ms"),
+          invoke<boolean>("session_locked").catch(() => false),
+        ]);
         if (stop || idle == null) return;
         const nowMs = Date.now();
         const thresholdMs = settings.idle.thresholdMin * 60000;
-        if (idle >= thresholdMs) {
+        // 锁屏也算离座：锁屏界面上的鼠标移动会把空闲清零，只看空闲会漏掉整段
+        if (locked || idle >= thresholdMs) {
           // 离座中：记下离座时刻（now - idle 就是最后一次键鼠输入的精确时刻）
           if (core.active && awayBeganAt === null) awayBeganAt = Math.max(nowMs - idle, core.active.startMs);
           if (awayAnyBeganAt === null) awayAnyBeganAt = nowMs - idle;
@@ -372,7 +494,7 @@ export function App({
           awayBeganAt = null;
           awayAnyBeganAt = null;
           const awayMs = returnAt - began;
-          if (core.active && awayMs >= thresholdMs) {
+          if (core.active && awayMs >= Math.max(thresholdMs, IDLE_ASK_MIN * 60000)) {
             // 已有弹窗打开时不抢，下次轮询再说
             setModal((m) => m ?? { kind: "idle", awayBeganAt: began, returnAt, minutes: Math.round(awayMs / 60000) });
           }
@@ -399,8 +521,15 @@ export function App({
     () => ({
       toast,
       resumeBanner: showResumeBanner,
-      openBackfill: (opts?: { gapMin?: number; prefillMin?: number }) =>
-        core.active && setPill({ kind: "backfill", gapMin: opts?.gapMin, prefillMin: opts?.prefillMin }),
+      openBackfill: (opts?: { gapMin?: number; prefillMin?: number; awayStartMs?: number; awayEndMs?: number }) =>
+        core.active &&
+        setPill({
+          kind: "backfill",
+          gapMin: opts?.gapMin,
+          prefillMin: opts?.prefillMin,
+          awayStartMs: opts?.awayStartMs,
+          awayEndMs: opts?.awayEndMs,
+        }),
       openRollback: (segId) => {
         const s = core.segments.find((r) => r.id === segId);
         if (s && s.endMs - s.startMs >= 60000) setPill({ kind: "rollback", segId });
@@ -408,8 +537,9 @@ export function App({
       openNote: (segId) => setModal({ kind: "note", segId }),
       openSegEdit: (segId) => setModal({ kind: "editseg", segId }),
       openPlanTask: (taskId) => setModal({ kind: "plan", taskId }),
-      openRenameTask: (taskId) => setModal({ kind: "renametask", taskId }),
       openTaskNote: (taskId) => setModal({ kind: "tasknote", taskId }),
+      openTaskDetail: (taskId) => setModal({ kind: "taskdetail", taskId }),
+      openFocus: () => setModal({ kind: "focus" }),
       openSlotEditor: (slotId) => setModal({ kind: "slot", slotId }),
       openItemAdd: (slotId) => setModal({ kind: "item", slotId }),
       startWithBackfill: (slotId) => {
@@ -431,6 +561,7 @@ export function App({
         });
       },
       openGap: (startMs, endMs) => setModal({ kind: "gap", startMs, endMs }),
+      openAway: (startMs, endMs) => setModal({ kind: "away", startMs, endMs }),
       openCtx: (x, y, header, items) => setCtx({ x, y, header, items }),
       go: (v, day) => {
         if (day !== undefined) setDayStart(day);
@@ -886,6 +1017,103 @@ export function App({
     }
   }, [now, ready, host, accountId]);
 
+  // 专注到点：每秒检查一次，不依赖界面重渲染；到点响铃并归档
+  useEffect(() => {
+    if (!ready) return;
+    const t = window.setInterval(() => {
+      if (core.tickFocus(Date.now())) {
+        ringAlarmSound();
+        toast("专注时间到，已归档这一段专注");
+      }
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [ready, toast]);
+
+  // 提醒到点：响铃 + 系统通知 + 任务栏闪动（requestUserAttention）；
+  // core.checkAlarms 会把 pendingAt 落库，界面卡常驻直到用户点「知道了」或延后，重启也不丢。
+  useEffect(() => {
+    if (!ready) return;
+    const check = () => {
+      const nowMs = Date.now();
+      const fired = core.checkAlarms(nowMs);
+      if (!fired.length) return;
+      lastAlarmChime.current = nowMs;
+      if (!inQuietHours(settings.quietHours, nowMs)) ringAlarmSound();
+      const body = fired.map((a) => `${minutesToAlarmTime(a.minute)} ${a.title}`).join(" · ");
+      if ("__TAURI_INTERNALS__" in window) {
+        void import("@tauri-apps/plugin-notification")
+          .then(({ sendNotification }) => sendNotification({ title: "TimeStack · 提醒", body }))
+          .catch(() => {});
+        void import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => getCurrentWindow().requestUserAttention(1))
+          .catch(() => {});
+      }
+      if (isTauri()) {
+        void import("@tauri-apps/api/core")
+          .then(({ invoke }) =>
+            invoke("companion_remind", {
+              accountId,
+              payload: JSON.stringify({ type: "remind", title: "TimeStack 提醒", body }),
+            }),
+          )
+          .catch(() => {});
+      }
+    };
+    check();
+    const t = window.setInterval(check, 1000);
+    return () => window.clearInterval(t);
+  }, [ready, host, accountId, settings.quietHours]);
+
+  // 未处理提醒每 15 秒再响一次，并让任务栏再次闪烁；处理完立即停。
+  useEffect(() => {
+    if (!ready) return;
+    const tick = () => {
+      const nowMs = Date.now();
+      const pending = core.alarms.some((a) => a.pendingAt != null);
+      if (!pending) {
+        lastAlarmChime.current = 0;
+        return;
+      }
+      if (nowMs - lastAlarmChime.current < 15_000) return;
+      lastAlarmChime.current = nowMs;
+      if (!inQuietHours(settings.quietHours, nowMs)) ringAlarmSound();
+      if ("__TAURI_INTERNALS__" in window) {
+        void import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => getCurrentWindow().requestUserAttention(1))
+          .catch(() => {});
+      }
+    };
+    const t = window.setInterval(tick, 5000);
+    return () => window.clearInterval(t);
+  }, [ready, settings.quietHours]);
+
+  // 提醒没处理完就把主窗拉到最前并临时置顶；全部处理后取消置顶。
+  // 只对主人桌面窗口生效，家人账号的隐藏宿主窗口不能跳出来。
+  const pendingReminderCount =
+    core.alarms.filter((a) => a.pendingAt != null).length +
+    reminderIds.filter((id) => {
+      const t = core.getTask(id);
+      return !!t && !t.done;
+    }).length;
+  useEffect(() => {
+    if (!ready || host || !("__TAURI_INTERNALS__" in window)) return;
+    const top = pendingReminderCount > 0;
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const w = getCurrentWindow();
+        if (!top) {
+          await w.setAlwaysOnTop(false).catch(() => {});
+          return;
+        }
+        await w.show().catch(() => {});
+        await w.unminimize().catch(() => {});
+        await w.setAlwaysOnTop(true).catch(() => {});
+        await w.setFocus().catch(() => {});
+        await w.requestUserAttention(1).catch(() => {});
+      })
+      .catch(() => {});
+  }, [pendingReminderCount, ready, host]);
+
   // 状态广播：每次变化把「运行中任务 + 挂起栈」推给迷你条窗口与手机外屏；
   // 迷你条/手机都只是显示器，不持状态不落盘，避免互相覆盖
   useEffect(() => {
@@ -1223,6 +1451,22 @@ export function App({
    *  写时间/今天 → 今日计划；写分类 → 分类待办；都不写 → 收件箱。 */
   const addTaskFromText = useCallback(
     (raw: string): boolean => {
+      // * 前缀 = 提醒，整条不建任务（@ 已被计划时间占用）
+      if (raw.trim().startsWith("*")) {
+        const parsedAlarm = parseAlarmInput(raw, dateKey(Date.now()));
+        if (!parsedAlarm) {
+          toast("提醒语法：*14:30 标题 · *每天 09:00 标题 · *工作日 18:30 标题 · *每周一三五 10:00 标题 · *明天 21:00 标题");
+          return false;
+        }
+        const alarm = core.addAlarm(parsedAlarm);
+        if (!alarm) {
+          toast("提醒设置失败");
+          return false;
+        }
+        sfx.done();
+        toast(`已设提醒（${describeAlarmRepeat(alarm.repeat)} ${minutesToAlarmTime(alarm.minute)}）：${alarm.title}`);
+        return true;
+      }
       const parsed = parseCaptureInput(raw, core.slots, dateKey(Date.now()));
       if (!parsed.ok) {
         if (parsed.error === "no-slot") toast(`没有这个编号的方块，当前编号 1–${core.slots.length}`);
@@ -1278,11 +1522,10 @@ export function App({
   const todayMs = core.statsInRange(startOfDay(now), now + 1).totalMs;
   const dayStartNow = startOfDay(now);
   const todaySegments = core.segments.filter((s) => s.endMs > dayStartNow && s.startMs < dayStartNow + DAY);
-  const undoInfo = core.peekUndo();
-  const undoLeftSec = undoInfo ? Math.max(0, Math.ceil((8000 - (now - undoInfo.at)) / 1000)) : 0;
   const reminderTasks = reminderIds
     .map((id) => core.getTask(id))
     .filter((t): t is Task => !!t && !t.done);
+  const alarmItems = core.alarms.filter((a) => a.pendingAt != null);
   const resetDemo = () => {
     core.load(demoSnapshot());
     setModal(null);
@@ -1329,9 +1572,11 @@ export function App({
                 {runLabel}
               </span>
               {active && (
-                <span className="run-clock mono">
-                  {fmtDurShort(active.accumulatedMs + now - active.startMs)}
-                </span>
+                <LiveDuration
+                  className="run-clock mono"
+                  startMs={active.startMs}
+                  baseMs={active.accumulatedMs}
+                />
               )}
             </div>
             <div className="app-bar-actions">
@@ -1339,10 +1584,14 @@ export function App({
                 <span className="today-label">今日</span>
                 <b className="mono">{fmtDur(todayMs)}</b>
               </span>
-              <span className="clock mono">{fmtClock(now)}</span>
+              <LiveClock className="clock mono" />
               <button className="ghost-btn" onClick={() => setModal({ kind: "import" })} title="粘贴表格批量导入（Ctrl+V）">
                 <span className="btn-icon">📥</span>
                 <span className="btn-label">导入任务</span>
+              </button>
+              <button className="ghost-btn" onClick={() => setModal({ kind: "focus" })} title="专注模式：选一个时长开始倒计时">
+                <span className="btn-icon">🎯</span>
+                <span className="btn-label">专注</span>
               </button>
               {enabledTemplates.length > 0 && (
                 <select
@@ -1400,6 +1649,7 @@ export function App({
               />
               <span className="kbd quick-kbd">F2</span>
             </div>
+            <FocusBar />
           </div>
           <div className="day-ribbon-wrap">
             <DayRibbon
@@ -1442,15 +1692,34 @@ export function App({
                   onClick={() => setPill({ kind: "backfill" })}
                   title="点击调整开始时间或补备注"
                 >
-                  ● {active.itemName} {fmtDurShort(active.accumulatedMs + now - active.startMs)}
+                  ● {active.itemName}{" "}
+                  <LiveDuration startMs={active.startMs} baseMs={active.accumulatedMs} />
                 </button>
               )}
             </div>
           </div>
         )}
 
-        {!ready && <div className="loading">正在读取数据库…</div>}
-        {ready && getStorageError() && <div className="storage-error">保存失败：{getStorageError()}</div>}
+        {!ready && !bootError && <div className="loading">正在读取数据库…</div>}
+        {bootError && (
+          <div className="storage-error">
+            读取数据失败：{bootError}（为避免覆盖真实数据，已暂停保存）
+            <button className="mini" onClick={() => setBootTry((n) => n + 1)}>
+              重试
+            </button>
+          </div>
+        )}
+        {ready && stale && (
+          <div className="storage-error">
+            保存已暂停：{storageError || getStorageError()}。重新载入最新数据后才能继续保存（本窗口还没保存的改动会丢失）
+            <button className="mini" onClick={() => setBootTry((n) => n + 1)}>
+              重新载入
+            </button>
+          </div>
+        )}
+        {ready && !stale && (storageError || getStorageError()) && (
+          <div className="storage-error">保存失败：{storageError || getStorageError()}</div>
+        )}
 
         {banner && (
           <button className="resume-banner" onClick={() => setBanner(null)} title="点击关闭">
@@ -1464,20 +1733,17 @@ export function App({
             setReminderIds((prev) => (taskId ? prev.filter((id) => id !== taskId) : []))
           }
         />
-        {undoLeftSec > 0 && undoInfo && (
-          <button
-            className="undo-pill"
-            onClick={() => {
-              const label = core.undo();
-              if (label) {
-                sfx.ui();
-                toast(`已撤销：${label}`);
-              }
-            }}
-          >
-            ⟲ 撤销「{undoInfo.label}」（{undoLeftSec}s）
-          </button>
-        )}
+        <AlarmCard
+          items={alarmItems}
+          now={now}
+          onDismiss={(id) => core.acknowledgeAlarm(id)}
+          onSnooze={(id, min) => { core.snoozeAlarm(id, min, now); toast(`已延后 ${min} 分钟`); }}
+          onEdit={(id, title, minute, repeat) => {
+            const a = core.updateAlarm(id, { title, minute, repeat });
+            if (a) toast(`已更新提醒：${minutesToAlarmTime(a.minute)}（${describeAlarmRepeat(a.repeat)}）${a.title}`);
+          }}
+        />
+        <UndoPill />
 
         <main className="body">
           {view === "grid" && (
@@ -1514,7 +1780,17 @@ export function App({
 
         {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} onStartDemo={demo ? undefined : onStartDemo} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} onStartDemo={demo ? undefined : onStartDemo} />}
-        {modal && <Modals state={modal} legacyMajor={settings.layout === "asym"} accountId={accountId} />}
+        {modal && (
+          <Modals
+            state={modal}
+            legacyMajor={settings.layout === "asym"}
+            accountId={accountId}
+            idleChoice={settings.idle.lastChoice}
+            onIdleChoice={(choice, bucket) =>
+              setSettings((s) => ({ ...s, idle: { ...s.idle, lastChoice: { choice, bucket } } }))
+            }
+          />
+        )}
 
         {ctx && (
           <div
@@ -1546,6 +1822,17 @@ export function App({
   );
 }
 
+/** 设置页「数据」里的自动备份条目（由后端 backup_list 返回） */
+interface BackupInfo {
+  file: string;
+  createdMs: number;
+  slots: number;
+  tasks: number;
+  segments: number;
+  alarms: number;
+  hasAttachments: boolean;
+}
+
 function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const [settingsTab, setSettingsTab] = useState<"general" | "appearance" | "devices" | "data" | "advanced">("general");
@@ -1553,6 +1840,8 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const setAuto = (patch: Partial<Settings["autoTemplate"]>) => onChange({ ...settings, autoTemplate: { ...settings.autoTemplate, ...patch } });
   const setIdle = (patch: Partial<Settings["idle"]>) => onChange({ ...settings, idle: { ...settings.idle, ...patch } });
   const setLongRun = (patch: Partial<Settings["longRun"]>) => onChange({ ...settings, longRun: { ...settings.longRun, ...patch } });
+  const setQuiet = (patch: Partial<Settings["quietHours"]>) =>
+    onChange({ ...settings, quietHours: { ...settings.quietHours, ...patch } });
   const setCompanion = (patch: Partial<Settings["companion"]>) => onChange({ ...settings, companion: { ...settings.companion, ...patch } });
   const setGesture = (key: keyof GestureMap, value: GestureAction) =>
     setCompanion({ gestures: { ...settings.companion.gestures, [key]: value } });
@@ -1565,6 +1854,61 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const setBackfill = (patch: Partial<Settings["backfill"]>) => onChange({ ...settings, backfill: { ...settings.backfill, ...patch } });
   const setJira = (patch: Partial<Settings["jira"]>) => onChange({ ...settings, jira: { ...settings.jira, ...patch } });
   const restoreInput = useRef<HTMLInputElement>(null);
+  // 自动备份只存在于桌面版真实账号的 SQLite 库里
+  const canAutoBackup = isTauri() && accountId !== "demo";
+  const [backups, setBackups] = useState<BackupInfo[] | null>(null);
+  const loadBackups = useCallback(() => {
+    if (!canAutoBackup) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<BackupInfo[]>("backup_list", { accountId }))
+      .then((list) => setBackups(Array.isArray(list) ? list : []))
+      .catch(() => setBackups([]));
+  }, [accountId, canAutoBackup]);
+  useEffect(() => {
+    if (settingsTab === "data") loadBackups();
+  }, [settingsTab, loadBackups]);
+  const addAlarmFromDraft = () => {
+    const hm = /^(\d{1,2}):(\d{2})$/.exec(alarmDraft.time.trim());
+    if (!hm || Number(hm[1]) > 23 || Number(hm[2]) > 59) {
+      toast("提醒时间格式不对，用 HH:mm");
+      return;
+    }
+    const minute = Number(hm[1]) * 60 + Number(hm[2]);
+    const repeat: AlarmRepeat | null =
+      alarmDraft.repeat === "daily"
+        ? { kind: "daily" }
+        : alarmDraft.repeat === "workday"
+          ? { kind: "weekdays", weekdays: [1, 2, 3, 4, 5] }
+          : alarmDraft.repeat === "weekly"
+            ? alarmDraft.days.length
+              ? { kind: "weekdays", weekdays: [...alarmDraft.days].sort() }
+              : null
+            : alarmDraft.repeat === "interval"
+              ? { kind: "interval", days: Math.max(1, Math.min(365, Math.round(alarmDraft.everyDays) || 1)), anchor: dateKey(Date.now()) }
+              : { kind: "once", date: dateKey(Date.now()) };
+    if (!repeat) {
+      toast("每周至少选一天");
+      return;
+    }
+    const title = alarmDraft.title.trim() || "提醒";
+    const alarm = core.addAlarm({ title, minute, repeat });
+    if (!alarm) {
+      toast("提醒设置失败");
+      return;
+    }
+    sfx.done();
+    toast(`已设提醒（${describeAlarmRepeat(repeat)} ${minutesToAlarmTime(minute)}）：${title}`);
+    setAlarmDraft((d) => ({ ...d, title: "" }));
+  };
+
+  const [alarmDraft, setAlarmDraft] = useState<{
+    title: string;
+    time: string;
+    repeat: "once" | "daily" | "workday" | "weekly" | "interval";
+    days: number[];
+    everyDays: number;
+  }>({ title: "", time: "09:00", repeat: "daily", days: [1], everyDays: 2 });
+  const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
   const exportBackup = async (): Promise<string | null> => {
     const snap = core.toSnapshot();
     const stem = `timestack-backup-${dateKey(Date.now())}`;
@@ -1611,14 +1955,36 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
     }
     const counts = `方块 ${candidate.slots.length} · 任务 ${candidate.tasks.length} · 记录 ${candidate.segments.length} 段`;
     if (!window.confirm(`将用备份覆盖当前账号的数据。\n\n文件：${file.name}\n内容：${counts}\n\n恢复前会先把当前数据备份一份。继续？`)) return;
+    if (!(await backupBeforeRestore())) return;
     let backupPath: string | null = null;
     try {
       backupPath = await exportBackup();
     } catch {
       /* 自动备份失败也允许继续，但下面会在提示里说明 */
     }
+    await applyRestore(
+      candidate as Snapshot,
+      `已恢复：${counts}${backupPath ? `；恢复前数据已备份到 ${backupPath}` : "；恢复前自动备份失败，请手动备份当前数据"}`,
+    );
+  };
+  /** 恢复前强制留一份当前数据（含附件）；失败就中止，内存和库都不动 */
+  const backupBeforeRestore = async (): Promise<boolean> => {
+    if (!canAutoBackup) return true;
     try {
-      core.load(candidate as Snapshot);
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("backup_now", { accountId, tzOffsetMin: new Date().getTimezoneOffset() });
+      return true;
+    } catch (err) {
+      toast(`恢复已取消：备份当前数据失败（${err instanceof Error ? err.message : String(err)}），没有覆盖任何数据`);
+      return false;
+    }
+  };
+  /** 载入备份并写库（调用前必须已经留好当前数据的备份） */
+  const applyRestore = async (candidate: Snapshot, doneMsg: string) => {
+    try {
+      core.load(candidate);
+      // 恢复是「故意覆盖」，必须显式 force，否则后端会拦下「把非空变空」的写入
+      const saveErr = await persistNow(true);
       if (isTauri() && accountId !== "demo") {
         void import("@tauri-apps/api/core")
           .then(({ invoke }) =>
@@ -1626,12 +1992,27 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
           )
           .catch(() => {});
       }
-      toast(
-        `已恢复：${counts}${backupPath ? `；恢复前数据已备份到 ${backupPath}` : "；恢复前自动备份失败，请手动备份当前数据"}`,
-      );
+      toast(saveErr ? `恢复已载入，但保存失败：${saveErr}（数据仍在内存里，请重试或手动备份）` : doneMsg);
     } catch (err) {
       toast(`恢复失败：${err instanceof Error ? err.message : String(err)}`);
     }
+    loadBackups();
+  };
+  /** 用设置页里列出的一份自动备份覆盖当前账号 */
+  const restoreFromBackup = async (info: BackupInfo) => {
+    const when = new Date(info.createdMs).toLocaleString("zh-CN", { hour12: false });
+    const counts = `方块 ${info.slots} · 任务 ${info.tasks} · 记录 ${info.segments} 段`;
+    if (!window.confirm(`将用这份自动备份覆盖当前账号的数据。\n\n时间：${when}\n内容：${counts}\n\n恢复前会先把当前数据自动备份一份，可以再退回去。继续？`)) return;
+    if (!(await backupBeforeRestore())) return;
+    let candidate: Snapshot;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      candidate = await invoke<Snapshot>("backup_restore", { accountId, file: info.file });
+    } catch (err) {
+      toast(`读取备份失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    await applyRestore(candidate, `已恢复到 ${when} 的备份：${counts}；恢复前的数据已自动备份，在列表最上面可以退回去`);
   };
   // Jira 只读同步：调 Rust 拉工单 → 按 jiraKey 去重导入为收件箱任务
   const [jiraBusy, setJiraBusy] = useState(false);
@@ -1661,7 +2042,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const canDesktopSettings = !host && accountId === OWNER_ID;
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="backdrop backdrop-top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
         <div className="modal-head">
           <span>设置</span>
@@ -1818,7 +2199,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               checked={settings.idle.enabled}
               onChange={(e) => setIdle({ enabled: e.target.checked })}
             />
-            离座检测（键鼠无输入超过阈值，归来后询问这段时间怎么算；仅桌面版可用）
+            离座检测（键鼠无输入超过阈值或锁屏，归来后询问这段时间怎么算；不足 5 分钟不打扰，时间留在原任务；仅桌面版可用）
           </label>
           {settings.idle.enabled && (
             <label className="field" data-tab="general">
@@ -1884,6 +2265,122 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </select>
             </label>
           )}
+          <label className="chk" data-tab="general">
+            <input
+              type="checkbox"
+              checked={settings.quietHours.enabled}
+              onChange={(e) => setQuiet({ enabled: e.target.checked })}
+            />
+            免打扰时段（提醒仍会弹卡和发系统通知，但不响铃；跨午夜也支持）
+          </label>
+          {settings.quietHours.enabled && (
+            <div className="row" data-tab="general">
+              <label className="field">
+                开始
+                <TimeField
+                  value={minutesToAlarmTime(settings.quietHours.start)}
+                  onChange={(v) => {
+                    const m = timeToMinutes(v);
+                    if (m != null) setQuiet({ start: m });
+                  }}
+                  hint={false}
+                  ariaLabel="免打扰开始时间"
+                />
+              </label>
+              <label className="field">
+                结束
+                <TimeField
+                  value={minutesToAlarmTime(settings.quietHours.end)}
+                  onChange={(v) => {
+                    const m = timeToMinutes(v);
+                    if (m != null) setQuiet({ end: m });
+                  }}
+                  hint={false}
+                  ariaLabel="免打扰结束时间"
+                />
+              </label>
+            </div>
+          )}
+          <div className="field" data-tab="general">
+            提醒（到点弹常驻醒目卡 + 系统通知 + 窗口置顶；只响不记时，点提醒不会开始计时；加任务框输入 *14:30 标题 也能建，*每3天 08:00 标题 可按间隔重复）
+            {core.alarms.length === 0 && (
+              <span className="muted" style={{ fontSize: 11 }}>
+                还没有提醒。下面可添加，或在加任务框输入 *每天 09:00 喝水。
+              </span>
+            )}
+            {core.alarms.map((a) =>
+              editingAlarmId === a.id ? (
+                <AlarmEditor
+                  key={a.id}
+                  alarm={a}
+                  onSave={(title, minute, repeat) => {
+                    const updated = core.updateAlarm(a.id, { title, minute, repeat });
+                    if (updated) toast(`已更新提醒：${updated.title} ${minutesToAlarmTime(updated.minute)}（${describeAlarmRepeat(updated.repeat)}）`);
+                    setEditingAlarmId(null);
+                  }}
+                  onCancel={() => setEditingAlarmId(null)}
+                />
+              ) : (
+                <div key={a.id} className="row" style={{ gap: 8, alignItems: "center" }}>
+                  <input type="checkbox" checked={a.enabled} onChange={(e) => core.updateAlarm(a.id, { enabled: e.target.checked })} aria-label="启用" />
+                  <b style={{ minWidth: 44 }}>{minutesToAlarmTime(a.minute)}</b>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.title}</span>
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    {describeAlarmRepeat(a.repeat)}
+                    {a.repeat.kind === "once" && a.lastFiredDate ? " · 已响" : ""}
+                  </span>
+                  <button className="mini" onClick={() => setEditingAlarmId(a.id)}>
+                    改
+                  </button>
+                  <button className="mini" onClick={() => { core.removeAlarm(a.id); toast(`已删除提醒：${a.title}`); }}>
+                    删
+                  </button>
+                </div>
+              ),
+            )}
+            <div className="row" style={{ gap: 8, marginTop: 6, alignItems: "center" }}>
+              <input className="input" style={{ flex: 2 }} placeholder="标题，如 起来走走" value={alarmDraft.title} onChange={(e) => setAlarmDraft((d) => ({ ...d, title: e.target.value }))} />
+              <TimeField value={alarmDraft.time} onChange={(v) => setAlarmDraft((d) => ({ ...d, time: v }))} hint={false} ariaLabel="提醒时间" />
+              <select className="input" value={alarmDraft.repeat} onChange={(e) => setAlarmDraft((d) => ({ ...d, repeat: e.target.value as typeof d.repeat }))}>
+                <option value="once">一次（今天）</option>
+                <option value="daily">每天</option>
+                <option value="workday">工作日</option>
+                <option value="weekly">每周…</option>
+                <option value="interval">每 N 天</option>
+              </select>
+              {alarmDraft.repeat === "interval" && (
+                <label className="row" style={{ gap: 4, fontSize: 12 }}>
+                  每
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={365}
+                    style={{ width: 64 }}
+                    value={alarmDraft.everyDays}
+                    onChange={(e) => setAlarmDraft((d) => ({ ...d, everyDays: Number(e.target.value) }))}
+                    aria-label="每隔几天"
+                  />
+                  天
+                </label>
+              )}
+              <button className="mini" onClick={addAlarmFromDraft}>添加</button>
+            </div>
+            {alarmDraft.repeat === "weekly" && (
+              <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`mini${alarmDraft.days.includes(d) ? " on" : ""}`}
+                    onClick={() => setAlarmDraft((prev) => ({ ...prev, days: prev.days.includes(d) ? prev.days.filter((x) => x !== d) : [...prev.days, d] }))}
+                  >
+                  {"一二三四五六日"[d - 1]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <label className="field check" data-tab="devices">
             <input
               type="checkbox"
@@ -2205,6 +2702,29 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               恢复会覆盖当前账号；恢复前会自动备份现有数据。支持本应用导出的 ZIP、旧版 JSON，以及带 snapshot 字段的备份。
             </span>
           </div>
+          {canAutoBackup && (
+            <div className="field" data-tab="data">
+              自动备份（最多每 10 分钟一份）
+              {backups === null && <span className="muted">正在读取…</span>}
+              {backups?.length === 0 && <span className="muted">还没有自动备份</span>}
+              {backups?.map((b) => (
+                <div key={b.file} className="row" style={{ alignItems: "center", justifyContent: "space-between" }}>
+                  <span>
+                    {new Date(b.createdMs).toLocaleString("zh-CN", { hour12: false })}
+                    <span className="muted">
+                      {"　"}方块 {b.slots} · 任务 {b.tasks} · 记录 {b.segments} 段{b.hasAttachments ? " · 含附件" : ""}
+                    </span>
+                  </span>
+                  <button className="mini" onClick={() => void restoreFromBackup(b)}>
+                    恢复
+                  </button>
+                </div>
+              ))}
+              <span className="muted" style={{ fontSize: 11 }}>
+                保留最近 20 份和最近 30 天里每天最新的一份；恢复前会先留一份当前数据，错了可以在列表最上面退回去。
+              </span>
+            </div>
+          )}
           {onStartDemo && (
             <div className="field" data-tab="data">
               演示
