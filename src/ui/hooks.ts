@@ -6,6 +6,12 @@ export function useCore(): TimeStackCoreType {
   return core;
 }
 
+/** 只在数据真的变了才重渲染：滚轮改展示位置不会触发。重视图（计划页）用它 */
+export function useCoreData(): TimeStackCoreType {
+  useSyncExternalStore(core.subscribe, core.getDataVersion, core.getDataVersion);
+  return core;
+}
+
 import type { TimeStackCore as TimeStackCoreType } from "../core/TimeStackCore";
 import type { Slot } from "../core/types";
 

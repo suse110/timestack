@@ -1126,11 +1126,15 @@ export function App({
       const weekStartMs = startOfWeek(nowMs);
       // 只算已落盘片段：statsInRange 会把正在计时的那段也算进去，
       // 迷你条会用 startMs 自己补当前段，两边都算会重复。
-      const committedMs = (slotId: string, fromMs: number) =>
-        core.segments.reduce((sum, seg) => {
-          if (seg.slotId !== slotId) return sum;
-          return sum + Math.max(0, Math.min(nowMs, seg.endMs) - Math.max(fromMs, seg.startMs));
-        }, 0);
+      // 用 overlap 缓存预过滤，避免扫全表 10w 条。
+      const committedMs = (slotId: string, fromMs: number) => {
+        let sum = 0;
+        for (const seg of core.committedSegmentsInRange(fromMs, nowMs + 1)) {
+          if (seg.slotId !== slotId) continue;
+          sum += Math.max(0, Math.min(nowMs, seg.endMs) - Math.max(fromMs, seg.startMs));
+        }
+        return sum;
+      };
       if (!host) {
         void import("@tauri-apps/api/event")
           .then(({ emit }) =>
@@ -1168,8 +1172,7 @@ export function App({
             // 迷你条第二行/底部时间轴：只发聚合数据，迷你条不碰业务状态
             dayStartMs,
             weekStartMs,
-            todaySegments: core.segments
-              .filter((seg) => seg.endMs > dayStartMs && seg.startMs < nowMs)
+            todaySegments: core.committedSegmentsInRange(dayStartMs, nowMs)
               .map((seg) => ({
                 startMs: Math.max(seg.startMs, dayStartMs),
                 endMs: Math.min(seg.endMs, nowMs),
@@ -1180,7 +1183,7 @@ export function App({
             activeSlotWeekMs: activeSlot ? committedMs(activeSlot.id, weekStartMs) : 0,
             activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,            // 空闲时长从最后一段结束算起；未来时间的补录不参与
             lastEndMs:
-              core.segments.reduce((max, seg) => (seg.endMs <= nowMs ? Math.max(max, seg.endMs) : max), 0) || null,
+              (() => { let m = 0; for (const seg of core.segments) { if (seg.endMs <= nowMs && seg.endMs > m) m = seg.endMs; } return m; })() || null,
             // 挂起栈带 sessionId，迷你条按 id 精确恢复，避免下标错位
             stack: core.stack.map((e) => ({
               slotId: e.slotId,
@@ -1213,8 +1216,7 @@ export function App({
         });
         // 今日时间线 + 每方块统计（手机「今日」「统计」页签数据源）
         const dayStart = startOfDay(Date.now());
-        const today = core.segments
-          .filter((seg) => seg.endMs > dayStart)
+        const today = core.committedSegmentsInRange(dayStart, dayStart + DAY)
           .map((seg) => ({
             id: seg.id,
             slotId: seg.slotId,
@@ -1226,9 +1228,9 @@ export function App({
             attachments: seg.attachments ?? [],
           }));
         // 报表 KPI + 打断复盘 + 本周目标（桌面 buildRangeReport 算好下发，手机不重复实现）
-        const dayRep = buildRangeReport(core.segments, core.slots, dayStart, Date.now() + 1, core.stack.length);
+        const dayRep = buildRangeReport(core.committedSegmentsInRange(dayStart, Date.now() + 1), core.slots, dayStart, Date.now() + 1, core.stack.length);
         const weekRange = resolveRange("week", Date.now());
-        const weekRep = buildRangeReport(core.segments, core.slots, weekRange.startMs, weekRange.endMs);
+        const weekRep = buildRangeReport(core.committedSegmentsInRange(weekRange.startMs, weekRange.endMs), core.slots, weekRange.startMs, weekRange.endMs);
         const statsMap = new Map<string, { name: string; ms: number; count: number }>();
         for (const seg of today) {
           const e = statsMap.get(seg.slotId) ?? { name: seg.slotName, ms: 0, count: 0 };
@@ -1335,9 +1337,30 @@ export function App({
           .catch(() => {});
       }
     };
+    // 节流：滚动/切子项会高频 emit，但迷你条/手机不需要逐帧刷新。
+    // 否则每次 emit 都要扫 10w 条 segments 算报表，主线程直接卡死。
+    const PUSH_THROTTLE_MS = 250;
+    let lastPush = 0;
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    const throttledPush = () => {
+      const now = Date.now();
+      const elapsed = now - lastPush;
+      if (elapsed >= PUSH_THROTTLE_MS) {
+        if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+        lastPush = now;
+        push();
+      } else if (!pendingTimer) {
+        pendingTimer = setTimeout(() => {
+          lastPush = Date.now();
+          pendingTimer = null;
+          push();
+        }, PUSH_THROTTLE_MS - elapsed);
+      }
+    };
     pushRef.current = push;
     push();
-    return core.subscribe(push);
+    const unsub = core.subscribe(throttledPush);
+    return () => { unsub(); if (pendingTimer) clearTimeout(pendingTimer); };
   }, [ready]);
 
   // 设置变化后立即重推状态（手机改主题/列数等要立刻反映；push 不改设置，无回环）
@@ -1521,7 +1544,7 @@ export function App({
   const active = core.active;
   const todayMs = core.statsInRange(startOfDay(now), now + 1).totalMs;
   const dayStartNow = startOfDay(now);
-  const todaySegments = core.segments.filter((s) => s.endMs > dayStartNow && s.startMs < dayStartNow + DAY);
+  const todaySegments = core.committedSegmentsInRange(dayStartNow, dayStartNow + DAY);
   const reminderTasks = reminderIds
     .map((id) => core.getTask(id))
     .filter((t): t is Task => !!t && !t.done);

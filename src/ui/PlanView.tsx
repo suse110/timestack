@@ -1,11 +1,11 @@
-﻿import { useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+﻿import { memo, useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { DAY, addDays, dateKey, startOfWeek } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
 import { tapTaskAction } from "../store/actions";
 import { tasksToIcs } from "../core/calendar";
 import { saveText } from "./save";
-import { useCore, useNow, useUi } from "./hooks";
+import { useCoreData, useNow, useUi } from "./hooks";
 
 type Scale = "day" | "week" | "month";
 type Lane = "task" | "category";
@@ -14,6 +14,8 @@ type PlanTask = Task & { virtual?: boolean; baseId?: string };
 
 const WEEK_HEAD = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const WEEK_SHORT = ["一", "二", "三", "四", "五", "六", "日"];
+/** 「待排」抽屉最多渲染几条：未排期任务可能上千，全画出来会把页面拖死 */
+const TRAY_LIMIT = 80;
 /** 一天排满多少分钟算满负荷；由设置里的每日计划容量控制，默认 8 小时 */
 
 const startMsOf = (key: string) => new Date(`${key}T00:00:00`).getTime();
@@ -48,8 +50,8 @@ const dayLabel = (key: string) => {
  * - 月：分类行 × 天列的负载格，看这个月会不会崩
  * 计划 vs 实际：每张卡显示估时与当天实际耗时，卡片底部细条是「实际 / 估时」进度。
  */
-export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { date: string; initialScale?: Scale; capacityMin?: number }) {
-  const c = useCore();
+export const PlanView = memo(function PlanView({ date, initialScale = "week", capacityMin = 480 }: { date: string; initialScale?: Scale; capacityMin?: number }) {
+  const c = useCoreData();
   const ui = useUi();
   const nowMs = useNow(30000);
   const DAY_FULL_MIN = Math.max(60, capacityMin);
@@ -64,10 +66,10 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const todayKey = dateKey(nowMs);
   const weekStart = startOfWeek(startMsOf(anchorKey));
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
-  const weekKeys = weekDays.map(dateKey);
-  const dayKeys = monthDayKeys(anchorKey);
+  // 只展开当前粒度的日期列表：三种视图全建一遍是这个页面最大的开销
+  const weekKeys = scale === "week" ? weekDays.map(dateKey) : [];
+  const dayKeys = scale === "month" ? monthDayKeys(anchorKey) : [];
 
-  const dayTasks = c.plannedTasksOn(anchorKey, { includeDone: true });
   const virtualForDay = (key: string): PlanTask[] => {
     const existing = c.plannedTasksOn(key, { includeDone: true });
     return c.openTasks()
@@ -85,12 +87,13 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
         virtual: true,
       }));
   };
-  const dayPlanTasks: PlanTask[] = [...dayTasks, ...virtualForDay(anchorKey)];
+  const dayPlanTasks: PlanTask[] =
+    scale === "day" ? [...c.plannedTasksOn(anchorKey, { includeDone: true }), ...virtualForDay(anchorKey)] : [];
   const weekTaskMap = new Map< string, PlanTask[]>(
     weekKeys.map((k) => [k, [...c.plannedTasksOn(k, { includeDone: true }), ...virtualForDay(k)] ] as const),
   );
   const weekTasks: PlanTask[] = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
-  const monthTasks = dayKeys.flatMap((k) => c.plannedTasksOn(k, { includeDone: true }));
+  const monthTasks = scale === "month" ? dayKeys.flatMap((k) => c.plannedTasksOn(k, { includeDone: true })) : [];
   /** 待排：还没定日期的未完成任务，底部抽屉里当作拖拽源 */
   const unplanned = c.openTasks().filter((t) => !t.plannedDate);
 
@@ -263,7 +266,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   const dayTotal = est(dayPlanTasks);
   const dayActual = actualMsOn(anchorKey);
   const dayOver = dayTotal > DAY_FULL_MIN;
-  const dayView = dayPlanTasks.length === 0 ? (
+  const dayView = scale !== "day" ? null : dayPlanTasks.length === 0 ? (
     empty("这天还没有排期。把下面「待排」里的任务拖进来，或点任务行的「排期」。")
   ) : (
     <div className="plan-agenda">
@@ -318,7 +321,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
   );
 
   /* ── 周：7 列 × 当天任务卡 ─────────────────────────────── */
-  const dayColumns = weekKeys.map((key, i) => {
+  const dayColumns = scale !== "week" ? [] : weekKeys.map((key, i) => {
     const list = weekTaskMap.get(key) ?? [];
     const total = est(list);
     const actual = actualMsOn(key);
@@ -369,14 +372,14 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
     );
   });
 
-  const weekView = weekTasks.length === 0 ? (
+  const weekView = scale !== "week" ? null : weekTasks.length === 0 ? (
     empty("这周还没有排期。把下面「待排」里的任务拖到某一天，或点任务行的「排期」。")
   ) : (
     <div className="plan-week">{dayColumns}</div>
   );
 
   /* ── 月：分类行 × 天列，只看负载 ────────────────────────── */
-  const monthDayTotals = dayKeys.map((key) =>
+  const monthDayTotals = scale !== "month" ? [] : dayKeys.map((key) =>
     monthCats.reduce((sum, cat) => sum + loadOf(cat.id, key).plannedMin, 0) + recurEstimate(key),
   );
   const overloadDays = monthDayTotals.filter((m) => m > DAY_FULL_MIN).length;
@@ -394,7 +397,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
     return [`${key} · ${list.length} 项`, ...lines].join("\n");
   };
 
-  const monthView = monthCats.length === 0 ? (
+  const monthView = scale !== "month" ? null : monthCats.length === 0 ? (
     empty("这个月还没有排期。切到「周」把任务排进来。")
   ) : (
     <div className="gantt scale-month">
@@ -530,7 +533,7 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
         <button
           className="mini"
           onClick={async () => {
-            const base: PlanTask[] = scale === "day" ? dayTasks : scale === "week" ? weekTasks : monthTasks;
+            const base: PlanTask[] = scale === "day" ? dayPlanTasks : scale === "week" ? weekTasks : monthTasks;
             const list = base.filter((t) => !t.virtual);
             if (!list.length) {
               ui.toast("这一区间还没有可导出的排期");
@@ -550,9 +553,12 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
 
       {unplanned.length > 0 && (
         <div className="plan-tray">
-          <span className="plan-tray-label">待排 {unplanned.length}</span>
+          <span className="plan-tray-label">
+            待排 {unplanned.length}
+            {unplanned.length > TRAY_LIMIT ? `（显示前 ${TRAY_LIMIT} 条）` : ""}
+          </span>
           <div className="plan-tray-list">
-            {unplanned.map((t) => (
+            {unplanned.slice(0, TRAY_LIMIT).map((t) => (
               <span
                 key={t.id}
                 data-task-id={t.id}
@@ -589,4 +595,4 @@ export function PlanView({ date, initialScale = "week", capacityMin = 480 }: { d
       </div>
     </div>
   );
-}
+});
