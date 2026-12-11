@@ -1052,27 +1052,32 @@ fn db_segments_range(
 
 /// 按 id 整表同步：快照里有的写入 / 更新，快照里没有的删掉（sort 记数组顺序，读回来顺序不变）
 fn sync_table(tx: &Connection, table: &str, items: Option<&Vec<Value>>) -> Result<(), String> {
+    // 字段缺失（None）表示本次没改这张表，跳过；空数组才表示清空
+    let items = match items {
+        Some(v) => v,
+        None => return Ok(()),
+    };
     let mut current: HashSet<String> = HashSet::new();
-    for (i, item) in items.into_iter().flatten().enumerate() {
+    let mut stmt = tx
+        .prepare(&format!(
+            "INSERT INTO {table} (id, sort, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data"
+        ))
+        .map_err(|e| e.to_string())?;
+    for (i, item) in items.iter().filter(|v| !v.is_null()).enumerate() {
         let id = str(item, "id");
         if id.is_empty() {
             continue;
         }
         current.insert(id.clone());
-        tx.execute(
-            &format!(
-                "INSERT INTO {table} (id, sort, data) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET sort = excluded.sort, data = excluded.data"
-            ),
-            params![id, i as i64, item.to_string()],
-        )
-        .map_err(|e| e.to_string())?;
+        stmt.execute(params![id, i as i64, item.to_string()])
+            .map_err(|e| e.to_string())?;
     }
     let existing: Vec<String> = {
-        let mut stmt = tx
+        let mut sel = tx
             .prepare(&format!("SELECT id FROM {table}"))
             .map_err(|e| e.to_string())?;
-        let rows = stmt
+        let rows = sel
             .query_map([], |r| r.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
@@ -1136,14 +1141,8 @@ fn save_snapshot(
     }
 
     if let Some(segs) = s.get("segments").and_then(Value::as_array) {
-        for seg in segs {
-            let ai = seg.get("aiMeta").filter(|v| !v.is_null()).map(Value::to_string);
-            let attachments = seg
-                .get("attachments")
-                .filter(|v| !v.is_null())
-                .map(Value::to_string)
-                .unwrap_or_else(|| "[]".to_string());
-            tx.execute(
+        let mut seg_stmt = tx
+            .prepare(
                 "INSERT INTO segments (id, start_ms, end_ms, slot_id, slot_name, item_name, session_id, note, note_at, ai_meta, attachments)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
@@ -1153,7 +1152,17 @@ fn save_snapshot(
                     note = excluded.note, note_at = excluded.note_at,
                     ai_meta = excluded.ai_meta,
                     attachments = excluded.attachments",
-                params![
+            )
+            .map_err(|e| e.to_string())?;
+        for seg in segs {
+            let ai = seg.get("aiMeta").filter(|v| !v.is_null()).map(Value::to_string);
+            let attachments = seg
+                .get("attachments")
+                .filter(|v| !v.is_null())
+                .map(Value::to_string)
+                .unwrap_or_else(|| "[]".to_string());
+            seg_stmt
+                .execute(params![
                     str(seg, "id"),
                     num(seg, "startMs"),
                     num(seg, "endMs"),
@@ -1165,9 +1174,8 @@ fn save_snapshot(
                     seg.get("noteAt").and_then(Value::as_i64),
                     ai,
                     attachments
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+                ])
+                .map_err(|e| e.to_string())?;
         }
     }
     for id in deleted_segment_ids {

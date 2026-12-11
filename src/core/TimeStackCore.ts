@@ -62,6 +62,60 @@ export class TimeStackCore {
   sanitizeNotes: string[] = [];
   /** 每次状态变化自增，供 React 的 useSyncExternalStore 使用 */
   version = 0;
+  /** 只在「数据」变化时自增；纯粹改展示位置（滚轮）不涨 */
+  dataVersion = 0;
+  /** 下一次 emit 不涨 dataVersion */
+  private localOnly = false;
+  /** 仅当 segments 数组内容变化时自增（push/删/改时间），用于让 segments 统计缓存失效 */
+  segmentsEpoch = 0;
+
+  /** endMs > startMs 的片段预过滤缓存：10w 条只扫一次，之后所有方块共享 */
+  private _overlapCache = new Map<number, { epoch: number; list: Segment[] }>();
+
+  /** taskId → 已落盘片段总耗时：10w 条只扫一次，taskActualMs 从 O(n) 变 O(1) */
+  private _taskMsCache: { epoch: number; map: Map<string, number> } | null = null;
+  private taskMsMap(): Map<string, number> {
+    if (this._taskMsCache && this._taskMsCache.epoch === this.segmentsEpoch) return this._taskMsCache.map;
+    const map = new Map<string, number>();
+    for (const seg of this.segments) {
+      if (!seg.taskId) continue;
+      map.set(seg.taskId, (map.get(seg.taskId) ?? 0) + (seg.endMs - seg.startMs));
+    }
+    this._taskMsCache = { epoch: this.segmentsEpoch, map };
+    return map;
+  }
+
+  /** 变脏的 segment id：存盘时只发这些，不再每次重写 10w 条。undefined 表示全部重发（load/大范围编辑）。 */
+  private dirtySegmentIds: Set<string> | null = new Set();
+
+  private bumpSegments(ids?: string[]) {
+    this.segmentsEpoch++;
+    if (ids === undefined) {
+      this.dirtySegmentIds = null; // 全部重发
+    } else if (this.dirtySegmentIds) {
+      for (const id of ids) this.dirtySegmentIds.add(id);
+    }
+  }
+
+  /** 取出需要存盘的 segments（增量），不清空脏标记。返回 null 表示全部重发。 */
+  getDirtySegments(): Segment[] | null {
+    if (this.dirtySegmentIds === null) return null;
+    if (this.dirtySegmentIds.size === 0) return [];
+    const out: Segment[] = [];
+    for (const seg of this.segments) if (this.dirtySegmentIds.has(seg.id)) out.push(seg);
+    return out;
+  }
+
+  /** 存盘成功后清空脏标记（失败时保留，下次重试仍会发）。 */
+  clearDirtySegments() {
+    this.dirtySegmentIds = new Set();
+  }
+
+  /** 任务 / 提醒版本：任何修改自增。存盘时对比，没变就不发对应字段（Rust 端跳过整表同步）。 */
+  tasksEpoch = 0;
+  alarmsEpoch = 0;
+  private bumpTasks() { this.tasksEpoch++; }
+  private bumpAlarms() { this.alarmsEpoch++; }
 
   private listeners = new Set<Listener>();
 
@@ -75,9 +129,13 @@ export class TimeStackCore {
   };
 
   getVersion = (): number => this.version;
+  /** 只反映「数据」变化：滚轮改展示位置这类不动数据的操作不涨，重视图据此跳过重渲染 */
+  getDataVersion = (): number => this.dataVersion;
 
   private emit() {
     this.version += 1;
+    if (!this.localOnly) this.dataVersion += 1;
+    this.localOnly = false;
     this.listeners.forEach((fn) => fn());
   }
 
@@ -248,8 +306,11 @@ export class TimeStackCore {
     const migrated = this.migrateLegacyPlans();
     if (migrated) notes.push(`已把 ${migrated} 条旧计划转为任务`);
     this.tasks = this.sanitizeTasks(this.tasks, slotIds);
+    this.bumpTasks(); // sanitize 可能改过任务，确保落盘
     this.stack = snapshot.stack ?? [];
     this.segments = snapshot.segments ?? [];
+    this.bumpSegments();
+    this.dirtySegmentIds = new Set(); // 刚从库里读出来，全部已持久化，无需重发
     this.sessionSeq = snapshot.sessionSeq ?? 0;
     this.focusSessions = Array.isArray(snapshot.focusSessions)
       ? snapshot.focusSessions.filter(
@@ -297,30 +358,42 @@ export class TimeStackCore {
     // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分
     const seen = new Set<string>();
     const segs: Segment[] = [];
+    let segsChanged = false;
     for (const r of this.segments.slice().sort((a, b) => a.startMs - b.startMs)) {
       if (typeof r?.startMs !== "number" || typeof r?.endMs !== "number" || r.endMs <= r.startMs) {
         notes.push(`丢弃无效片段「${r?.itemName ?? "?"}」`);
+        segsChanged = true;
         continue;
       }
       if (seen.has(r.id)) {
         notes.push(`合并重复片段「${r.itemName}」`);
+        segsChanged = true;
         continue;
       }
       seen.add(r.id);
-      if (r.noteAt !== undefined && (!Number.isFinite(r.noteAt) || r.noteAt <= 0)) delete r.noteAt;
-      else if (typeof r.noteAt === "number") r.noteAt = Math.round(r.noteAt);
+      if (r.noteAt !== undefined && (!Number.isFinite(r.noteAt) || r.noteAt <= 0)) {
+        delete r.noteAt;
+        segsChanged = true;
+      } else if (typeof r.noteAt === "number" && r.noteAt !== Math.round(r.noteAt)) {
+        r.noteAt = Math.round(r.noteAt);
+        segsChanged = true;
+      }
       const prev = segs[segs.length - 1];
       if (prev && r.startMs < prev.endMs) {
         if (r.endMs <= prev.endMs) {
           notes.push(`移除被覆盖的片段「${r.itemName}」`);
+          segsChanged = true;
           continue;
         }
         r.startMs = prev.endMs;
         notes.push(`裁剪重叠片段「${r.itemName}」`);
+        segsChanged = true;
       }
       segs.push(r);
     }
     this.segments = segs;
+    // 自愈真的改了片段才要求全量重发；没改就保持「无需重发」，避免启动后第一次存盘又传 10w 条
+    this.bumpSegments(segsChanged ? undefined : []);
 
     // 自愈 2：挂起栈——引用已删除方块/任务的条目移除；任务栈项允许未分类
     const validSlotIds = new Set([...slotIds, UNCATEGORIZED_ID]);
@@ -396,6 +469,8 @@ export class TimeStackCore {
     const keep = this.sanitizeNotes;
     this.load(u.snap); // 快照本身是合法状态，不会引入新的自愈说明
     this.sanitizeNotes = keep;
+    // load() 会清掉脏标记；撤销是把内存恢复到旧状态，下次存盘必须全量重发
+    this.bumpSegments();
     this.undoState = null;
     return u.label;
   }
@@ -549,9 +624,7 @@ export class TimeStackCore {
 
   /** 任务实际耗时：taskId 片段合计 + 正在计时的当前段（用于计划 vs 实际对比） */
   taskActualMs(taskId: string): number {
-    let ms = this.segments
-      .filter((r) => r.taskId === taskId)
-      .reduce((s, r) => s + (r.endMs - r.startMs), 0);
+    let ms = this.taskMsMap().get(taskId) ?? 0;
     if (this.active?.taskId === taskId) ms += Math.max(0, this.now() - this.active.startMs);
     return ms;
   }
@@ -622,6 +695,7 @@ export class TimeStackCore {
         existing.note = input.url;
         this.stampNoteAt(existing);
       }
+      this.bumpTasks();
       this.emit();
       return { task: existing, created: false };
     }
@@ -637,6 +711,7 @@ export class TimeStackCore {
       createdAt: this.now(),
     };
     this.tasks.push(task);
+    this.bumpTasks();
     this.emit();
     return { task, created: true };
   }
@@ -693,6 +768,7 @@ export class TimeStackCore {
         existing.note = existing.note ? `${existing.note}\n${input.note}` : input.note;
         this.stampNoteAt(existing);
       }
+      this.bumpTasks();
       this.emit();
       return existing;
     }
@@ -711,6 +787,7 @@ export class TimeStackCore {
       createdAt: this.now(),
     };
     this.tasks.push(task);
+    this.bumpTasks();
     this.emit();
     return task;
   }
@@ -727,6 +804,7 @@ export class TimeStackCore {
     if (!task) return false;
     if (estimateMin == null || estimateMin <= 0) delete task.estimateMin;
     else task.estimateMin = Math.round(estimateMin);
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -738,6 +816,7 @@ export class TimeStackCore {
     const clean = this.cleanDueDate(dueDate);
     if (clean) task.dueDate = clean;
     else delete task.dueDate;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -755,6 +834,7 @@ export class TimeStackCore {
     // 正在计时 / 挂起中的条目跟着改名，停止后写入的记录也是新名字
     if (this.active?.taskId === id) this.active.itemName = clean;
     for (const e of this.stack) if (e.taskId === id) e.itemName = clean;
+    this.bumpTasks();
     this.emit();
     return { ok: true, task };
   }
@@ -769,6 +849,7 @@ export class TimeStackCore {
     if (clean) task.note = clean;
     else delete task.note;
     this.stampNoteAt(task);
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -782,6 +863,7 @@ export class TimeStackCore {
     if (attachments.length) task.attachments = attachments;
     else delete task.attachments;
     this.stampNoteAt(task);
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -797,6 +879,7 @@ export class TimeStackCore {
     if (attachments.length) rec.attachments = attachments;
     else delete rec.attachments;
     this.stampNoteAt(rec);
+    this.bumpSegments(segId === "ACTIVE" ? [] : [segId]);
     this.emit();
   }
 
@@ -827,6 +910,7 @@ export class TimeStackCore {
     if (!task) return false;
     if (on) delete task.remind;
     else task.remind = false;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -836,6 +920,7 @@ export class TimeStackCore {
     const task = this.getTask(id);
     if (!task) return false;
     task.remindedAt = Math.round(atMs);
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -846,6 +931,7 @@ export class TimeStackCore {
     if (!task) return false;
     if (!recur) {
       delete task.recur;
+      this.bumpTasks();
       this.emit();
       return true;
     }
@@ -861,6 +947,7 @@ export class TimeStackCore {
         task.plannedMin = null;
       }
     }
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -870,6 +957,7 @@ export class TimeStackCore {
     if (!task) return false;
     if (categoryId && !this.getSlot(categoryId)) return false;
     task.categoryId = categoryId;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -894,6 +982,7 @@ export class TimeStackCore {
     const clean = this.normalizeTags(tags);
     if (clean.length) task.tags = clean;
     else delete task.tags;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -904,6 +993,7 @@ export class TimeStackCore {
     const clean = this.normalizeTags([...(task.tags ?? []), tag]);
     if (clean.length === (task.tags ?? []).length) return false;
     task.tags = clean;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -913,6 +1003,7 @@ export class TimeStackCore {
     if (!task?.tags?.includes(tag)) return false;
     task.tags = task.tags.filter((t) => t !== tag);
     if (!task.tags.length) delete task.tags;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -931,6 +1022,7 @@ export class TimeStackCore {
     if ((task.checklist?.length ?? 0) >= MAX_CHECKLIST) return null;
     const item: ChecklistItem = { id: uid("ck_"), text: clean, done: false };
     task.checklist = [...(task.checklist ?? []), item];
+    this.bumpTasks();
     this.emit();
     return item;
   }
@@ -941,6 +1033,7 @@ export class TimeStackCore {
     const clean = text.trim();
     if (!task || !item || !clean) return false;
     item.text = clean;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -952,6 +1045,7 @@ export class TimeStackCore {
     item.done = done ?? !item.done;
     if (item.done) item.doneAt = this.now();
     else delete item.doneAt;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -961,6 +1055,7 @@ export class TimeStackCore {
     if (!task?.checklist?.some((it) => it.id === itemId)) return false;
     task.checklist = task.checklist.filter((it) => it.id !== itemId);
     if (!task.checklist.length) delete task.checklist;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -992,6 +1087,7 @@ export class TimeStackCore {
     }
     if (clean.length) task.dependsOn = clean;
     else delete task.dependsOn;
+    this.bumpTasks();
     this.emit();
     return { ok: true };
   }
@@ -1009,6 +1105,7 @@ export class TimeStackCore {
     if (!task?.dependsOn?.includes(depId)) return false;
     task.dependsOn = task.dependsOn.filter((x) => x !== depId);
     if (!task.dependsOn.length) delete task.dependsOn;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -1035,6 +1132,7 @@ export class TimeStackCore {
     }
     // 改了排期就让到点提醒重新计时，否则提前提醒过再改晚也不会再响
     delete task.remindedAt;
+    this.bumpTasks();
     this.emit();
     return true;
   }
@@ -1081,6 +1179,7 @@ export class TimeStackCore {
         checklist: task.checklist?.map((it) => ({ ...it, done: false, doneAt: undefined })),
       });
     }
+    this.bumpTasks();
     this.emit();
     return n;
   }
@@ -1170,6 +1269,7 @@ export class TimeStackCore {
         });
       }
     }
+    this.bumpTasks();
     this.emit();
     return task;
   }
@@ -1184,6 +1284,7 @@ export class TimeStackCore {
     task.done = false;
     delete task.doneAt;
     delete task.actualMs;
+    this.bumpTasks();
     this.emit();
     return task;
   }
@@ -1199,6 +1300,7 @@ export class TimeStackCore {
     task.plannedDate = dateKey(next.getTime());
     task.plannedMin = next.getHours() * 60 + next.getMinutes();
     delete task.remindedAt;
+    this.bumpTasks();
     this.emit();
     return task;
   }
@@ -1219,6 +1321,7 @@ export class TimeStackCore {
       t.dependsOn = t.dependsOn.filter((x) => x !== id);
       if (!t.dependsOn.length) delete t.dependsOn;
     }
+    this.bumpTasks();
     this.emit();
     return task;
   }
@@ -1259,10 +1362,31 @@ export class TimeStackCore {
     return best;
   }
 
+  /** endMs > startMs 的片段缓存：10w 条只在 segmentsEpoch 变化时扫一次，之后 O(几十) */
+  private segmentsOverlapping(startMs: number): Segment[] {
+    const c = this._overlapCache.get(startMs);
+    if (c && c.epoch === this.segmentsEpoch) return c.list;
+    const list: Segment[] = [];
+    for (const r of this.segments) {
+      if (r.endMs > startMs) list.push(r);
+    }
+    this._overlapCache.set(startMs, { epoch: this.segmentsEpoch, list });
+    return list;
+  }
+
+  /** 已落盘片段中与 [startMs, endMs) 相交的部分（不含正在计时的 active）。走 overlap 缓存。 */
+  committedSegmentsInRange(startMs: number, endMs: number): Segment[] {
+    const out: Segment[] = [];
+    for (const r of this.segmentsOverlapping(startMs)) {
+      if (r.startMs < endMs) out.push(r);
+    }
+    return out;
+  }
+
   allSegmentsInRange(startMs: number, endMs: number): Segment[] {
     const out: Segment[] = [];
-    for (const r of this.segments) {
-      if (r.endMs > startMs && r.startMs < endMs) out.push(r);
+    for (const r of this.segmentsOverlapping(startMs)) {
+      if (r.startMs < endMs) out.push(r);
     }
     if (this.active) {
       const end = Math.min(endMs, this.now());
@@ -1385,6 +1509,7 @@ export class TimeStackCore {
       taskId: this.active.taskId,
     };
     this.segments.push(rec);
+    this.bumpSegments([rec.id]);
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.active = null;
     return rec;
@@ -1665,6 +1790,7 @@ export class TimeStackCore {
         noteAt: this.active.noteAt,
       };
       this.segments.push(finished);
+      this.bumpSegments([finished.id]);
       this.active.accumulatedMs += at - startMs;
     }
     this.active.startMs = resume;
@@ -1749,6 +1875,7 @@ export class TimeStackCore {
     const list = this.visibleItems(slot);
     if (list.length <= 1) return null;
     slot.index = (slot.index + delta + list.length) % list.length;
+    this.localOnly = true;
     this.emit();
     return list[slot.index].text;
   }
@@ -1772,7 +1899,10 @@ export class TimeStackCore {
     if (!slot) return;
     const before = slot.index;
     this.syncSlotToItem(slotId, this.active.itemName);
-    if (before !== slot.index) this.emit();
+    if (before !== slot.index) {
+      this.localOnly = true;
+      this.emit();
+    }
   }
 
   /** 标记指定子项完成并归档；正在跑它时先停止。至少保留一条可见子项。 */
@@ -1791,6 +1921,7 @@ export class TimeStackCore {
     // 挂起栈里对应该子项的条目一并移除
     const si = this.stack.findIndex((e) => e.slotId === slotId && e.itemName === target.text);
     if (si !== -1) this.stack.splice(si, 1);
+    this.bumpTasks();
     this.emit();
     return target;
   }
@@ -1935,6 +2066,7 @@ export class TimeStackCore {
     if (!slot) return { ok: false, err: "未找到方块" };
     this.snapshotUndoable(`删除方块「${slot.name}」`);
     for (const t of this.tasks) if (t.categoryId === slotId) t.categoryId = null;
+    this.bumpTasks();
     if (this.active?.slotId === slotId && this.active.taskId) {
       this.active.slotId = UNCATEGORIZED_ID;
       this.active.slotName = UNCATEGORIZED_NAME;
@@ -2089,6 +2221,7 @@ export class TimeStackCore {
     const slot = this.getSlot(slotId);
     if (!slot) return;
     slot.index = Math.max(0, Math.min(idx, this.visibleItems(slot).length - 1));
+    this.localOnly = true;
     this.emit();
   }
 
@@ -2101,6 +2234,7 @@ export class TimeStackCore {
       const name = t.categoryId ? oldName.get(t.categoryId) : undefined;
       t.categoryId = name && newByName.has(name) ? newByName.get(name)! : null;
     }
+    this.bumpTasks();
     // 尽量保住正在进行的计时：新方块里若有同名子项则接力，否则才落盘
     if (this.active) {
       if (this.active.taskId) {
@@ -2236,6 +2370,7 @@ export class TimeStackCore {
     this.active.startMs -= plan.effectiveMin * MIN;
     if (plan.prev && plan.borrowMin > 0) {
       plan.prev.endMs = Math.max(plan.prev.startMs + MIN, this.active.startMs);
+      this.bumpSegments([plan.prev.id]);
       const entry = this.stack.find((e) => e.sessionId === plan.prev!.sessionId);
       if (entry) entry.accumulatedMs = Math.max(MIN, entry.accumulatedMs - plan.borrowMin * MIN);
     }
@@ -2248,6 +2383,7 @@ export class TimeStackCore {
     if (!rec || minutes <= 0) return null;
     this.snapshotUndoable("扣减结束时间");
     rec.endMs = Math.max(rec.startMs + MIN, rec.endMs - minutes * MIN);
+    this.bumpSegments([rec.id]);
     this.emit();
     return rec;
   }
@@ -2275,6 +2411,7 @@ export class TimeStackCore {
       if (end > next.startMs) next.startMs = end;
     }
     rec.endMs = end;
+    this.bumpSegments(next ? [rec.id, next.id] : [rec.id]);
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
     return rec;
@@ -2309,6 +2446,7 @@ export class TimeStackCore {
       noteAt: input.note?.trim() ? input.noteAt ?? this.now() : undefined,
     };
     this.segments.push(rec);
+    this.bumpSegments([rec.id]);
     this.resolveOverlaps(rec);
     this.segments.sort((a, b) => a.startMs - b.startMs);
     this.emit();
@@ -2322,26 +2460,35 @@ export class TimeStackCore {
    */
   private resolveOverlaps(rec: Segment) {
     const kept: Segment[] = [];
+    // rec 自身可能刚改过时间；被裁 / 被删 / 被拆的片段也要标记，存盘时只发这些
+    const touched = [rec.id];
     for (const r of this.segments) {
       if (r === rec || r.endMs <= rec.startMs || r.startMs >= rec.endMs) {
         kept.push(r);
       } else if (r.startMs >= rec.startMs && r.endMs <= rec.endMs) {
         // 完全被覆盖 → 删除
+        touched.push(r.id);
       } else if (r.startMs < rec.startMs && r.endMs > rec.endMs) {
         // 跨覆盖 → 一分为二，session 保持
-        kept.push({ ...r, id: uid("R"), endMs: rec.startMs });
-        kept.push({ ...r, id: uid("R"), startMs: rec.endMs });
+        touched.push(r.id);
+        const a: Segment = { ...r, id: uid("R"), endMs: rec.startMs };
+        const b: Segment = { ...r, id: uid("R"), startMs: rec.endMs };
+        kept.push(a, b);
+        touched.push(a.id, b.id);
       } else if (r.startMs < rec.startMs) {
+        touched.push(r.id);
         kept.push({ ...r, endMs: rec.startMs });
       } else {
+        touched.push(r.id);
         kept.push({ ...r, startMs: rec.endMs });
       }
     }
     this.segments = kept;
+    this.bumpSegments(touched);
     // 正在计时的任务命中区间：在边界断开，计时不断
     if (this.active && this.active.startMs < rec.endMs && this.now() > rec.startMs) {
       if (this.active.startMs < rec.startMs) {
-        this.segments.push({
+        const head: Segment = {
           id: uid("R"),
           startMs: this.active.startMs,
           endMs: rec.startMs,
@@ -2351,7 +2498,9 @@ export class TimeStackCore {
           sessionId: this.active.sessionId,
           note: this.active.note,
           noteAt: this.active.noteAt,
-        });
+        };
+        this.segments.push(head);
+        this.bumpSegments([head.id]);
         this.active.accumulatedMs += rec.startMs - this.active.startMs;
       }
       this.active.startMs = rec.endMs;
@@ -2418,6 +2567,7 @@ export class TimeStackCore {
       }
     }
     this.segments = kept;
+    this.bumpSegments();
     this.active.startMs = next;
     this.recalcAccumulated();
     this.emit();
@@ -2475,6 +2625,8 @@ export class TimeStackCore {
     this.snapshotUndoable("修改备注");
     rec.note = clean;
     this.stampNoteAt(rec);
+    // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘；普通片段标记自身
+    this.bumpSegments(segId === "ACTIVE" ? [] : [segId]);
     this.emit();
   }
 
@@ -2487,6 +2639,8 @@ export class TimeStackCore {
     if (attachments.length) rec.attachments = attachments;
     else delete rec.attachments;
     this.stampNoteAt(rec);
+    // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘；普通片段标记自身
+    this.bumpSegments(segId === "ACTIVE" ? [] : [segId]);
     this.emit();
   }
 
@@ -2498,11 +2652,13 @@ export class TimeStackCore {
     if (segId === "ACTIVE" && this.active) {
       this.active.note = join(this.active.note);
       this.stampNoteAt(this.active);
+      this.bumpSegments([]);
     } else {
       const rec = this.segments.find((r) => r.id === segId);
       if (rec) {
         rec.note = join(rec.note);
         this.stampNoteAt(rec);
+        this.bumpSegments([rec.id]);
       }
     }
     this.emit();
@@ -2511,6 +2667,7 @@ export class TimeStackCore {
   deleteSegment(segId: string) {
     if (this.segments.some((r) => r.id === segId)) this.snapshotUndoable("删除记录");
     this.segments = this.segments.filter((r) => r.id !== segId);
+    this.bumpSegments([]);
     this.emit();
   }
 
@@ -2530,6 +2687,7 @@ export class TimeStackCore {
       }
     }
     this.segments = kept;
+    this.bumpSegments();
     for (const e of this.stack) {
       e.accumulatedMs = this.segments
         .filter((r) => r.sessionId === e.sessionId)
@@ -2543,6 +2701,7 @@ export class TimeStackCore {
     this.active = null;
     this.stack = [];
     this.segments = [];
+    this.bumpSegments();
     this.emit();
   }
 
@@ -2671,6 +2830,7 @@ export class TimeStackCore {
       createdAt: this.now(),
     };
     this.alarms.push(alarm);
+    this.bumpAlarms();
     this.emit();
     return alarm;
   }
@@ -2724,6 +2884,7 @@ export class TimeStackCore {
         delete a.snoozeUntil;
       }
     }
+    this.bumpAlarms();
     this.emit();
     return a;
   }
@@ -2732,6 +2893,7 @@ export class TimeStackCore {
     const before = this.alarms.length;
     this.alarms = this.alarms.filter((a) => a.id !== id);
     if (this.alarms.length === before) return false;
+    this.bumpAlarms();
     this.emit();
     return true;
   }
@@ -2770,7 +2932,10 @@ export class TimeStackCore {
       if (a.repeat.kind === "once") a.enabled = false;
       fired.push(a);
     }
-    if (fired.length) this.emit();
+    if (fired.length) {
+      this.bumpAlarms();
+      this.emit();
+    }
     return fired;
   }
 
@@ -2789,6 +2954,7 @@ export class TimeStackCore {
     delete a.lastFiredDate;
     delete a.pendingAt;
     delete a.snoozeUntil;
+    this.bumpAlarms();
     this.emit();
     return a;
   }
@@ -2800,7 +2966,10 @@ export class TimeStackCore {
     const had = a.pendingAt != null || a.snoozeUntil != null;
     delete a.pendingAt;
     delete a.snoozeUntil;
-    if (had) this.emit();
+    if (had) {
+      this.bumpAlarms();
+      this.emit();
+    }
     return true;
   }
 
@@ -2811,6 +2980,7 @@ export class TimeStackCore {
     if (!Number.isFinite(minutes) || minutes <= 0) return null;
     delete a.pendingAt;
     a.snoozeUntil = nowMs + Math.round(minutes) * 60_000;
+    this.bumpAlarms();
     this.emit();
     return a;
   }

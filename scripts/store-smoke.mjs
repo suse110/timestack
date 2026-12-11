@@ -198,5 +198,46 @@ await sleep(250);
 check("连续初始化两次也不会写库", loads === 4 && saves === savesBefore2 && dbRev === 6, `loads=${loads} saves=${saves}`);
 delete globalThis.window.__TAURI_INTERNALS__;
 
+// 增量 segments：localStorage 模式只会收到变脏的片段，存档时必须与旧档合并
+{
+  const incKey = "timestack.snapshot.v1.inc";
+  const now = Date.now();
+  const base = m.emptySnapshot();
+  const slot = base.slots[0];
+  const segA = {
+    id: "SEG_A",
+    startMs: now - 120 * 60_000,
+    endMs: now - 60 * 60_000,
+    slotId: slot.id,
+    slotName: slot.name,
+    itemName: "旧片段",
+    sessionId: "S_INC",
+    note: "",
+  };
+  base.segments = [segA];
+  ls.set(incKey, JSON.stringify(base));
+  await m.initStore("inc");
+  check("增量测试：读到了旧片段", m.core.segments.length === 1 && m.core.segments[0].id === "SEG_A");
+  const inc = m.core.insertSegment({
+    startMs: now - 90 * 60_000,
+    endMs: now - 30 * 60_000,
+    slotId: slot.id,
+    itemName: "增量补录",
+  });
+  const dirtyIds = (m.core.getDirtySegments() ?? []).map((s) => s.id);
+  check("增量测试：只标脏新片段与被裁旧片段", dirtyIds.length === 2 && dirtyIds.includes("SEG_A") && dirtyIds.includes(inc.id));
+  const eInc = await m.persistNow();
+  const savedInc = JSON.parse(ls.get(incKey) || "null");
+  check(
+    "增量测试：存档合并旧片段且不丢数据",
+    eInc === null && savedInc.segments.length === 2 && savedInc.segments.some((s) => s.id === "SEG_A" && s.endMs === now - 90 * 60_000),
+    `segments=${savedInc?.segments?.length}`,
+  );
+  m.core.deleteSegment(inc.id);
+  await m.persistNow();
+  const savedAfterDelete = JSON.parse(ls.get(incKey) || "null");
+  check("增量测试：删除后旧档同步删掉", savedAfterDelete.segments.length === 1 && savedAfterDelete.segments[0].id === "SEG_A");
+}
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

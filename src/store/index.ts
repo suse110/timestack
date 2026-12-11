@@ -33,6 +33,9 @@ export interface DbRecovered {
 const LS_KEY = "timestack.snapshot.v1";
 /** 攒批写库的时间：越短，异常退出时丢得越少 */
 const PERSIST_DEBOUNCE_MS = 100;
+/** 只改了方块滚轮位置 / 挂起栈这类非 segments 数据时，用长防抖，
+ *  避免每 100ms 就把 10w 条 segments 序列化一遍堵主线程 */
+const PERSIST_IDLE_DEBOUNCE_MS = 3000;
 /** 后端拒绝「基于旧版本」的保存时，错误信息带这个前缀 */
 const STALE_PREFIX = "STALE:";
 
@@ -58,7 +61,23 @@ class LocalStorageRepo implements Repo {
       return { snapshot: null, rev: null };
     }
   }
-  async save(snapshot: Snapshot): Promise<number | null> {
+  async save(snapshot: Snapshot, deletedSegmentIds: string[] = []): Promise<number | null> {
+    // tasks / alarms / segments 可能被增量机制省略：从上次存档里补回来，避免丢数据
+    let prev: Snapshot | null = null;
+    try {
+      prev = JSON.parse(localStorage.getItem(this.key) || "null") as Snapshot | null;
+    } catch {
+      /* 旧档读不出就不补，至少别让 save 抛错 */
+    }
+    if (prev) {
+      if (snapshot.tasks === undefined) snapshot.tasks = prev.tasks;
+      if (snapshot.alarms === undefined) snapshot.alarms = prev.alarms;
+      // segments 增量：旧档打底，用这次的片段覆盖，再删掉明确删除的 id
+      const byId = new Map((prev.segments ?? []).map((s) => [s.id, s] as const));
+      for (const seg of snapshot.segments) byId.set(seg.id, seg);
+      for (const id of deletedSegmentIds) byId.delete(id);
+      snapshot.segments = [...byId.values()].sort((a, b) => a.startMs - b.startMs);
+    }
     localStorage.setItem(this.key, JSON.stringify(snapshot));
     return null;
   }
@@ -105,6 +124,15 @@ export const core = new TimeStackCore();
 let repo: Repo = new MemoryRepo();
 let knownSegmentIds = new Set<string>();
 let saveTimer: number | undefined;
+/** 上次成功写库时的 segmentsEpoch；用来判断这次保存是不是只改了非 segments 数据 */
+let lastSavedSegmentsEpoch = 0;
+let lastSavedTasksEpoch = 0;
+let lastSavedAlarmsEpoch = 0;
+/** 上次成功写库时的 active/stack 内容签名：计时开始/改名/备注这类改动也要及时落盘 */
+let lastSavedRuntimeSig = "";
+function runtimeSig(s: Pick<Snapshot, "active" | "stack">): string {
+  return JSON.stringify([s.active, s.stack]);
+}
 let lastError: string | null = null;
 /** 演示模式：只写内存，绝不把演示数据落进真实账号库 */
 let demoMode = false;
@@ -221,6 +249,10 @@ export async function initStore(
     subscribed = true;
   }
   loaded = true;
+  lastSavedSegmentsEpoch = core.segmentsEpoch;
+  lastSavedTasksEpoch = core.tasksEpoch;
+  lastSavedAlarmsEpoch = core.alarmsEpoch;
+  lastSavedRuntimeSig = runtimeSig(core);
   return {
     mode: demo ? "demo" : repo instanceof TauriRepo ? "tauri" : "localStorage",
     // 启动自愈修了什么（重复/无效片段、失效挂起、异常时间），让 UI 提示一句
@@ -232,7 +264,14 @@ export async function initStore(
 function schedulePersist() {
   if (demoMode || !loaded || stale) return;
   if (saveTimer !== undefined) return;
-  saveTimer = window.setTimeout(() => void persistNow(), PERSIST_DEBOUNCE_MS);
+  // segments / tasks / alarms / 当前计时与挂起栈都没变（只是滚了滚轮 / 切了子项）→ 长防抖
+  const dataChanged =
+    core.segmentsEpoch !== lastSavedSegmentsEpoch ||
+    core.tasksEpoch !== lastSavedTasksEpoch ||
+    core.alarmsEpoch !== lastSavedAlarmsEpoch ||
+    runtimeSig(core) !== lastSavedRuntimeSig;
+  const delay = dataChanged ? PERSIST_DEBOUNCE_MS : PERSIST_IDLE_DEBOUNCE_MS;
+  saveTimer = window.setTimeout(() => void persistNow(), delay);
 }
 
 async function writeOnce(force: boolean): Promise<string | null> {
@@ -240,15 +279,41 @@ async function writeOnce(force: boolean): Promise<string | null> {
   // 库已被别处改过：不硬写，等用户重新载入（恢复备份是故意覆盖，不受此限）
   if (stale && !force) return lastError;
   const snapshot = core.toSnapshot();
-  const current = new Set(snapshot.segments.map((s) => s.id));
-  const deleted = [...knownSegmentIds].filter((id) => !current.has(id));
+  const runtimeSignature = runtimeSig(snapshot);
+  // 记下这次快照对应的版本：写库期间可能又有新改动，不能把它们当成已保存
+  const segEpochAtSave = core.segmentsEpoch;
+  const tasksEpochAtSave = core.tasksEpoch;
+  const alarmsEpochAtSave = core.alarmsEpoch;
+  const allIds = new Set(snapshot.segments.map((s) => s.id));
+  const deleted = [...knownSegmentIds].filter((id) => !allIds.has(id));
+  // 增量：只发变脏的 segments；null 表示全量重发（load / 大范围编辑后第一次存盘）
+  const dirty = core.getDirtySegments();
+  if (dirty !== null) snapshot.segments = dirty;
+  // TODO: Rust 重编（sync_table 收到 None 跳过整表）后取消注释，进一步省 IPC
+  // if (tasksEpochAtSave === lastSavedTasksEpoch) delete snapshot.tasks;
+  // if (alarmsEpochAtSave === lastSavedAlarmsEpoch) delete snapshot.alarms;
   try {
     const rev = await repo.save(snapshot, deleted, force, baseRev);
     // 只有写成功才推进基线：失败时删除清单留给下一次重试
-    knownSegmentIds = current;
+    knownSegmentIds = allIds;
     baseRev = rev ?? baseRev;
+    lastSavedSegmentsEpoch = segEpochAtSave;
+    lastSavedTasksEpoch = tasksEpochAtSave;
+    lastSavedAlarmsEpoch = alarmsEpochAtSave;
+    lastSavedRuntimeSig = runtimeSignature;
+    // 写库期间 segments 没再变才清脏标记；否则保留，下一轮补发
+    if (core.segmentsEpoch === segEpochAtSave) core.clearDirtySegments();
     stale = false;
     setError(null);
+    // 写库期间又有新改动：立刻安排下一轮（此时旧的防抖计时器可能已被 persistNow 清掉）
+    if (
+      core.segmentsEpoch !== segEpochAtSave ||
+      core.tasksEpoch !== tasksEpochAtSave ||
+      core.alarmsEpoch !== alarmsEpochAtSave ||
+      runtimeSig(core) !== runtimeSignature
+    ) {
+      schedulePersist();
+    }
     return null;
   } catch (e) {
     const raw = errText(e);

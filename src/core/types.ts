@@ -214,7 +214,7 @@ export interface FocusSession {
 
 export interface Snapshot {
   slots: Slot[];
-  tasks: Task[];
+  tasks?: Task[];
   alarms?: Alarm[];
   active: ActiveTask | null;
   stack: StackEntry[];

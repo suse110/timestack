@@ -1359,5 +1359,68 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
   );
 }
 
+// 31. 增量落盘：只标记真正变化的片段
+{
+  let clock31 = new Date(2026, 11, 12, 9, 0).getTime();
+  const c31 = new m.TimeStackCore(() => clock31);
+  c31.load(m.emptySnapshot());
+  check("载入后没有待发片段", c31.getDirtySegments() !== null && c31.getDirtySegments().length === 0);
+  c31.segments.push({
+    id: "A",
+    startMs: clock31 - 60 * MIN,
+    endMs: clock31 - 30 * MIN,
+    slotId: "dev",
+    slotName: "核心研发",
+    itemName: "已有片段",
+    sessionId: "S31",
+    note: "",
+  });
+  c31.clearDirtySegments();
+  check("清脏后没有待发片段", c31.getDirtySegments().length === 0);
+  const inserted = c31.insertSegment({
+    startMs: clock31 - 45 * MIN,
+    endMs: clock31 - 15 * MIN,
+    slotId: "dev",
+    itemName: "补录",
+  });
+  const dirtyIds = (c31.getDirtySegments() ?? []).map((s) => s.id);
+  check("补录标记自身与被裁片段", !!inserted && dirtyIds.includes(inserted.id) && dirtyIds.includes("A"));
+  c31.deleteSegment(inserted.id);
+  const afterDelete = c31.getDirtySegments();
+  check("删除片段不重发整表（靠 deleted 清单）", afterDelete !== null && !afterDelete.some((s) => s.id === inserted.id));
+  check("撤销后要求全量重发", c31.undo() !== null && c31.getDirtySegments() === null);
+  c31.clearDirtySegments();
+  c31.setNote("A", "增量备注");
+  const noteDirty = c31.getDirtySegments() ?? [];
+  check("改备注只标记该片段", noteDirty.length === 1 && noteDirty[0].id === "A");
+  c31.tap("study");
+  c31.clearDirtySegments();
+  c31.setNote("ACTIVE", "当前段备注");
+  const activeDirty = c31.getDirtySegments();
+  check("改当前计时备注触发及时存盘", activeDirty !== null && activeDirty.length === 0 && c31.active.note === "当前段备注");
+}
+
+// 32. 补时从上一段划时间：被划走的片段也要标脏
+{
+  const clock32 = new Date(2026, 11, 12, 10, 0).getTime();
+  const c32 = new m.TimeStackCore(() => clock32);
+  c32.load(m.emptySnapshot());
+  c32.segments.push({
+    id: "P",
+    startMs: clock32 - 5 * MIN,
+    endMs: clock32,
+    slotId: "dev",
+    slotName: "核心研发",
+    itemName: "上一段",
+    sessionId: "S32",
+    note: "",
+  });
+  c32.tap("dev");
+  c32.clearDirtySegments();
+  const bf = c32.applyBackfill(3, false);
+  const bfDirty = c32.getDirtySegments() ?? [];
+  check("补时划走上一条的时间会标脏", !!bf && bf.borrowMin === 3 && bfDirty.some((s) => s.id === "P"));
+}
+
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);
