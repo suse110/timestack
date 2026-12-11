@@ -33,3 +33,14 @@ Thumbs.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# 压测用的演示数据（体积大，用 scripts/demo-data.mjs 现生成）
+demo-data/
+
+# 本机调试 / 恢复产物（不进仓库）
+.trae/
+recovered/
+session-*.json
+scripts/_patch-*.mjs
+scripts/cdp-*.mjs
+scripts/probe-window*.ps1
