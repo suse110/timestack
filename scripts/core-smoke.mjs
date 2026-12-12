@@ -82,7 +82,7 @@ c.discardActive(); c.stack = []; c.active = null;
 
 // 5. 空白补时：前面有空档，默认只吃空白
 c.segments = []; c.stack = []; c.active = null;
-c.segments.push({ id: "A", startMs: clock - 60 * MIN, endMs: clock - 40 * MIN, slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S1", note: "" });
+c.seedSegments([{ id: "A", startMs: clock - 60 * MIN, endMs: clock - 40 * MIN, slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S1", note: "" }]);
 c.tap("study"); adv(10); // 距上一条结束有 40m 空白
 const p2 = c.analyzeBackfill(20);
 check("空白充足只填空白", p2.mode === "fill_gap" && p2.borrowMin === 0);
@@ -300,14 +300,16 @@ cs.load(m.emptySnapshot());
 const segS1 = cs.insertSegment({ startMs: clock - 60 * MIN, endMs: clock - 30 * MIN, slotId: "dev", itemName: "甲" });
 const segS2 = cs.insertSegment({ startMs: clock - 30 * MIN, endMs: clock, slotId: "study", itemName: "乙" });
 const endS1 = cs.setEnd(segS1.id, clock - 10 * MIN);
+const segS2Now = cs.segments.find((r) => r.id === segS2.id);
 check(
   "拖动结束时间：相邻段变短且不重叠",
-  endS1.endMs === clock - 10 * MIN && segS2.startMs === clock - 10 * MIN && segS2.endMs === clock,
+  endS1.endMs === clock - 10 * MIN && segS2Now.startMs === clock - 10 * MIN && segS2Now.endMs === clock,
 );
 const capS1 = cs.setEnd(segS1.id, clock + 30 * MIN);
+const segS2Cap = cs.segments.find((r) => r.id === segS2.id);
 check(
   "最多长到相邻段结束前 1 分钟",
-  capS1.endMs === clock - MIN && segS2.startMs === clock - MIN && segS2.endMs - segS2.startMs === MIN,
+  capS1.endMs === clock - MIN && segS2Cap.startMs === clock - MIN && segS2Cap.endMs - segS2Cap.startMs === MIN,
 );
 check(
   "所有片段仍按起点有序且不重叠",
@@ -803,7 +805,7 @@ c27.tapTask(t27.id);
 adv(40);
 c27.markTaskDone(t27.id);
 check("完成时冻结实际耗时", t27.done && t27.actualMs === 40 * MIN);
-c27.segments.push({ id: "R27", startMs: clock, endMs: clock + 10 * MIN, slotId: "dev", slotName: "核心研发", itemName: "冻结时长", sessionId: "S27", note: "", taskId: t27.id });
+c27.seedSegments(c27.segments.concat([{ id: "R27", startMs: clock, endMs: clock + 10 * MIN, slotId: "dev", slotName: "核心研发", itemName: "冻结时长", sessionId: "S27", note: "", taskId: t27.id }]));
 check("冻结值不被后续片段改写", c27.taskSpentMs(t27) === 40 * MIN);
 
 // 28. 计划 vs 实际汇总：完成数、超时、估时偏差
@@ -1365,7 +1367,8 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
   const c31 = new m.TimeStackCore(() => clock31);
   c31.load(m.emptySnapshot());
   check("载入后没有待发片段", c31.getDirtySegments() !== null && c31.getDirtySegments().length === 0);
-  c31.segments.push({
+  c31.seedSegments([
+    {
     id: "A",
     startMs: clock31 - 60 * MIN,
     endMs: clock31 - 30 * MIN,
@@ -1374,7 +1377,8 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
     itemName: "已有片段",
     sessionId: "S31",
     note: "",
-  });
+    },
+  ]);
   c31.clearDirtySegments();
   check("清脏后没有待发片段", c31.getDirtySegments().length === 0);
   const inserted = c31.insertSegment({
@@ -1405,7 +1409,8 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
   const clock32 = new Date(2026, 11, 12, 10, 0).getTime();
   const c32 = new m.TimeStackCore(() => clock32);
   c32.load(m.emptySnapshot());
-  c32.segments.push({
+  c32.seedSegments([
+    {
     id: "P",
     startMs: clock32 - 5 * MIN,
     endMs: clock32,
@@ -1414,7 +1419,8 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
     itemName: "上一段",
     sessionId: "S32",
     note: "",
-  });
+    },
+  ]);
   c32.tap("dev");
   c32.clearDirtySegments();
   const bf = c32.applyBackfill(3, false);

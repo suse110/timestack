@@ -88,6 +88,33 @@ export class TimeStackCore {
   /** 变脏的 segment id：存盘时只发这些，不再每次重写 10w 条。undefined 表示全部重发（load/大范围编辑）。 */
   private dirtySegmentIds: Set<string> | null = new Set();
 
+  /** id → 当前对象：O(1) 查找，取代对 10 万条数组的线性扫描（最近片段在尾部，正向 find 最坏 ~17ms） */
+  private segIndex = new Map<string, Segment>();
+
+  private rebuildSegIndex() {
+    this.segIndex = new Map<string, Segment>();
+    for (const s of this.segments) this.segIndex.set(s.id, s);
+  }
+
+  /**
+   * 全表替换的唯一入口：冻结新数组 + 重建 id 索引 + 登记已净化。
+   * 调用方随后各自 bumpSegments 维护脏标记语义。
+   */
+  private replaceSegments(arr: Segment[]) {
+    Object.freeze(arr);
+    this.segments = arr;
+    this.rebuildSegIndex();
+    this.sanitizedSegArrays.add(arr);
+  }
+
+  /** 按 id 取片段：走索引，O(1)。找不到返回 undefined。 */
+  private findSegment(id: string): Segment | undefined {
+    return this.segIndex.get(id);
+  }
+
+  /** 已通过自愈（有序、无重复、字段合法）的 segments 数组：undo 恢复时直接共享，跳过全量扫描 */
+  private sanitizedSegArrays = new WeakSet<Segment[]>();
+
   private bumpSegments(ids?: string[]) {
     this.segmentsEpoch++;
     if (ids === undefined) {
@@ -95,6 +122,78 @@ export class TimeStackCore {
     } else if (this.dirtySegmentIds) {
       for (const id of ids) this.dirtySegmentIds.add(id);
     }
+    // 维持不变量：this.segments 永远冻结（元素在创建/加载时已各自冻结）。
+    // Object.freeze 对数组本身是 O(1)，10 万条无成本。
+    Object.freeze(this.segments);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 片段 COW（写时复制）基建                                           */
+  /*                                                                   */
+  /* 不变量：this.segments 与其中每个元素永远冻结。所有修改都必须走下面  */
+  /* 的 helper 生成新数组/新对象；任何绕过它们的原地写（push/sort/改字段）*/
+  /* 都会在 strict mode 下当场抛错，而不是静默污染 undo 快照。           */
+  /* 这是 undo 检查点能按引用共享 segments（免去 10 万条全量序列化）的前提。*/
+  /* ---------------------------------------------------------------- */
+
+  /** 生成一个片段的修改副本：patch 里值为 undefined 的字段会被真正删除（与 delete 语义一致） */
+  private segCopy(r: Segment, patch: Partial<Segment>): Segment {
+    const next = { ...r } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) delete next[k];
+      else next[k] = v;
+    }
+    return Object.freeze(next) as unknown as Segment;
+  }
+
+  /** 替换单个片段（COW）：fork 一次数组，替换目标元素；返回替换后的新对象 */
+  private patchSegment(id: string, patch: Partial<Segment>): Segment | null {
+    return this.patchSegments([{ id, patch }]).get(id) ?? null;
+  }
+
+  /** 批量替换片段（COW）：一次 fork 数组；map 途中就地捕获结果，不二次扫描；返回 id → 新对象 */
+  private patchSegments(patches: { id: string; patch: Partial<Segment> }[]): Map<string, Segment> {
+    if (!patches.length) return new Map();
+    const byId = new Map(patches.map((p) => [p.id, p.patch]));
+    const out = new Map<string, Segment>();
+    const arr = this.segments.map((r) => {
+      const patch = byId.get(r.id);
+      if (!patch) return r;
+      const next = this.segCopy(r, patch);
+      out.set(r.id, next);
+      return next;
+    });
+    this.segments = arr;
+    Object.freeze(arr);
+    this.sanitizedSegArrays.add(arr);
+    for (const [id, next] of out) this.segIndex.set(id, next);
+    this.bumpSegments(patches.map((p) => p.id));
+    return out;
+  }
+
+  /** 追加片段（COW）：元素就地冻结后挂到新数组上，并登记 id 索引 */
+  private appendSegments(recs: Segment[]) {
+    if (!recs.length) return;
+    for (const r of recs) if (!Object.isFrozen(r)) Object.freeze(r);
+    this.segments = this.segments.concat(recs);
+    this.sanitizedSegArrays.add(this.segments);
+    for (const r of recs) this.segIndex.set(r.id, r);
+    this.bumpSegments(recs.map((r) => r.id));
+  }
+
+  /** 原地排序的 COW 替代：元素引用不变，只换数组；不改内容，不动脏标记 */
+  private sortSegments() {
+    const arr = this.segments.slice().sort((a, b) => a.startMs - b.startMs);
+    Object.freeze(arr);
+    this.segments = arr;
+    this.sanitizedSegArrays.add(arr);
+  }
+
+  /** 测试 / 导入场景：整表替换片段（内部走冻结 + 排序 + 索引重建，维持 COW 不变量；不供 UI 调用） */
+  seedSegments(recs: Segment[]) {
+    this.replaceSegments(recs.map((r) => (Object.isFrozen(r) ? r : Object.freeze({ ...r }))));
+    this.sortSegments();
+    this.bumpSegments();
   }
 
   /** 取出需要存盘的 segments（增量），不清空脏标记。返回 null 表示全部重发。 */
@@ -355,11 +454,29 @@ export class TimeStackCore {
       }
     }
 
-    // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分
+    // 自愈 1：片段层——丢弃无效/重复片段，重叠时保留早段、裁掉晚段的重叠部分。
+    // COW：需要修正的片段生成新对象（原对象可能被 undo 快照按引用共享），其余原样保留。
+    // 快路径：数组已净化过（undo 恢复共享引用），直接跳过 10 万条扫描。
+    const alreadySanitized = this.sanitizedSegArrays.has(this.segments);
+    let ordered = this.segments;
+    if (!alreadySanitized) {
+      let sorted = true;
+      for (let i = 1; i < ordered.length; i++) {
+        if (ordered[i - 1].startMs > ordered[i].startMs) {
+          sorted = false;
+          break;
+        }
+      }
+      if (!sorted) ordered = ordered.slice().sort((a, b) => a.startMs - b.startMs);
+    }
     const seen = new Set<string>();
     const segs: Segment[] = [];
     let segsChanged = false;
-    for (const r of this.segments.slice().sort((a, b) => a.startMs - b.startMs)) {
+    for (const r of ordered) {
+      if (alreadySanitized) {
+        segs.push(r);
+        continue;
+      }
       if (typeof r?.startMs !== "number" || typeof r?.endMs !== "number" || r.endMs <= r.startMs) {
         notes.push(`丢弃无效片段「${r?.itemName ?? "?"}」`);
         segsChanged = true;
@@ -371,27 +488,31 @@ export class TimeStackCore {
         continue;
       }
       seen.add(r.id);
-      if (r.noteAt !== undefined && (!Number.isFinite(r.noteAt) || r.noteAt <= 0)) {
-        delete r.noteAt;
+      let cur = r;
+      if (cur.noteAt !== undefined && (!Number.isFinite(cur.noteAt) || cur.noteAt <= 0)) {
+        cur = this.segCopy(cur, { noteAt: undefined });
         segsChanged = true;
-      } else if (typeof r.noteAt === "number" && r.noteAt !== Math.round(r.noteAt)) {
-        r.noteAt = Math.round(r.noteAt);
+      } else if (typeof cur.noteAt === "number" && cur.noteAt !== Math.round(cur.noteAt)) {
+        cur = this.segCopy(cur, { noteAt: Math.round(cur.noteAt) });
         segsChanged = true;
       }
       const prev = segs[segs.length - 1];
-      if (prev && r.startMs < prev.endMs) {
-        if (r.endMs <= prev.endMs) {
-          notes.push(`移除被覆盖的片段「${r.itemName}」`);
+      if (prev && cur.startMs < prev.endMs) {
+        if (cur.endMs <= prev.endMs) {
+          notes.push(`移除被覆盖的片段「${cur.itemName}」`);
           segsChanged = true;
           continue;
         }
-        r.startMs = prev.endMs;
-        notes.push(`裁剪重叠片段「${r.itemName}」`);
+        cur = this.segCopy(cur, { startMs: prev.endMs });
+        notes.push(`裁剪重叠片段「${cur.itemName}」`);
         segsChanged = true;
       }
-      segs.push(r);
+      segs.push(cur);
     }
-    this.segments = segs;
+    // 从库里新读出的对象在此冻结（undo 按引用共享的前提）；冻结已冻结对象是无操作，无需逐个 isFrozen
+    for (const s of segs) if (!alreadySanitized) Object.freeze(s);
+    this.replaceSegments(segs);
+    this.sanitizedSegArrays.add(segs);
     // 自愈真的改了片段才要求全量重发；没改就保持「无需重发」，避免启动后第一次存盘又传 10w 条
     this.bumpSegments(segsChanged ? undefined : []);
 
@@ -451,8 +572,20 @@ export class TimeStackCore {
 
   /** 破坏性操作前调用：记快照，8 秒内可 undo() */
   private snapshotUndoable(label: string) {
-    // toSnapshot 返回的是活引用；这里必须深拷贝，否则后续 in-place 修改会把快照一起改掉
-    const snap = JSON.parse(JSON.stringify(this.toSnapshot())) as ReturnType<TimeStackCore["toSnapshot"]>;
+    // segments 走结构共享：数组与元素均已冻结（见 COW 基建），undo 前不可能被原地改写。
+    // 其余实体量小（当前量级 <10ms），深拷贝保证后续 in-place 修改不影响快照。
+    // 10 万段全量 JSON 序列化的做法已在 2026-12 移除（每次交互 64–106ms + 250MB Heap 峰值）。
+    const snap: Snapshot = {
+      slots: JSON.parse(JSON.stringify(this.slots)),
+      tasks: JSON.parse(JSON.stringify(this.tasks)),
+      alarms: JSON.parse(JSON.stringify(this.alarms)),
+      active: this.active ? { ...this.active } : null,
+      stack: JSON.parse(JSON.stringify(this.stack)),
+      segments: this.segments,
+      sessionSeq: this.sessionSeq,
+      focus: this.focus ? { ...this.focus } : null,
+      focusSessions: this.focusSessions.map((f) => ({ ...f })),
+    };
     this.undoState = { snap, label, at: this.now() };
   }
 
@@ -1508,9 +1641,8 @@ export class TimeStackCore {
       attachments: this.active.attachments,
       taskId: this.active.taskId,
     };
-    this.segments.push(rec);
-    this.bumpSegments([rec.id]);
-    this.segments.sort((a, b) => a.startMs - b.startMs);
+    this.appendSegments([rec]);
+    this.sortSegments();
     this.active = null;
     return rec;
   }
@@ -1789,8 +1921,7 @@ export class TimeStackCore {
         note: this.active.note,
         noteAt: this.active.noteAt,
       };
-      this.segments.push(finished);
-      this.bumpSegments([finished.id]);
+      this.appendSegments([finished]);
       this.active.accumulatedMs += at - startMs;
     }
     this.active.startMs = resume;
@@ -2369,8 +2500,9 @@ export class TimeStackCore {
     this.snapshotUndoable("补时");
     this.active.startMs -= plan.effectiveMin * MIN;
     if (plan.prev && plan.borrowMin > 0) {
-      plan.prev.endMs = Math.max(plan.prev.startMs + MIN, this.active.startMs);
-      this.bumpSegments([plan.prev.id]);
+      this.patchSegment(plan.prev.id, {
+        endMs: Math.max(plan.prev.startMs + MIN, this.active.startMs),
+      });
       const entry = this.stack.find((e) => e.sessionId === plan.prev!.sessionId);
       if (entry) entry.accumulatedMs = Math.max(MIN, entry.accumulatedMs - plan.borrowMin * MIN);
     }
@@ -2379,13 +2511,14 @@ export class TimeStackCore {
   }
 
   rollbackEnd(segId: string, minutes: number): Segment | null {
-    const rec = this.segments.find((r) => r.id === segId);
+    const rec = this.findSegment(segId);
     if (!rec || minutes <= 0) return null;
     this.snapshotUndoable("扣减结束时间");
-    rec.endMs = Math.max(rec.startMs + MIN, rec.endMs - minutes * MIN);
-    this.bumpSegments([rec.id]);
+    const next = this.patchSegment(rec.id, {
+      endMs: Math.max(rec.startMs + MIN, rec.endMs - minutes * MIN),
+    });
     this.emit();
-    return rec;
+    return next;
   }
 
   /**
@@ -2395,26 +2528,29 @@ export class TimeStackCore {
    * 拖动过程中传 recordUndo = false，只在第一帧记一次撤销快照。
    */
   setEnd(segId: string, endMs: number, recordUndo = true): Segment | null {
-    const rec = this.segments.find((r) => r.id === segId);
+    const rec = this.findSegment(segId);
     if (!rec) return null;
     if (recordUndo) this.snapshotUndoable("调整结束时间");
     let end = Math.max(rec.startMs + MIN, Math.round(endMs));
     if (this.active && this.active.startMs > rec.startMs) {
       end = Math.min(end, Math.max(rec.startMs + MIN, this.active.startMs));
     }
-    // 后面最近的一段：本段变长时推后它的起点（它少掉同样的时长）
-    const next = this.segments
-      .filter((r) => r !== rec && r.startMs > rec.startMs)
-      .sort((a, b) => a.startMs - b.startMs)[0];
+    // 后面最近的一段：本段变长时推后它的起点（它少掉同样的时长）——单遍扫描，不建中间数组
+    let next: Segment | null = null;
+    for (const r of this.segments) {
+      if (r.id !== rec.id && r.startMs > rec.startMs && (!next || r.startMs < next.startMs)) next = r;
+    }
+    const patches: { id: string; patch: Partial<Segment> }[] = [];
     if (next && end > next.startMs) {
       end = Math.min(end, Math.max(next.startMs, next.endMs - MIN));
-      if (end > next.startMs) next.startMs = end;
+      if (end > next.startMs) patches.push({ id: next.id, patch: { startMs: end } });
     }
-    rec.endMs = end;
-    this.bumpSegments(next ? [rec.id, next.id] : [rec.id]);
-    this.segments.sort((a, b) => a.startMs - b.startMs);
+    // 先完成对 end 的钳制，再记 rec 的补丁（rec.endMs 必须用钳制后的值）
+    patches.unshift({ id: rec.id, patch: { endMs: end } });
+    const patched = this.patchSegments(patches).get(rec.id) ?? null;
+    this.sortSegments();
     this.emit();
-    return rec;
+    return patched;
   }
 
   /**
@@ -2445,10 +2581,9 @@ export class TimeStackCore {
       note: input.note ?? "",
       noteAt: input.note?.trim() ? input.noteAt ?? this.now() : undefined,
     };
-    this.segments.push(rec);
-    this.bumpSegments([rec.id]);
+    this.appendSegments([rec]);
     this.resolveOverlaps(rec);
-    this.segments.sort((a, b) => a.startMs - b.startMs);
+    this.sortSegments();
     this.emit();
     return rec;
   }
@@ -2462,28 +2597,40 @@ export class TimeStackCore {
     const kept: Segment[] = [];
     // rec 自身可能刚改过时间；被裁 / 被删 / 被拆的片段也要标记，存盘时只发这些
     const touched = [rec.id];
+    const removedIds: string[] = [];
     for (const r of this.segments) {
       if (r === rec || r.endMs <= rec.startMs || r.startMs >= rec.endMs) {
         kept.push(r);
       } else if (r.startMs >= rec.startMs && r.endMs <= rec.endMs) {
         // 完全被覆盖 → 删除
         touched.push(r.id);
+        removedIds.push(r.id);
       } else if (r.startMs < rec.startMs && r.endMs > rec.endMs) {
         // 跨覆盖 → 一分为二，session 保持
         touched.push(r.id);
-        const a: Segment = { ...r, id: uid("R"), endMs: rec.startMs };
-        const b: Segment = { ...r, id: uid("R"), startMs: rec.endMs };
+        const a = this.segCopy(r, { id: uid("R"), endMs: rec.startMs });
+        const b = this.segCopy(r, { id: uid("R"), startMs: rec.endMs });
         kept.push(a, b);
         touched.push(a.id, b.id);
+        this.segIndex.delete(r.id);
+        this.segIndex.set(a.id, a);
+        this.segIndex.set(b.id, b);
       } else if (r.startMs < rec.startMs) {
         touched.push(r.id);
-        kept.push({ ...r, endMs: rec.startMs });
+        const next = this.segCopy(r, { endMs: rec.startMs });
+        kept.push(next);
+        this.segIndex.set(next.id, next);
       } else {
         touched.push(r.id);
-        kept.push({ ...r, startMs: rec.endMs });
+        const next = this.segCopy(r, { startMs: rec.endMs });
+        kept.push(next);
+        this.segIndex.set(next.id, next);
       }
     }
+    for (const id of removedIds) this.segIndex.delete(id);
+    Object.freeze(kept);
     this.segments = kept;
+    this.sanitizedSegArrays.add(kept);
     this.bumpSegments(touched);
     // 正在计时的任务命中区间：在边界断开，计时不断
     if (this.active && this.active.startMs < rec.endMs && this.now() > rec.startMs) {
@@ -2499,8 +2646,7 @@ export class TimeStackCore {
           note: this.active.note,
           noteAt: this.active.noteAt,
         };
-        this.segments.push(head);
-        this.bumpSegments([head.id]);
+        this.appendSegments([head]);
         this.active.accumulatedMs += rec.startMs - this.active.startMs;
       }
       this.active.startMs = rec.endMs;
@@ -2514,24 +2660,25 @@ export class TimeStackCore {
    * （新范围优先），8 秒内可撤销。时长不足一分钟时拒绝并返回 null。
    */
   updateSegment(segId: string, patch: { slotId?: string; itemName?: string; startMs?: number; endMs?: number }): Segment | null {
-    const rec = this.segments.find((r) => r.id === segId);
+    const rec = this.findSegment(segId);
     if (!rec) return null;
     const startMs = Math.max(0, patch.startMs ?? rec.startMs);
     // 结束时间不能晚于现在，避免凭空造出未来时长
     const endMs = Math.min(patch.endMs ?? rec.endMs, this.now());
     if (endMs - startMs < MIN) return null;
     this.snapshotUndoable("修改记录");
+    const segPatch: Partial<Segment> = { startMs, endMs };
     if (patch.slotId !== undefined) {
-      rec.slotId = patch.slotId;
-      rec.slotName = patch.slotId === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : this.getSlot(patch.slotId)?.name ?? "";
+      segPatch.slotId = patch.slotId;
+      segPatch.slotName = patch.slotId === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : this.getSlot(patch.slotId)?.name ?? "";
     }
-    if (patch.itemName !== undefined) rec.itemName = patch.itemName.trim() || rec.itemName;
-    rec.startMs = startMs;
-    rec.endMs = endMs;
-    this.resolveOverlaps(rec);
-    this.segments.sort((a, b) => a.startMs - b.startMs);
+    if (patch.itemName !== undefined) segPatch.itemName = patch.itemName.trim() || rec.itemName;
+    const next = this.patchSegment(rec.id, segPatch);
+    if (!next) return null;
+    this.resolveOverlaps(next);
+    this.sortSegments();
     this.emit();
-    return rec;
+    return next;
   }
 
   /** 同一 session 的累计时长按现存片段重算（编辑 / 收回时间后防止重复计时） */
@@ -2561,12 +2708,12 @@ export class TimeStackCore {
       } else if (r.startMs >= next && r.endMs <= now) {
         // 完全被正在计时的段覆盖 → 删除
       } else if (r.startMs < next) {
-        kept.push({ ...r, id: uid("R"), endMs: next });
+        kept.push(this.segCopy(r, { id: uid("R"), endMs: next }));
       } else {
-        kept.push({ ...r, id: uid("R"), startMs: now });
+        kept.push(this.segCopy(r, { id: uid("R"), startMs: now }));
       }
     }
-    this.segments = kept;
+    this.replaceSegments(kept);
     this.bumpSegments();
     this.active.startMs = next;
     this.recalcAccumulated();
@@ -2620,27 +2767,41 @@ export class TimeStackCore {
 
   setNote(segId: string, note: string) {
     const clean = note.trim();
-    const rec = segId === "ACTIVE" ? this.active : this.segments.find((r) => r.id === segId);
+    const rec = segId === "ACTIVE" ? this.active : this.findSegment(segId);
     if (!rec || (rec.note ?? "") === clean) return;
     this.snapshotUndoable("修改备注");
-    rec.note = clean;
-    this.stampNoteAt(rec);
-    // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘；普通片段标记自身
-    this.bumpSegments(segId === "ACTIVE" ? [] : [segId]);
+    if (segId === "ACTIVE") {
+      this.active!.note = clean;
+      this.stampNoteAt(this.active!);
+      // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘
+      this.bumpSegments([]);
+    } else {
+      // COW：片段对象已冻结，修改生成新对象
+      const hasContent = !!clean || (rec.attachments?.length ?? 0) > 0;
+      this.patchSegment(segId, { note: clean, noteAt: hasContent ? this.now() : undefined });
+    }
     this.emit();
   }
 
   /** 时间段备注的图片附件；ACTIVE 表示当前计时段；空数组表示清空 */
   setNoteAttachments(segId: string, attachments: Attachment[]) {
-    const rec = segId === "ACTIVE" ? this.active : this.segments.find((r) => r.id === segId);
+    const rec = segId === "ACTIVE" ? this.active : this.findSegment(segId);
     if (!rec) return;
     if (JSON.stringify(rec.attachments ?? []) === JSON.stringify(attachments)) return;
     this.snapshotUndoable("修改备注附件");
-    if (attachments.length) rec.attachments = attachments;
-    else delete rec.attachments;
-    this.stampNoteAt(rec);
-    // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘；普通片段标记自身
-    this.bumpSegments(segId === "ACTIVE" ? [] : [segId]);
+    if (segId === "ACTIVE") {
+      if (attachments.length) this.active!.attachments = attachments;
+      else delete this.active!.attachments;
+      this.stampNoteAt(this.active!);
+      // ACTIVE 不是 segments 里的行，用空脏集合触发一次及时存盘
+      this.bumpSegments([]);
+    } else {
+      const hasContent = !!rec.note?.trim() || attachments.length > 0;
+      this.patchSegment(segId, {
+        attachments: attachments.length ? attachments : undefined,
+        noteAt: hasContent ? this.now() : undefined,
+      });
+    }
     this.emit();
   }
 
@@ -2654,19 +2815,17 @@ export class TimeStackCore {
       this.stampNoteAt(this.active);
       this.bumpSegments([]);
     } else {
-      const rec = this.segments.find((r) => r.id === segId);
+      const rec = this.findSegment(segId);
       if (rec) {
-        rec.note = join(rec.note);
-        this.stampNoteAt(rec);
-        this.bumpSegments([rec.id]);
+        this.patchSegment(segId, { note: join(rec.note), noteAt: this.now() });
       }
     }
     this.emit();
   }
 
   deleteSegment(segId: string) {
-    if (this.segments.some((r) => r.id === segId)) this.snapshotUndoable("删除记录");
-    this.segments = this.segments.filter((r) => r.id !== segId);
+    if (this.segIndex.has(segId)) this.snapshotUndoable("删除记录");
+    this.replaceSegments(this.segments.filter((r) => r.id !== segId));
     this.bumpSegments([]);
     this.emit();
   }
@@ -2681,12 +2840,12 @@ export class TimeStackCore {
       } else if (r.startMs >= startMs && r.endMs <= endMs) {
         // 完整落在区间内 → 删除
       } else if (r.startMs < startMs) {
-        kept.push({ ...r, id: uid("R"), endMs: startMs });
+        kept.push(this.segCopy(r, { id: uid("R"), endMs: startMs }));
       } else {
-        kept.push({ ...r, id: uid("R"), startMs: endMs });
+        kept.push(this.segCopy(r, { id: uid("R"), startMs: endMs }));
       }
     }
-    this.segments = kept;
+    this.replaceSegments(kept);
     this.bumpSegments();
     for (const e of this.stack) {
       e.accumulatedMs = this.segments
@@ -2700,7 +2859,7 @@ export class TimeStackCore {
     this.snapshotUndoable("清空全部记录");
     this.active = null;
     this.stack = [];
-    this.segments = [];
+    this.replaceSegments([]);
     this.bumpSegments();
     this.emit();
   }

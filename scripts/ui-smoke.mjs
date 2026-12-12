@@ -121,12 +121,12 @@ writeFileSync(
        core.markTaskDone(tPlan.id);
        tPlan.actualMs = 50 * M;
      }
-     c.segments.push(
+     c.seedSegments([
        { id: "a", startMs: now - 180 * M, endMs: now - 120 * M, slotId: "dev", slotName: "核心研发", itemName: "调试排错", sessionId: "S1", note: "排查 DMA 丢包" },
        { id: "b", startMs: now - 120 * M, endMs: now - 110 * M, slotId: "interrupt", slotName: "临时答疑", itemName: "同事答疑", sessionId: "S2", note: "" },
        { id: "c", startMs: now - 110 * M, endMs: now - 60 * M, slotId: "dev", slotName: "核心研发", itemName: "调试排错", sessionId: "S1", note: "" },
        { id: "d", startMs: now - 50 * M, endMs: now - 20 * M, slotId: "meeting", slotName: "会议同步", itemName: "周会站会", sessionId: "S3", note: "里程碑同步" }
-     );
+     ]);
      c.sessionSeq = 3;
      void clock;
    }`,
