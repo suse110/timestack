@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useDeferredValue, useEffect, useRef, useState } from "react";
 import { alarmOccursOn, describeAlarmRepeat, minutesToAlarmTime } from "../core/alarms";
 import type { Alarm, Task } from "../core/types";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, remainingWakingMin } from "../core/plan";
 import { dateKey } from "../core/format";
-import { useCore, useNow } from "./hooks";
+import { useCoreData, useNow } from "./hooks";
 import { DoneTaskRow, TaskRow } from "./TaskRow";
 import { PlanView } from "./PlanView";
 import { AlarmEditor } from "./AlarmCard";
 
 type Tab = "inbox" | "today" | "plan" | "reminders" | "all";
 
+/** 「全部」tab 每次最多挂载多少行：未完成任务上千时，一次性造出上千行 + 分类下拉会直接卡住 */
+const ALL_CHUNK = 150;
+
 /** 任务卡：方块面板三筛选；今天页只显示今日计划。 */
-export function TaskPanel({
+export const TaskPanel = memo(function TaskPanel({
   date,
   variant,
   initialTab = "today",
@@ -22,14 +25,18 @@ export function TaskPanel({
   initialTab?: Tab;
   capacityMin?: number;
 }) {
-  const c = useCore();
+  // 只订阅数据变化：滚轮 / 切方块这类纯展示操作不该让整个面板重算
+  const c = useCoreData();
   const nowMs = useNow(30000);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [query, setQuery] = useState("");
+  // 搜索用延迟值：输入框保持跟手，过滤/渲染让出一帧再做
+  const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<"smart" | "estimate" | "created">("smart");
   const [showDone, setShowDone] = useState(false);
   const [showDoneAll, setShowDoneAll] = useState(false);
   const [doneLimit, setDoneLimit] = useState(50);
+  const [allLimit, setAllLimit] = useState(ALL_CHUNK);
   const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
   const [onboarding, setOnboarding] = useState(() => {
     try {
@@ -82,7 +89,9 @@ export function TaskPanel({
 
   const plannedCount = all.filter((t) => !!t.plannedDate || !!t.dueDate).length;
 
-  const kw = query.trim();
+  const kw = deferredQuery.trim();
+  // 换搜索词 / 排序 / tab 时回到第一屏，避免「显示更多」的旧进度串到新结果
+  useEffect(() => setAllLimit(ALL_CHUNK), [kw, sort, tab]);
   const remindersShown = alarms.filter((a) => !kw || a.title.includes(kw));
   const todayRemindersShown = todayReminders.filter((a) => !kw || a.title.includes(kw));
   const matches = (t: Task) =>
@@ -113,6 +122,10 @@ export function TaskPanel({
     { key: "__none__", name: "未分类", accent: "var(--text-dim)", tasks: sorted(c.tasksForCategory(null)) },
   ].filter((g) => g.tasks.length);
 
+  /** 「全部」tab 的总行数；一次只挂 allLimit 行，其余折叠到「再显示」后面 */
+  const openTotal = groups.reduce((s, g) => s + g.tasks.length, 0);
+  let allBudget = allLimit;
+
   const empty = (msg: string) => (
     <div className="task-empty">
       <span>{msg}</span>
@@ -121,7 +134,7 @@ export function TaskPanel({
 
   const list = (tasks: Task[]) => (
     <div className="task-list">
-      {tasks.map((t) => <TaskRow key={t.id} task={t} variant="full" />)}
+      {tasks.map((t) => <TaskRow key={t.id} task={t} variant="full" nowMs={nowMs} />)}
     </div>
   );
 
@@ -184,7 +197,7 @@ export function TaskPanel({
         </button>
       )}
       {showDone && doneTodayShown.map((t) => (
-        <DoneTaskRow key={t.id} task={t} />
+        <DoneTaskRow key={t.id} task={t} today={todayKey} />
       ))}
     </>
   ) : empty(kw ? "没有匹配的任务。" : "今天还没有计划。给收件箱里的任务点「今天」，或在输入时写 14:00 / 明天 9:00。");
@@ -213,12 +226,23 @@ export function TaskPanel({
     remindersContent
   ) : tab === "all" ? (
     <div className="task-groups">
-      {groups.map((g) => (
-        <div key={g.key} className="task-group">
-          <div className="task-group-head"><i style={{ background: g.accent }} />{g.name}<span>{g.tasks.length}</span></div>
-          {list(g.tasks)}
-        </div>
-      ))}
+      {groups.map((g) => {
+        // 分块挂载：预算用完就折叠，避免上千行 TaskRow 一次进场
+        const take = Math.max(0, Math.min(allBudget, g.tasks.length));
+        allBudget -= take;
+        if (!take) return null;
+        return (
+          <div key={g.key} className="task-group">
+            <div className="task-group-head"><i style={{ background: g.accent }} />{g.name}<span>{g.tasks.length}</span></div>
+            {list(g.tasks.slice(0, take))}
+          </div>
+        );
+      })}
+      {openTotal > allLimit && (
+        <button className="mini task-done-more" onClick={() => setAllLimit((n) => n + ALL_CHUNK)}>
+          还有 {openTotal - allLimit} 条，再显示 {Math.min(ALL_CHUNK, openTotal - allLimit)} 条
+        </button>
+      )}
       {doneAllShown.length > 0 && (
         <div className="task-done-group">
           <button className="mini task-done-toggle" onClick={() => setShowDoneAll((v) => !v)}>
@@ -227,7 +251,7 @@ export function TaskPanel({
           {showDoneAll && (
             <>
               <div className="task-list">
-                {shownDoneAll.map((t) => <DoneTaskRow key={t.id} task={t} showDate />)}
+                {shownDoneAll.map((t) => <DoneTaskRow key={t.id} task={t} showDate today={todayKey} />)}
               </div>
               {shownDoneAll.length < doneAllShown.length && (
                 <button className="mini task-done-more" onClick={() => setDoneLimit((n) => n + 50)}>
@@ -330,4 +354,4 @@ export function TaskPanel({
       )}
     </section>
   );
-}
+});

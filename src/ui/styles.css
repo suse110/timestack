@@ -3681,6 +3681,9 @@ select.field:focus {
   min-height: 28px;
   padding: 3px 4px;
   border-radius: 6px;
+  /* 任务多时（上千行）让视口外的行跳过布局与绘制，滚动更跟手 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
 }
 .task-row:hover { background: var(--veil-2); }
 .task-row.live { background: var(--accent-green-bg); }

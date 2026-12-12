@@ -1,20 +1,32 @@
-import type { MouseEvent } from "react";
+import { memo, type MouseEvent } from "react";
 import { dateKey } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, fmtRecur, isoWeekdayOfKey } from "../core/plan";
 import type { Task } from "../core/types";
 import { deleteTaskAction, markTaskDoneAction, tapTaskAction, unmarkTaskDoneAction } from "../store/actions";
-import { useCore, useUi, type CtxItem } from "./hooks";
+import { useCoreData, useUi, type CtxItem } from "./hooks";
 
 /** 任务行：任务卡用完整版，方块 tile 用简化版。 */
-export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "full" | "tile" }) {
-  const c = useCore();
+export const TaskRow = memo(function TaskRow({
+  task,
+  variant = "full",
+  nowMs,
+}: {
+  task: Task;
+  variant?: "full" | "tile";
+  /** 由上层统一传入的时钟：既能让「逾期」按时刷新，也能让 memo 在无关重渲染时跳过 */
+  nowMs?: number;
+}) {
+  // 订阅「数据」版本：任务对象是原地改的，只靠 props 比较会漏掉改动
+  const c = useCoreData();
   const ui = useUi();
-  const today = dateKey(Date.now());
+  const now = nowMs ?? Date.now();
+  const today = dateKey(now);
   const active = c.active?.taskId === task.id;
-  const overdue = c.isTaskOverdue(task);
+  const overdue = c.isTaskOverdue(task, now);
   const remindOn = c.taskReminderOn(task);
   const checklist = c.checklistProgress(task);
-  const blockedBy = c.taskBlockedBy(task.id);
+  // 只有真有依赖才查一次全表：多数任务没有 dependsOn，省掉每行一次线性扫描
+  const blockedBy = task.dependsOn?.length ? c.taskBlockedBy(task.id) : [];
   const tags = task.tags ?? [];
   const planTime = fmtPlanMin(task.plannedMin);
   const dueToday = task.dueDate === today;
@@ -247,13 +259,21 @@ export function TaskRow({ task, variant = "full" }: { task: Task; variant?: "ful
       )}
     </div>
   );
-}
+});
 
 /** 已完成行：点 ✓ / 名称 / 恢复都能把任务放回待办。 */
-export function DoneTaskRow({ task, showDate = false }: { task: Task; showDate?: boolean }) {
-  const c = useCore();
+export const DoneTaskRow = memo(function DoneTaskRow({
+  task,
+  showDate = false,
+  today: todayProp,
+}: {
+  task: Task;
+  showDate?: boolean;
+  today?: string;
+}) {
+  const c = useCoreData();
   const ui = useUi();
-  const today = dateKey(Date.now());
+  const today = todayProp ?? dateKey(Date.now());
   const doneDay = task.doneAt ? dateKey(task.doneAt) : task.plannedDate;
   const dateLabel = !doneDay
     ? ""
@@ -277,4 +297,4 @@ export function DoneTaskRow({ task, showDate = false }: { task: Task; showDate?:
       <button className="mini task-restore" onClick={restore}>恢复</button>
     </div>
   );
-}
+});
