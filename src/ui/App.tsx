@@ -2011,7 +2011,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
       if (isTauri() && accountId !== "demo") {
         void import("@tauri-apps/api/core")
           .then(({ invoke }) =>
-            invoke("attachment_cleanup", { accountId, snapshot: core.toSnapshot() }),
+            invoke("attachment_cleanup", { accountId }),
           )
           .catch(() => {});
       }

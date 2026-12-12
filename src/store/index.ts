@@ -240,7 +240,7 @@ export async function initStore(
   if (!demo && "__TAURI_INTERNALS__" in window) {
     void import("@tauri-apps/api/core")
       .then(({ invoke }) =>
-        invoke("attachment_cleanup", { accountId, snapshot: core.toSnapshot() }),
+        invoke("attachment_cleanup", { accountId }),
       )
       .catch(() => {});
   }

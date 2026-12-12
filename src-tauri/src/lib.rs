@@ -755,14 +755,19 @@ fn collect_attachment_refs(v: &Value, out: &mut HashSet<String>) {
 }
 
 /// 启动时清理未被当前快照引用的附件文件（取消编辑、删任务、恢复备份后的残留）。
+/// 引用集合直接在 Rust 侧从库里取（read_snapshot 本来就在这里拼快照），
+/// 不再让前端把整份快照（10 万段约 20MB JSON）经 IPC 传一遍。
 #[tauri::command]
 fn attachment_cleanup(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
-    snapshot: Value,
 ) -> Result<u64, String> {
     require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    let snapshot = read_snapshot(&conn)?;
+    drop(conn);
     let dir = db.attachment_dir(&account_id);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(0);
@@ -1454,6 +1459,9 @@ fn request_quit(app: tauri::AppHandle, state: State<'_, Mutex<QuitState>>) -> Re
     {
         let mut s = state.lock().map_err(|e| e.to_string())?;
         if s.requested {
+            // 第二次点「退出」：第一次的等待没生效（窗口卡死 / 回执丢失），不再等，直接退
+            drop(s);
+            app.exit(0);
             return Ok(());
         }
         s.requested = true;
