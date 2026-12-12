@@ -10,6 +10,7 @@
     "test:core": "node scripts/core-smoke.mjs",
     "test:store": "node scripts/store-smoke.mjs",
     "test:ui": "node scripts/ui-smoke.mjs",
+    "test:perf": "node scripts/perf-plan.mjs",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit"
   },

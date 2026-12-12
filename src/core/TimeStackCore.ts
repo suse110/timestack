@@ -69,17 +69,30 @@ export class TimeStackCore {
   /** 仅当 segments 数组内容变化时自增（push/删/改时间），用于让 segments 统计缓存失效 */
   segmentsEpoch = 0;
 
-  /** endMs > startMs 的片段预过滤缓存：10w 条只扫一次，之后所有方块共享 */
-  private _overlapCache = new Map<number, { epoch: number; list: Segment[] }>();
+  /**
+   * 片段查询索引：startMs 升序引用 + 前缀最大 endMs + 按 taskId 分组。
+   * 10w 条只在 segmentsEpoch 变化时重建一次，之后区间查询是「二分 + 只扫命中项」。
+   * 取代了旧的按 startMs 无上限缓存——那个每翻一个日期就缓存近 10w 条引用，越翻越占内存。
+   */
+  private _rangeIndex: {
+    epoch: number;
+    /** 通常直接复用 this.segments 本身（构造时已保证按 startMs 有序）；乱序数据才另排一份 */
+    order: readonly Segment[];
+    /** prefixMaxEnd[i] = order[0..i].endMs 的最大值：用来一次跳过整段都不相交的前缀 */
+    prefixMaxEnd: Float64Array;
+    byTask: Map<string, Segment[]>;
+  } | null = null;
 
   /** taskId → 已落盘片段总耗时：10w 条只扫一次，taskActualMs 从 O(n) 变 O(1) */
   private _taskMsCache: { epoch: number; map: Map<string, number> } | null = null;
   private taskMsMap(): Map<string, number> {
     if (this._taskMsCache && this._taskMsCache.epoch === this.segmentsEpoch) return this._taskMsCache.map;
     const map = new Map<string, number>();
-    for (const seg of this.segments) {
-      if (!seg.taskId) continue;
-      map.set(seg.taskId, (map.get(seg.taskId) ?? 0) + (seg.endMs - seg.startMs));
+    // 复用区间索引里的分组，省掉一次 10w 条全扫
+    for (const [taskId, list] of this.rangeIndex().byTask) {
+      let sum = 0;
+      for (const seg of list) sum += seg.endMs - seg.startMs;
+      map.set(taskId, sum);
     }
     this._taskMsCache = { epoch: this.segmentsEpoch, map };
     return map;
@@ -686,8 +699,9 @@ export class TimeStackCore {
     if (!Number.isFinite(start)) return [];
     const end = addDays(start, 1);
     const out: { startMs: number; endMs: number; active: boolean }[] = [];
-    for (const seg of this.segments) {
-      if (seg.taskId !== taskId) continue;
+    // 走 taskId 索引：只扫这个任务的几十段，不再每次扫完 10w 条
+    for (const seg of this.rangeIndex().byTask.get(taskId) ?? []) {
+      if (seg.startMs >= end) break;
       const s = Math.max(seg.startMs, start);
       const e = Math.min(seg.endMs, end);
       if (e > s) out.push({ startMs: s, endMs: e, active: false });
@@ -1495,32 +1509,85 @@ export class TimeStackCore {
     return best;
   }
 
-  /** endMs > startMs 的片段缓存：10w 条只在 segmentsEpoch 变化时扫一次，之后 O(几十) */
-  private segmentsOverlapping(startMs: number): Segment[] {
-    const c = this._overlapCache.get(startMs);
-    if (c && c.epoch === this.segmentsEpoch) return c.list;
-    const list: Segment[] = [];
-    for (const r of this.segments) {
-      if (r.endMs > startMs) list.push(r);
+  /**
+   * 片段查询索引（懒构建，按 segmentsEpoch 复用）：
+   * - order：按 startMs 升序的引用（正常情况就是 this.segments 本身，零拷贝）
+   * - prefixMaxEnd：前缀最大 endMs，二分即可跳过所有「在 startMs 前就结束」的片段
+   * - byTask：taskId → 该任务的片段，供 taskSegmentsOn 从 O(10w) 降到 O(几十)
+   */
+  private rangeIndex() {
+    const cached = this._rangeIndex;
+    if (cached && cached.epoch === this.segmentsEpoch) return cached;
+    const arr = this.segments;
+    let sorted = true;
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i].startMs < arr[i - 1].startMs) {
+        sorted = false;
+        break;
+      }
     }
-    this._overlapCache.set(startMs, { epoch: this.segmentsEpoch, list });
-    return list;
+    const order = sorted ? arr : arr.slice().sort((a, b) => a.startMs - b.startMs);
+    const prefixMaxEnd = new Float64Array(order.length);
+    const byTask = new Map<string, Segment[]>();
+    let maxEnd = -Infinity;
+    for (let i = 0; i < order.length; i++) {
+      const seg = order[i];
+      if (seg.endMs > maxEnd) maxEnd = seg.endMs;
+      prefixMaxEnd[i] = maxEnd;
+      if (!seg.taskId) continue;
+      const list = byTask.get(seg.taskId);
+      if (list) list.push(seg);
+      else byTask.set(seg.taskId, [seg]);
+    }
+    const index = { epoch: this.segmentsEpoch, order, prefixMaxEnd, byTask };
+    this._rangeIndex = index;
+    return index;
   }
 
-  /** 已落盘片段中与 [startMs, endMs) 相交的部分（不含正在计时的 active）。走 overlap 缓存。 */
-  committedSegmentsInRange(startMs: number, endMs: number): Segment[] {
+  /** 升序数组里第一个 startMs >= target 的下标 */
+  private firstStartAtOrAfter(order: readonly Segment[], target: number): number {
+    let lo = 0;
+    let hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (order[mid].startMs < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  /** 前缀最大 endMs 里第一个 > startMs 的下标：它之前的片段全都结束于 startMs 或更早 */
+  private firstPrefixEndingAfter(prefixMaxEnd: Float64Array, startMs: number): number {
+    let lo = 0;
+    let hi = prefixMaxEnd.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (prefixMaxEnd[mid] <= startMs) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  /** 已落盘片段中与 [startMs, endMs) 相交的部分；二分定位后只扫命中的那几条 */
+  private segmentsInRange(startMs: number, endMs: number): Segment[] {
+    const { order, prefixMaxEnd } = this.rangeIndex();
+    const lo = this.firstPrefixEndingAfter(prefixMaxEnd, startMs);
+    const hi = this.firstStartAtOrAfter(order, endMs);
     const out: Segment[] = [];
-    for (const r of this.segmentsOverlapping(startMs)) {
-      if (r.startMs < endMs) out.push(r);
+    for (let i = lo; i < hi; i++) {
+      const r = order[i];
+      if (r.endMs > startMs) out.push(r);
     }
     return out;
   }
 
+  /** 已落盘片段中与 [startMs, endMs) 相交的部分（不含正在计时的 active） */
+  committedSegmentsInRange(startMs: number, endMs: number): Segment[] {
+    return this.segmentsInRange(startMs, endMs);
+  }
+
   allSegmentsInRange(startMs: number, endMs: number): Segment[] {
-    const out: Segment[] = [];
-    for (const r of this.segmentsOverlapping(startMs)) {
-      if (r.startMs < endMs) out.push(r);
-    }
+    const out = this.segmentsInRange(startMs, endMs);
     if (this.active) {
       const end = Math.min(endMs, this.now());
       if (end > startMs && this.active.startMs < endMs) {

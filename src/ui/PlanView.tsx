@@ -1,6 +1,7 @@
-﻿import { memo, useEffect, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+﻿import { memo, useEffect, useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { DAY, addDays, dateKey, startOfWeek } from "../core/format";
 import { fmtActualMs, fmtEstimate, fmtPlanMin, isoWeekdayOfKey } from "../core/plan";
+import type { TimeStackCore } from "../core/TimeStackCore";
 import type { Task } from "../core/types";
 import { tapTaskAction } from "../store/actions";
 import { tasksToIcs } from "../core/calendar";
@@ -42,6 +43,193 @@ const dayLabel = (key: string) => {
   return `${key} 周${WEEK_SHORT[(d.getDay() + 6) % 7]}`;
 };
 
+type DayLoad = { plannedMin: number; taskCount: number; doneCount: number };
+const ZERO_LOAD: DayLoad = { plannedMin: 0, taskCount: 0, doneCount: 0 };
+const cellKey = (catId: string | null, key: string) => `${catId ?? "∅"}|${key}`;
+/** 卡片 / 清单行按「日期 + 任务」取当天实际耗时 */
+const taskDayKey = (taskId: string, key: string) => `${key}|${taskId}`;
+
+/**
+ * 计划页的全部派生数据：只依赖「数据版本 / 粒度 / 锚点日期 / 分组 / 分钟」。
+ * 放在 useMemo 外面，是为了让渲染期不再重复做重活——之前每张卡都扫一遍 10w 条片段，
+ * 一周几百张卡 × 10w ≈ 每次渲染几千万次循环，切到计划页必然卡死。
+ */
+function buildPlanView(
+  c: TimeStackCore,
+  scale: Scale,
+  anchorKey: string,
+  lane: Lane,
+  nowMs: number,
+) {
+  const weekStart = startOfWeek(startMsOf(anchorKey));
+  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  // 只展开当前粒度的日期列表：三种视图全建一遍是这个页面最大的开销
+  const weekKeys = scale === "week" ? weekDays.map(dateKey) : [];
+  const dayKeys = scale === "month" ? monthDayKeys(anchorKey) : [];
+  const keys = scale === "day" ? [anchorKey] : scale === "week" ? weekKeys : dayKeys;
+
+  const open = c.openTasks();
+  const catList: Cat[] = [
+    ...c.slots.map((s) => ({ id: s.id, name: s.name, accent: s.accent })),
+    { id: null, name: "未分类", accent: "var(--text-dim)" },
+  ];
+
+  /** 重复任务按星期分桶：一次遍历回答任意一天的候选，不再每天重扫全部未完成任务 */
+  const recurByWeekday = new Map<number, Task[]>();
+  for (const t of open) {
+    const weekdays = t.recur?.weekdays;
+    if (!weekdays?.length) continue;
+    for (const wd of weekdays) {
+      const list = recurByWeekday.get(wd);
+      if (list) list.push(t);
+      else recurByWeekday.set(wd, [t]);
+    }
+  }
+  const hasInstance = (existing: PlanTask[], t: Task) =>
+    existing.some((x) => x.text === t.text && (x.categoryId ?? null) === (t.categoryId ?? null));
+  const recurCandidates = (key: string, existing: PlanTask[]): Task[] => {
+    const bucket = recurByWeekday.get(isoWeekdayOfKey(key));
+    if (!bucket?.length) return [];
+    return bucket.filter(
+      (t) => (!t.plannedDate || t.plannedDate <= key) && !hasInstance(existing, t),
+    );
+  };
+  /** 重复任务在未来某天的虚拟实例：只画卡，不落库 */
+  const virtualFor = (key: string, existing: PlanTask[]): PlanTask[] =>
+    recurCandidates(key, existing).map((t) => ({
+      ...t,
+      id: `virtual:${t.id}:${key}`,
+      baseId: t.id,
+      plannedDate: key,
+      virtual: true,
+    }));
+
+  const plannedByKey = new Map<string, PlanTask[]>();
+  for (const key of keys) plannedByKey.set(key, c.plannedTasksOn(key, { includeDone: true }));
+
+  const dayPlanTasks: PlanTask[] =
+    scale === "day"
+      ? [...(plannedByKey.get(anchorKey) ?? []), ...virtualFor(anchorKey, plannedByKey.get(anchorKey) ?? [])]
+      : [];
+  const weekTaskMap = new Map<string, PlanTask[]>();
+  for (const key of weekKeys) {
+    const existing = plannedByKey.get(key) ?? [];
+    weekTaskMap.set(key, [...existing, ...virtualFor(key, existing)]);
+  }
+  const weekTasks: PlanTask[] = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
+  const monthTasks = scale === "month" ? keys.flatMap((k) => plannedByKey.get(k) ?? []) : [];
+
+  const weekCats = catList.filter((cat) => weekTasks.some((t) => (t.categoryId ?? null) === cat.id));
+  const monthCats = catList.filter((cat) => monthTasks.some((t) => (t.categoryId ?? null) === cat.id));
+
+  /** 周视图按分类分组（切到「按分类」时用）：算一次给 7 列复用 */
+  const weekGroups = new Map<string, { cat: Cat | null; list: PlanTask[] }[]>();
+  for (const key of weekKeys) {
+    const list = weekTaskMap.get(key) ?? [];
+    weekGroups.set(
+      key,
+      lane === "category"
+        ? weekCats
+            .map((cat) => ({ cat, list: list.filter((t) => (t.categoryId ?? null) === cat.id) }))
+            .filter((g) => g.list.length > 0)
+        : [{ cat: null, list }],
+    );
+  }
+
+  /** 某天全部实际记录（含运行中）：一天只查一次区间 */
+  const actualMsOn = (key: string) => {
+    const start = startMsOf(key);
+    const end = start + DAY;
+    return c.allSegmentsInRange(start, end).reduce((sum, r) => {
+      const a = Math.max(start, r.startMs);
+      const b = Math.min(end, r.endMs, nowMs);
+      return sum + Math.max(0, b - a);
+    }, 0);
+  };
+  const actualByKey = new Map<string, number>();
+  if (scale !== "month") for (const key of keys) actualByKey.set(key, actualMsOn(key));
+
+  /** 每张卡「当天实际」：只取该任务自己的片段（taskId 索引），不再扫全部 10w 条 */
+  const actualOf = new Map<string, number>();
+  const shownByKey = new Map<string, PlanTask[]>();
+  if (scale === "day") shownByKey.set(anchorKey, dayPlanTasks);
+  else if (scale === "week") for (const [key, list] of weekTaskMap) shownByKey.set(key, list);
+  for (const [key, list] of shownByKey) {
+    for (const t of list) {
+      const id = t.baseId ?? t.id;
+      let ms = 0;
+      for (const seg of c.taskSegmentsOn(id, key)) ms += seg.endMs - seg.startMs;
+      actualOf.set(taskDayKey(id, key), ms);
+    }
+  }
+
+  /** 月视图：分类 × 天的负载与 tooltip 一次聚合，取代每格都过滤全部任务的 categoryDayLoad */
+  const monthLoads = new Map<string, DayLoad>();
+  const monthCatDay = new Map<string, PlanTask[]>();
+  if (scale === "month") {
+    for (const t of monthTasks) {
+      const key = t.plannedDate ?? anchorKey;
+      const k = cellKey(t.categoryId ?? null, key);
+      let load = monthLoads.get(k);
+      if (!load) monthLoads.set(k, (load = { plannedMin: 0, taskCount: 0, doneCount: 0 }));
+      load.plannedMin += t.estimateMin ?? 0;
+      load.taskCount += 1;
+      if (t.done) load.doneCount += 1;
+      const list = monthCatDay.get(k);
+      if (list) list.push(t);
+      else monthCatDay.set(k, [t]);
+    }
+  }
+  const monthDayTotals: number[] = [];
+  if (scale === "month") {
+    for (const key of dayKeys) {
+      const extra = recurCandidates(key, plannedByKey.get(key) ?? []).reduce(
+        (s, t) => s + (t.estimateMin ?? 0),
+        0,
+      );
+      monthDayTotals.push(
+        monthCats.reduce((sum, cat) => sum + (monthLoads.get(cellKey(cat.id, key))?.plannedMin ?? 0), 0) +
+          extra,
+      );
+    }
+  }
+  /** tooltip 文案一次算好，渲染时只查表 */
+  const monthTips = new Map<string, string>();
+  for (const cat of monthCats) {
+    for (const key of dayKeys) {
+      const k = cellKey(cat.id, key);
+      const list = monthCatDay.get(k) ?? [];
+      if (!list.length) {
+        monthTips.set(k, `${key} · 没有计划`);
+        continue;
+      }
+      const lines = list.map(
+        (t) =>
+          `${t.plannedMin != null ? `${fmtPlanMin(t.plannedMin)} ` : ""}${t.text}${
+            t.estimateMin ? ` (~${fmtEstimate(t.estimateMin)})` : ""
+          }${t.done ? " ✓" : ""}`,
+      );
+      monthTips.set(k, [`${key} · ${list.length} 项`, ...lines].join("\n"));
+    }
+  }
+
+  return {
+    dayPlanTasks,
+    weekKeys,
+    weekTaskMap,
+    weekGroups,
+    weekTasks,
+    monthTasks,
+    monthCats,
+    unplanned: open.filter((t) => !t.plannedDate),
+    actualByKey,
+    actualOf,
+    monthLoads,
+    monthTips,
+    monthDayTotals,
+  };
+}
+
 /**
  * 计划视图：日 / 周 / 月三档。
  * 排期以「天」为单位：拖拽只改日期，不指定几点——当天先做哪件是临场决定的。
@@ -64,86 +252,25 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
   useEffect(() => setAnchorKey(date), [date]);
 
   const todayKey = dateKey(nowMs);
-  const weekStart = startOfWeek(startMsOf(anchorKey));
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
-  // 只展开当前粒度的日期列表：三种视图全建一遍是这个页面最大的开销
-  const weekKeys = scale === "week" ? weekDays.map(dateKey) : [];
+  // 数据/视图不变就不重算；分钟级精度足够显示「当天实际」，避免 30s tick 触发整页重算
+  const renderNowMs = Math.floor(nowMs / 60_000) * 60_000;
+  const view = useMemo(
+    () => buildPlanView(c, scale, anchorKey, lane, renderNowMs),
+    [c, c.dataVersion, scale, anchorKey, lane, renderNowMs],
+  );
+  const { dayPlanTasks, weekKeys, weekTaskMap, weekGroups, weekTasks, monthTasks, monthCats, unplanned } = view;
   const dayKeys = scale === "month" ? monthDayKeys(anchorKey) : [];
 
-  const virtualForDay = (key: string): PlanTask[] => {
-    const existing = c.plannedTasksOn(key, { includeDone: true });
-    return c.openTasks()
-      .filter((t) => {
-        if (!t.recur?.weekdays.length) return false;
-        if (t.plannedDate && t.plannedDate > key) return false;
-        if (!t.recur.weekdays.includes(isoWeekdayOfKey(key))) return false;
-        return !existing.some((x) => x.text === t.text && (x.categoryId ?? null) === (t.categoryId ?? null));
-      })
-      .map((t) => ({
-        ...t,
-        id: `virtual:${t.id}:${key}`,
-        baseId: t.id,
-        plannedDate: key,
-        virtual: true,
-      }));
-  };
-  const dayPlanTasks: PlanTask[] =
-    scale === "day" ? [...c.plannedTasksOn(anchorKey, { includeDone: true }), ...virtualForDay(anchorKey)] : [];
-  const weekTaskMap = new Map< string, PlanTask[]>(
-    weekKeys.map((k) => [k, [...c.plannedTasksOn(k, { includeDone: true }), ...virtualForDay(k)] ] as const),
-  );
-  const weekTasks: PlanTask[] = weekKeys.flatMap((k) => weekTaskMap.get(k) ?? []);
-  const monthTasks = scale === "month" ? dayKeys.flatMap((k) => c.plannedTasksOn(k, { includeDone: true })) : [];
-  /** 待排：还没定日期的未完成任务，底部抽屉里当作拖拽源 */
-  const unplanned = c.openTasks().filter((t) => !t.plannedDate);
-
-  const catList: Cat[] = [
-    ...c.slots.map((s) => ({ id: s.id, name: s.name, accent: s.accent })),
-    { id: null, name: "未分类", accent: "var(--text-dim)" },
-  ];
-  const weekCats = catList.filter((cat) => weekTasks.some((t) => (t.categoryId ?? null) === cat.id));
-  const monthCats = catList.filter((cat) => monthTasks.some((t) => (t.categoryId ?? null) === cat.id));
+  /** 每张卡当天的实际耗时：查 memo 预计算结果 */
+  const actualMsOf = (t: PlanTask, key: string) =>
+    view.actualOf.get(taskDayKey(t.baseId ?? t.id, key)) ?? 0;
 
   const est = (list: Task[]) => list.reduce((s, t) => s + (t.estimateMin ?? 0), 0);
   const unestimated = (list: Task[]) => list.filter((t) => !t.done && !(t.estimateMin && t.estimateMin > 0)).length;
-  /** 重复任务在未来的预计负载：只为负载计算，不创建真实任务/卡片 */
-  const recurEstimate = (key: string) => {
-    const existing = c.plannedTasksOn(key, { includeDone: true });
-    return c.openTasks()
-      .filter((t) => {
-        if (!t.recur?.weekdays.length) return false;
-        if (t.plannedDate && t.plannedDate > key) return false;
-        if (!t.recur.weekdays.includes(isoWeekdayOfKey(key))) return false;
-        return !existing.some(
-          (x) => x.text === t.text && (x.categoryId ?? null) === (t.categoryId ?? null),
-        );
-      })
-      .reduce((s, t) => s + (t.estimateMin ?? 0), 0);
-  };
   const doneCount = (list: Task[]) => list.filter((t) => t.done).length;
 
-  const actualMsOn = (key: string) => {
-    const start = startMsOf(key);
-    const end = start + DAY;
-    return c.allSegmentsInRange(start, end).reduce((sum, r) => {
-      const a = Math.max(start, r.startMs);
-      const b = Math.min(end, r.endMs, nowMs);
-      return sum + Math.max(0, b - a);
-    }, 0);
-  };
-  const actualMsOfTask = (t: Task, key: string) =>
-    c.taskSegmentsOn(t.id, key).reduce((s, r) => s + (r.endMs - r.startMs), 0);
-
-  const loadCache = new Map<string, ReturnType<typeof c.categoryDayLoad>>();
-  const loadOf = (catId: string | null, key: string) => {
-    const cacheKey = `${catId ?? "∅"}|${key}`;
-    let v = loadCache.get(cacheKey);
-    if (!v) {
-      v = c.categoryDayLoad(catId, key);
-      loadCache.set(cacheKey, v);
-    }
-    return v;
-  };
+  const loadOf = (catId: string | null, key: string) =>
+    view.monthLoads.get(cellKey(catId, key)) ?? ZERO_LOAD;
 
   const atNow =
     scale === "day"
@@ -217,7 +344,7 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
   });
 
   const metaOf = (t: PlanTask, key: string) => {
-    const actualMs = actualMsOfTask(t, key);
+    const actualMs = actualMsOf(t, key);
     return {
       actualMs,
       estMin: t.estimateMin ?? 0,
@@ -264,7 +391,7 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
 
   /* ── 日：当天执行清单 ──────────────────────────────────── */
   const dayTotal = est(dayPlanTasks);
-  const dayActual = actualMsOn(anchorKey);
+  const dayActual = view.actualByKey.get(anchorKey) ?? 0;
   const dayOver = dayTotal > DAY_FULL_MIN;
   const dayView = scale !== "day" ? null : dayPlanTasks.length === 0 ? (
     empty("这天还没有排期。把下面「待排」里的任务拖进来，或点任务行的「排期」。")
@@ -324,15 +451,9 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
   const dayColumns = scale !== "week" ? [] : weekKeys.map((key, i) => {
     const list = weekTaskMap.get(key) ?? [];
     const total = est(list);
-    const actual = actualMsOn(key);
+    const actual = view.actualByKey.get(key) ?? 0;
     const over = total > DAY_FULL_MIN;
-    // 按分类时先按分类聚一下，扫的时候能看出这天被哪类事占满
-    const groups: { cat: Cat | null; list: Task[] }[] =
-      lane === "category"
-        ? weekCats
-            .map((cat) => ({ cat, list: list.filter((t) => (t.categoryId ?? null) === cat.id) }))
-            .filter((g) => g.list.length > 0)
-        : [{ cat: null, list }];
+    const groups = weekGroups.get(key) ?? [{ cat: null, list }];
     return (
       <div
         key={key}
@@ -379,23 +500,12 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
   );
 
   /* ── 月：分类行 × 天列，只看负载 ────────────────────────── */
-  const monthDayTotals = scale !== "month" ? [] : dayKeys.map((key) =>
-    monthCats.reduce((sum, cat) => sum + loadOf(cat.id, key).plannedMin, 0) + recurEstimate(key),
-  );
+  const monthDayTotals = scale !== "month" ? [] : view.monthDayTotals;
   const overloadDays = monthDayTotals.filter((m) => m > DAY_FULL_MIN).length;
   const monthCols = `148px repeat(${dayKeys.length}, minmax(26px, 1fr))`;
 
-  const monthTooltip = (catId: string | null, key: string) => {
-    const list = c.plannedTasksOn(key, { includeDone: true }).filter((t) => (t.categoryId ?? null) === catId);
-    if (!list.length) return `${key} · 没有计划`;
-    const lines = list.map(
-      (t) =>
-        `${t.plannedMin != null ? `${fmtPlanMin(t.plannedMin)} ` : ""}${t.text}${
-          t.estimateMin ? ` (~${fmtEstimate(t.estimateMin)})` : ""
-        }${t.done ? " ✓" : ""}`,
-    );
-    return [`${key} · ${list.length} 项`, ...lines].join("\n");
-  };
+  const monthTooltip = (catId: string | null, key: string) =>
+    view.monthTips.get(cellKey(catId, key)) ?? `${key} · 没有计划`;
 
   const monthView = scale !== "month" ? null : monthCats.length === 0 ? (
     empty("这个月还没有排期。切到「周」把任务排进来。")
@@ -488,7 +598,7 @@ export const PlanView = memo(function PlanView({ date, initialScale = "week", ca
     </div>
   );
 
-  const weekActual = weekKeys.reduce((s, k) => s + actualMsOn(k), 0);
+  const weekActual = weekKeys.reduce((s, k) => s + (view.actualByKey.get(k) ?? 0), 0);
   const summary =
     scale === "day"
       ? `${dayPlanTasks.length} 项${doneCount(dayPlanTasks) ? ` · 完成 ${doneCount(dayPlanTasks)}` : ""}${dayTotal ? ` · 预计 ${fmtEstimate(dayTotal)}` : ""}${unestimated(dayPlanTasks) ? ` · 未估 ${unestimated(dayPlanTasks)} 项` : ""}${dayActual >= 60000 ? ` · 实际 ${fmtActualMs(dayActual)}` : ""}`
