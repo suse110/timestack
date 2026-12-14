@@ -22,6 +22,7 @@ writeFileSync(
    import { PlanView } from "${root}/src/ui/PlanView";
    import { Reports } from "${root}/src/ui/Reports";
    import { MiniBar } from "${root}/src/ui/MiniBar";
+   import { SwitchPalette } from "${root}/src/ui/SwitchPalette";
    import { DayRibbon } from "${root}/src/ui/DayRibbon";
    import { HelpPanel } from "${root}/src/ui/HelpPanel";
    import { AlarmCard, AlarmEditor } from "${root}/src/ui/AlarmCard";
@@ -92,6 +93,7 @@ writeFileSync(
      LiveDuration: () => renderToString(createElement(LiveDuration, { startMs: Date.now() - 60000, baseMs: 30000 })),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
      MiniBar: () => renderToString(createElement(MiniBar)),
+     Palette: () => renderToString(createElement(SwitchPalette)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
      HelpPanel: () => renderToString(createElement(HelpPanel, { onClose() {} })),
      AlarmCard: () => renderToString(createElement(AlarmCard, { items: [{ id: "al_demo", title: "起来走走", minute: 870, repeat: { kind: "daily" }, enabled: true, pendingAt: Date.now(), createdAt: Date.now() }], now: Date.now(), onDismiss() {}, onSnooze() {}, onEdit() {} })),
@@ -161,7 +163,7 @@ const run = (phase, names) => {
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
 run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel", "DateTime", "AlarmCard", "AlarmEditor"]);
 await m.seed();
-run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "TaskRowTags", "TaskDetail", "FocusModal", "FocusBar", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar", "Idle", "IdleShort", "IdleLong", "IdleRemembered", "Away"]);
+run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "TaskRowTags", "TaskDetail", "FocusModal", "FocusBar", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar", "Idle", "IdleShort", "IdleLong", "IdleRemembered", "Away", "Palette"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染周列", m.cases.PlanGantt().includes("plan-week") && m.cases.PlanGantt().includes("plan-daycol"), "PlanGantt"],

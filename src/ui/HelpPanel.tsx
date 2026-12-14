@@ -33,6 +33,8 @@ const GROUPS: { title: string; rows: [string, string][] }[] = [
       ["Ctrl+Alt+T", "显示 / 隐藏主窗口"],
       ["Ctrl+Alt+M", "显示 / 隐藏迷你条"],
       ["Ctrl+Alt+S", "停止当前计时（有挂起则恢复上一项）"],
+      ["Ctrl+Alt+K", "快速切换面板：输入名字过滤，回车开始；默认执行后面板不关，可以连着切，Ctrl+Enter 执行并关闭"],
+      ["改快捷键", "设置 → 通用 → 全局快捷键；冲突会当场提示，改完立即生效"],
       ["迷你条双击", "打开主窗口"],
       ["迷你条右键", "按方块选择子项 / 恢复挂起 / 完成当前"],
     ],
@@ -85,7 +87,7 @@ const GUIDE: { title: string; rows: [string, string][] }[] = [
     rows: [
       ["手机外屏", "设置里开启，同一 Wi‑Fi 下用手机浏览器打开外屏地址"],
       ["休息统计", "只统计当天第一段工作到最后一段工作之间的休息"],
-      ["窗口", "Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止计时"],
+      ["窗口", "Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止计时 · Ctrl+Alt+K 快速切换"],
     ],
   },
 ];

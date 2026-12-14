@@ -134,6 +134,10 @@ interface Settings {
   appRules: AppRule[];
   /** Jira Cloud 只读导入：分配给我的工单同步为任务；token 只存本地，不进任何广播 */
   jira: { baseUrl: string; email: string; token: string };
+  /** 全局快捷键（可在设置里改；本机生效，改完立即重新注册） */
+  hotkeys: { toggleMain: string; toggleMini: string; stop: string; quickSwitch: string };
+  /** 快速切换面板：默认执行后保持打开，方便连着切好几项 */
+  switchPanel: { autoClose: boolean };
 }
 
 /** 离座归来后至少离开这么久才弹窗询问（比检测阈值更长，避免几分钟的小停顿也弹） */
@@ -160,7 +164,34 @@ const DEFAULT_SETTINGS: Settings = {
   appUsage: { enabled: true, recordTitles: true },
   appRules: [],
   jira: { baseUrl: "", email: "", token: "" },
+  hotkeys: { toggleMain: "Ctrl+Alt+T", toggleMini: "Ctrl+Alt+M", stop: "Ctrl+Alt+S", quickSwitch: "Ctrl+Alt+K" },
+  switchPanel: { autoClose: false },
 };
+
+/** 快捷键默认值：和 Rust setup 里的 default_hotkeys 保持一致 */
+export const DEFAULT_HOTKEYS: Settings["hotkeys"] = {
+  toggleMain: "Ctrl+Alt+T",
+  toggleMini: "Ctrl+Alt+M",
+  stop: "Ctrl+Alt+S",
+  quickSwitch: "Ctrl+Alt+K",
+};
+
+interface HotkeyResult {
+  action: string;
+  accelerator: string;
+  ok: boolean;
+  error: string | null;
+}
+
+/** 设置里的四项 → 后端认识的动作名 */
+function hotkeyBindings(h: Settings["hotkeys"]): { action: string; accelerator: string }[] {
+  return [
+    { action: "toggle-main", accelerator: h.toggleMain },
+    { action: "toggle-mini", accelerator: h.toggleMini },
+    { action: "stop", accelerator: h.stop },
+    { action: "switch", accelerator: h.quickSwitch },
+  ];
+}
 const loadSettings = (accountId: string): Settings => {
   try {
     // 深合并：旧存档里嵌套对象可能缺新字段，浅合并会让 settings.xxx.yyy 变 undefined 直接崩渲染
@@ -178,6 +209,17 @@ const loadSettings = (accountId: string): Settings => {
     const out = merged(DEFAULT_SETTINGS, saved) as Settings;
     const gestures = out.companion.gestures as unknown as Record<string, string>;
     for (const k of Object.keys(gestures)) if (gestures[k] === "done") gestures[k] = "none";
+    // 快捷键：旧存档没有 / 被改坏时逐项补默认，避免渲染期读到 undefined
+    const rawHotkeys = (out.hotkeys ?? {}) as Record<string, unknown>;
+    out.hotkeys = {
+      toggleMain: typeof rawHotkeys.toggleMain === "string" ? rawHotkeys.toggleMain : DEFAULT_HOTKEYS.toggleMain,
+      toggleMini: typeof rawHotkeys.toggleMini === "string" ? rawHotkeys.toggleMini : DEFAULT_HOTKEYS.toggleMini,
+      stop: typeof rawHotkeys.stop === "string" ? rawHotkeys.stop : DEFAULT_HOTKEYS.stop,
+      quickSwitch:
+        typeof rawHotkeys.quickSwitch === "string" ? rawHotkeys.quickSwitch : DEFAULT_HOTKEYS.quickSwitch,
+    };
+    const rawSwitch = (out.switchPanel ?? {}) as Record<string, unknown>;
+    out.switchPanel = { autoClose: rawSwitch.autoClose === true };
     return out;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -281,6 +323,32 @@ export function App({
       )
       .catch(() => {});
   }, [settings.theme]);
+  // 全局快捷键：设置里改过（或换了账号）就按新组合重新注册；
+  // Rust setup 已经用默认值注册过一次，这里是以库里的设置为准覆盖它。
+  const hotkeysSig = JSON.stringify(settings.hotkeys);
+  useEffect(() => {
+    if (host || accountId !== OWNER_ID || !("__TAURI_INTERNALS__" in window)) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<HotkeyResult[]>("hotkeys_apply", { bindings: hotkeyBindings(settings.hotkeys) }))
+      .catch(() => {
+        /* 注册失败会在设置页显示，这里不打扰 */
+      });
+    // hotkeysSig 已经代表 combo 内容，避免 settings 其它字段变化时反复注册
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host, accountId, hotkeysSig]);
+
+  // 预热快速切换面板：主窗读完库后再建它的 webview，
+  // 第一次按热键就是「显示一个已经存在的窗口」，不用现等 WebView2 初始化
+  useEffect(() => {
+    if (!ready || host || accountId !== OWNER_ID || !("__TAURI_INTERNALS__" in window)) return;
+    const t = window.setTimeout(() => {
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("warm_switch"))
+        .catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [ready, host, accountId]);
+
   const [ctx, setCtx] = useState<{ x: number; y: number; header: string; items: (CtxItem | "sep")[] } | null>(null);
   const [quickAdd, setQuickAdd] = useState("");
   const [quickFocused, setQuickFocused] = useState(false);
@@ -608,6 +676,10 @@ export function App({
           listen<{ slotId?: string; itemName?: string }>("mini-start", (e) => {
             const { slotId, itemName } = e.payload ?? {};
             if (slotId && itemName) tapItemSlot(core, ui, slotId, itemName);
+          }),
+          // 快速切换面板里选「今日计划」的任务：走和任务行点击完全相同的路径
+          listen<string>("switch-start-task", (e) => {
+            if (typeof e.payload === "string" && e.payload) tapTaskAction(core, ui, e.payload);
           }),
         ]);
       })
@@ -1904,6 +1976,95 @@ function fmtBytes(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
+/** 设置里可改的四项全局快捷键（key 是设置字段，action 是后端动作名） */
+const HOTKEY_FIELDS: { key: keyof Settings["hotkeys"]; action: string; label: string }[] = [
+  { key: "toggleMain", action: "toggle-main", label: "显隐主窗口" },
+  { key: "toggleMini", action: "toggle-mini", label: "迷你条" },
+  { key: "stop", action: "stop", label: "停止计时" },
+  { key: "quickSwitch", action: "switch", label: "快速切换面板" },
+];
+
+/** 快捷键录制框：点一下，按下组合键就生效（必须带一个修饰键，避免抢普通打字） */
+function HotkeyField({
+  value,
+  error,
+  disabled,
+  onCommit,
+}: {
+  value: string;
+  error?: string | null;
+  disabled?: boolean;
+  onCommit: (combo: string) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
+  const capture = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    // Esc 不能冒泡出去：外层用 Esc 关整个设置
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setRecording(false);
+      setHint(null);
+      return;
+    }
+    // Tab 留给切换焦点，不然没法离开这个控件
+    if (e.key === "Tab") {
+      setRecording(false);
+      return;
+    }
+    // Backspace / Delete = 清空这一项（不用这个快捷键）
+    if (e.key === "Backspace" || e.key === "Delete") {
+      e.preventDefault();
+      setRecording(false);
+      setHint(null);
+      e.currentTarget.blur();
+      onCommit("");
+      return;
+    }
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) {
+      e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    const mods: string[] = [];
+    if (e.ctrlKey) mods.push("Ctrl");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+    if (e.metaKey) mods.push("Super");
+    if (!mods.length) {
+      setHint("至少带一个 Ctrl / Alt / Shift");
+      return;
+    }
+    let key = e.key;
+    if (key === " ") key = "Space";
+    else if (key.length === 1) key = key.toUpperCase();
+    setRecording(false);
+    setHint(null);
+    // 录完就放开焦点，避免之后误按又把快捷键改了
+    e.currentTarget.blur();
+    onCommit([...mods, key].join("+"));
+  };
+  return (
+    <span className="hotkey-field">
+      <button
+        type="button"
+        className={`input hotkey-input${recording ? " recording" : ""}${!value && !recording ? " empty" : ""}`}
+        disabled={disabled}
+        title="点一下，然后按下新的组合键；Backspace 清除"
+        onFocus={() => setRecording(true)}
+        onBlur={() => {
+          setRecording(false);
+          setHint(null);
+        }}
+        onKeyDown={capture}
+      >
+        {recording ? "按下组合键…" : value || "未设置"}
+      </button>
+      {(hint || error) && <span className="hotkey-error">{hint ?? error}</span>}
+    </span>
+  );
+}
+
 function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const [settingsTab, setSettingsTab] = useState<"general" | "appearance" | "devices" | "data" | "advanced">("general");
@@ -1951,6 +2112,32 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   }, [accountId, canAutoBackup]);
   // 数据目录只有主人窗口能改
   const canMoveData = isTauri() && accountId === OWNER_ID && !host;
+  // 全局快捷键也只用主人窗口管（本机一份，跟账号数据无关）
+  const canEditHotkeys = canMoveData;
+  const [hotkeyErrors, setHotkeyErrors] = useState<Record<string, string | null>>({});
+  const [hotkeyBusy, setHotkeyBusy] = useState(false);
+  const applyHotkeys = useCallback(
+    (next: Settings["hotkeys"]) => {
+      if (!canEditHotkeys) return;
+      setHotkeyBusy(true);
+      void import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke<HotkeyResult[]>("hotkeys_apply", { bindings: hotkeyBindings(next) }))
+        .then((list) => {
+          const map: Record<string, string | null> = {};
+          for (const r of list ?? []) map[r.action] = r.ok ? null : r.error || "注册失败";
+          setHotkeyErrors(map);
+        })
+        .catch((err) => toast(`快捷键注册失败：${err instanceof Error ? err.message : String(err)}`))
+        .finally(() => setHotkeyBusy(false));
+    },
+    [canEditHotkeys, toast],
+  );
+  // 打开设置就同步一次：注册当前配置，顺便当场显示哪一组被其他软件占了
+  useEffect(() => {
+    applyHotkeys(settings.hotkeys);
+    // 只在打开时检测一次；改键时会单独 apply
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [dirInfo, setDirInfo] = useState<DataDirInfo | null>(null);
   const [disks, setDisks] = useState<DiskRecommendation[] | null>(null);
   const [dirDraft, setDirDraft] = useState("");
@@ -2397,10 +2584,54 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             </label>
           )}
           <div className="field" data-tab="general">
-            全局快捷键（固定）
-            <span className="muted" style={{ lineHeight: 1.7 }}>
-              Ctrl+Alt+T 显隐主窗 · Ctrl+Alt+M 迷你条 · Ctrl+Alt+S 停止当前计时（有挂起则自动恢复上一项）
-            </span>
+            全局快捷键（本机生效，改完立即重新注册）
+            {canEditHotkeys ? (
+              <>
+                {HOTKEY_FIELDS.map((f) => (
+                  <div key={f.key} className="row" style={{ alignItems: "center", gap: 8 }}>
+                    <span style={{ width: 96, fontSize: 12 }}>{f.label}</span>
+                    <HotkeyField
+                      value={settings.hotkeys[f.key]}
+                      disabled={hotkeyBusy}
+                      error={hotkeyErrors[f.action]}
+                      onCommit={(combo) => {
+                        const next = { ...settings.hotkeys, [f.key]: combo };
+                        set({ hotkeys: next });
+                        applyHotkeys(next);
+                      }}
+                    />
+                  </div>
+                ))}
+                <div className="row" style={{ alignItems: "center", gap: 8 }}>
+                  <button
+                    className="mini"
+                    disabled={hotkeyBusy}
+                    onClick={() => {
+                      const next = { ...DEFAULT_HOTKEYS };
+                      set({ hotkeys: next });
+                      applyHotkeys(next);
+                    }}
+                  >
+                    恢复默认
+                  </button>
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    点一下输入框，再按下新组合键；Backspace 清除（不用这一项）。冲突时这里会提示。
+                  </span>
+                </div>
+                <label className="chk" style={{ marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.switchPanel.autoClose}
+                    onChange={(e) => set({ switchPanel: { autoClose: e.target.checked } })}
+                  />
+                  快速切换面板：执行后自动关闭（默认不关，方便连着切几项；不关时 Ctrl+Enter 执行并关闭）
+                </label>
+              </>
+            ) : (
+              <span className="muted" style={{ fontSize: 11 }}>
+                由主人窗口设置
+              </span>
+            )}
           </div>
           <div className="field" data-tab="devices">
             Jira 只读同步（分配给我的未完成工单 → 收件箱任务；token 只存本机）

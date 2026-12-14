@@ -27,7 +27,7 @@ use tauri::{
     Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::MacosLauncher;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub type DbHandle = Arc<Mutex<Connection>>;
 
@@ -1356,6 +1356,138 @@ fn mini_snapshot_data(
     }))
 }
 
+/// 快速切换面板的数据：方块/子项 + 正在计时 + 挂起栈 + 最近用过的子项 + 今日计划任务。
+/// 「最近」只看最近 400 段，不搬整份历史。
+#[tauri::command]
+async fn switch_data(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    today_key: String,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+
+    let mut slots: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT data FROM slots ORDER BY sort")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let raw = row.map_err(|e| e.to_string())?;
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                slots.push(v);
+            }
+        }
+    }
+
+    let runtime: Value = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "active": null, "stack": [] }));
+
+    // 最近用过的子项（同一子项只留最后一次）
+    let mut recent: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT slot_id, slot_name, item_name, end_ms
+                 FROM segments ORDER BY end_ms DESC LIMIT 400",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut seen: HashSet<String> = HashSet::new();
+        for row in rows {
+            let (slot_id, slot_name, item_name, last_end_ms) = row.map_err(|e| e.to_string())?;
+            if !seen.insert(format!("{slot_id}\u{1}{item_name}")) {
+                continue;
+            }
+            recent.push(json!({
+                "slotId": slot_id,
+                "slotName": slot_name,
+                "itemName": item_name,
+                "lastEndMs": last_end_ms,
+            }));
+            if recent.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    // 今日计划任务（未完成）：按计划时间排，最多 60 条
+    let mut tasks: Vec<Value> = Vec::new();
+    {
+        let names: HashMap<String, String> = slots
+            .iter()
+            .filter_map(|s| {
+                Some((
+                    s.get("id")?.as_str()?.to_string(),
+                    s.get("name")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        let mut stmt = conn
+            .prepare("SELECT data FROM tasks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let raw = row.map_err(|e| e.to_string())?;
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if v.get("done").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            if v.get("plannedDate").and_then(Value::as_str) != Some(today_key.as_str()) {
+                continue;
+            }
+            let category = v.get("categoryId").and_then(Value::as_str).unwrap_or("");
+            tasks.push(json!({
+                "id": v.get("id").and_then(Value::as_str).unwrap_or(""),
+                "text": v.get("text").and_then(Value::as_str).unwrap_or(""),
+                "categoryId": v.get("categoryId").cloned().unwrap_or(Value::Null),
+                "slotName": names.get(category).cloned().unwrap_or_else(|| "未分类".to_string()),
+                "plannedMin": v.get("plannedMin").and_then(Value::as_i64),
+            }));
+            if tasks.len() >= 60 {
+                break;
+            }
+        }
+        tasks.sort_by_key(|t| {
+            t.get("plannedMin")
+                .and_then(Value::as_i64)
+                .unwrap_or(24 * 60)
+        });
+    }
+
+    Ok(json!({
+        "slots": slots,
+        "active": runtime.get("active").cloned().unwrap_or(Value::Null),
+        "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
+        "recent": recent,
+        "tasks": tasks,
+    }))
+}
+
 /// 只读查询某个时间范围内的片段：报表/历史页不必把全部记录搬进前端。
 #[tauri::command]
 async fn db_segments_range(
@@ -2492,6 +2624,72 @@ fn toggle_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// 快速切换面板：置顶无边框小窗，复用同一份前端，用 label=switch 渲染。
+/// show_now=false 用于预热：先把 webview 建好但藏着，第一次按热键就不用等初始化。
+fn ensure_switch(app: &tauri::AppHandle, show_now: bool) -> tauri::Result<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("switch") {
+        return Ok(w);
+    }
+    // 默认放在屏幕上方偏中：像命令面板，视线不用来回跑
+    let (mut x, mut y) = (320.0, 200.0);
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let scale = m.scale_factor();
+        let size = m.size();
+        x = ((size.width as f64 / scale - 460.0) / 2.0).max(0.0);
+        y = (size.height as f64 / scale * 0.22).max(0.0);
+    }
+    WebviewWindowBuilder::new(app, "switch", WebviewUrl::App("index.html".into()))
+        .title("快速切换")
+        .theme(Some(tauri::Theme::Dark))
+        .inner_size(460.0, 420.0)
+        .position(x, y)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(show_now)
+        .focused(show_now)
+        .disable_drag_drop_handler()
+        .build()
+}
+
+#[tauri::command]
+async fn toggle_switch(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(w) = app.get_webview_window("switch") {
+        if w.is_visible().map_err(|e| e.to_string())? {
+            w.hide().map_err(|e| e.to_string())?;
+            Ok(false)
+        } else {
+            w.show().map_err(|e| e.to_string())?;
+            w.set_focus().map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+    } else {
+        ensure_switch(&app, true).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+/// 预热面板：主窗加载完后调用，把 webview 悄悄建好（不显示、不抢焦点），
+/// 这样第一次按热键是「显示一个已经存在的窗口」而不是「现建一个 WebView2」。
+#[tauri::command]
+async fn warm_switch(app: tauri::AppHandle) -> Result<(), String> {
+    if app.get_webview_window("switch").is_none() {
+        let w = ensure_switch(&app, false).map_err(|e| e.to_string())?;
+        let _ = w.hide();
+    }
+    Ok(())
+}
+
+/// 面板里选完动作就收起（和 Spotlight 一样，选完不留在屏幕上）
+#[tauri::command]
+fn hide_switch(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("switch") {
+        let _ = w.hide();
+    }
+    Ok(())
+}
+
 /// 迷你条窗口：无边框置顶小窗，复用同一份前端，用 ?view=mini 渲染迷你条
 fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window("mini") {
@@ -3134,6 +3332,196 @@ async fn app_timeline(
     Ok(json!({ "segments": segments }))
 }
 
+/// 全局快捷键的当前配置：组合（规范化后的字符串）→ 动作
+struct Hotkeys {
+    /// 组合（规范化后的字符串）→ 动作
+    map: Mutex<HashMap<String, String>>,
+    /// 配置代号：旧配置的延迟重试不能把新配置里的键又偷偷加回来
+    generation: AtomicU64,
+}
+
+impl Hotkeys {
+    fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct HotkeyBinding {
+    action: String,
+    accelerator: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HotkeyResult {
+    action: String,
+    accelerator: String,
+    ok: bool,
+    error: Option<String>,
+}
+
+fn default_hotkeys() -> Vec<HotkeyBinding> {
+    [
+        ("toggle-main", "ctrl+alt+t"),
+        ("toggle-mini", "ctrl+alt+m"),
+        ("stop", "ctrl+alt+s"),
+        ("switch", "ctrl+alt+k"),
+    ]
+    .into_iter()
+    .map(|(action, accelerator)| HotkeyBinding {
+        action: action.to_string(),
+        accelerator: accelerator.to_string(),
+    })
+    .collect()
+}
+
+/// 用户写的 `Ctrl+Alt+K` 和插件回调给的 `control+alt+keyk` 统一成同一个写法，
+/// 两边用同一个函数，map 里才查得到。
+fn canon_accel(raw: &str) -> Option<String> {
+    raw.trim().parse::<Shortcut>().ok().map(|s| s.into_string())
+}
+
+/// 注册失败时延迟重试：重启应用时旧进程可能还没退出、还占着热键，
+/// 第一次会报 `HotKey already registered`；隔一会儿再试，等旧进程退干净就好了。
+/// 两次都不行，才认为是真的被别的软件占用。
+fn spawn_hotkey_retry(
+    app: tauri::AppHandle,
+    key: String,
+    action: String,
+    generation: u64,
+    left: u8,
+) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let inner = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = inner.state::<Hotkeys>();
+            // 配置已经换过一轮了，别再注册旧键
+            if state.generation.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            if inner.global_shortcut().register(key.as_str()).is_ok() {
+                if let Ok(mut m) = state.map.lock() {
+                    m.insert(key.clone(), action.clone());
+                }
+                return;
+            }
+            if left > 0 {
+                spawn_hotkey_retry(inner.clone(), key.clone(), action.clone(), generation, left - 1);
+            } else {
+                eprintln!(
+                    "全局快捷键 {key} 被其他程序占用，注册失败：可在 设置 → 通用 → 全局快捷键 换一组或清空"
+                );
+            }
+        });
+    });
+}
+
+/// 按一份配置重新注册：先全部注销，再逐个注册，返回每个组合的结果（设置页要显示冲突原因）。
+fn apply_hotkeys(app: &tauri::AppHandle, bindings: Vec<HotkeyBinding>) -> Vec<HotkeyResult> {
+    let state = app.state::<Hotkeys>();
+    let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let _ = app.global_shortcut().unregister_all();
+    let mut map: HashMap<String, String> = HashMap::new();
+    let mut results: Vec<HotkeyResult> = Vec::with_capacity(bindings.len());
+    for b in bindings {
+        // 留空 = 用户明确不要这个快捷键（例如不用迷你条）：跳过注册，不算错误
+        let raw = b.accelerator.trim().to_string();
+        let (accelerator, error) = if raw.is_empty() {
+            (String::new(), None)
+        } else {
+            match canon_accel(&raw) {
+                None => (raw.clone(), Some("组合写法不对，例如 Ctrl+Alt+K".to_string())),
+                Some(key) if map.contains_key(&key) => {
+                    (key, Some("和另一个动作用了同一组键".to_string()))
+                }
+                Some(key) => match app.global_shortcut().register(key.as_str()) {
+                    Ok(()) => {
+                        map.insert(key.clone(), b.action.clone());
+                        (key, None)
+                    }
+                    Err(e) => {
+                        spawn_hotkey_retry(app.clone(), key.clone(), b.action.clone(), generation, 2);
+                        (key, Some(e.to_string()))
+                    }
+                },
+            }
+        };
+        results.push(HotkeyResult {
+            action: b.action,
+            accelerator,
+            ok: error.is_none(),
+            error,
+        });
+    }
+    if let Ok(mut m) = state.map.lock() {
+        *m = map;
+    }
+    results
+}
+
+/// 设置页改快捷键：重新注册并回报每一组是否成功（被别的软件占用时能当场看见）
+#[tauri::command]
+fn hotkeys_apply(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    bindings: Vec<HotkeyBinding>,
+) -> Result<Vec<HotkeyResult>, String> {
+    if window.label() != "main" {
+        return Err("只有主窗口可以修改快捷键".into());
+    }
+    Ok(apply_hotkeys(&app, bindings))
+}
+
+/// 从设置 JSON 里取出快捷键配置；没有 hotkeys 字段返回 None（调用方用默认值）。
+/// 空字符串是「用户明确不要这一项」，要原样保留。
+fn hotkeys_from_settings(raw: &str) -> Option<Vec<HotkeyBinding>> {
+    let settings: Value = serde_json::from_str(raw).ok()?;
+    let h = settings.get("hotkeys")?;
+    let pick = |key: &str, fallback: &str| {
+        h.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .to_string()
+    };
+    Some(vec![
+        HotkeyBinding {
+            action: "toggle-main".into(),
+            accelerator: pick("toggleMain", "ctrl+alt+t"),
+        },
+        HotkeyBinding {
+            action: "toggle-mini".into(),
+            accelerator: pick("toggleMini", "ctrl+alt+m"),
+        },
+        HotkeyBinding {
+            action: "stop".into(),
+            accelerator: pick("stop", "ctrl+alt+s"),
+        },
+        HotkeyBinding {
+            action: "switch".into(),
+            accelerator: pick("quickSwitch", "ctrl+alt+k"),
+        },
+    ])
+}
+
+/// 启动时读主人库里保存的快捷键配置：有配置就按配置注册，完全不碰默认值。
+/// 以前是先注册默认值、等前端起来再覆盖——用户明明把迷你条改成了 Ctrl+Alt+N，
+/// 启动瞬间还是会去抢 Ctrl+Alt+M，被别的软件占着就打印冲突日志（纯噪音）。
+fn saved_hotkeys(app: &tauri::AppHandle) -> Option<Vec<HotkeyBinding>> {
+    let db = app.state::<DbRegistry>();
+    let handle = db.get("owner").ok()?;
+    let conn = handle.lock().ok()?;
+    let raw: String = conn
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| r.get(0))
+        .optional()
+        .ok()??;
+    hotkeys_from_settings(&raw)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -3159,10 +3547,12 @@ pub fn run() {
             app.manage(CompanionRegistry::new());
             app.manage(Arc::new(AppFocus::new()));
             app.manage(Mutex::new(QuitState::default()));
+            app.manage(Hotkeys::new());
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
             let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
             let mini_item = MenuItem::with_id(app, "toggle-mini", "迷你条", true, None::<&str>)?;
+            let switch_item = MenuItem::with_id(app, "quick-switch", "快速切换…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 TimeStack", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
@@ -3170,6 +3560,7 @@ pub fn run() {
                     &toggle_main,
                     &PredefinedMenuItem::separator(app)?,
                     &mini_item,
+                    &switch_item,
                     &PredefinedMenuItem::separator(app)?,
                     &quit,
                 ],
@@ -3182,7 +3573,10 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "toggle-main" => toggle_main_window(app),
                     "toggle-mini" => {
-                        let _ = toggle_mini(app.clone());
+                        tauri::async_runtime::spawn(toggle_mini(app.clone()));
+                    }
+                    "quick-switch" => {
+                        tauri::async_runtime::spawn(toggle_switch(app.clone()));
                     }
                     "quit" => {
                         let _ = request_quit(app.clone(), app.state::<Mutex<QuitState>>());
@@ -3201,12 +3595,10 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 全局快捷键：与其他软件冲突导致注册失败时只打日志，不影响启动
-            for s in ["ctrl+alt+t", "ctrl+alt+m", "ctrl+alt+s"] {
-                if let Err(e) = app.global_shortcut().register(s) {
-                    eprintln!("全局快捷键 {s} 注册失败：{e}");
-                }
-            }
+            // 按库里保存的快捷键注册（没有配置才退回默认值）。
+            // 这里失败不打印：冲突会在设置页对应那一行显示；后台还会重试。
+            let bindings = saved_hotkeys(app.handle()).unwrap_or_else(default_hotkeys);
+            let _ = apply_hotkeys(app.handle(), bindings);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -3220,6 +3612,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, session_locked, alarm_sound, start_window_drag, request_quit, quit_ack, toggle_mini, show_main, export_text_file, mini_snapshot,
+            toggle_switch, hide_switch, warm_switch, switch_data, hotkeys_apply,
             db_segments_range, backup_now, backup_list, backup_restore, backup_status, backup_prune_now,
             data_dir_info, data_dir_move, data_dir_reset, open_data_dir, restart_app, pick_data_dir, disk_recommendations,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
@@ -3230,22 +3623,30 @@ pub fn run() {
             settings_load, settings_save,
             appfocus_set, app_usage, app_timeline
         ])
-        // 全局快捷键：T 显隐主窗、M 迷你条由 Rust 直接收（纯窗口操作）；
-        // S（停止当前计时）要动状态机，转发事件给前端处理——主窗隐藏时也有效
+        // 全局快捷键：动作由设置里的配置决定，这里只按组合查表转发
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        match shortcut.into_string().as_str() {
-                            "ctrl+alt+t" => toggle_main_window(app),
-                            "ctrl+alt+m" => {
-                                let _ = toggle_mini(app.clone());
-                            }
-                            "ctrl+alt+s" => {
-                                let _ = app.emit("quick-stop", ());
-                            }
-                            _ => {}
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    let key = shortcut.into_string();
+                    let action = app
+                        .try_state::<Hotkeys>()
+                        .and_then(|state| state.map.lock().ok().and_then(|m| m.get(&key).cloned()));
+                    match action.as_deref() {
+                        Some("toggle-main") => toggle_main_window(app),
+                        Some("toggle-mini") => {
+                            // 必须是 spawn：直接调用只会拿到一个没被轮询的 Future，什么也不会发生
+                            tauri::async_runtime::spawn(toggle_mini(app.clone()));
                         }
+                        Some("stop") => {
+                            let _ = app.emit("quick-stop", ());
+                        }
+                        Some("switch") => {
+                            tauri::async_runtime::spawn(toggle_switch(app.clone()));
+                        }
+                        _ => {}
                     }
                 })
                 .build(),
@@ -3653,6 +4054,49 @@ mod tests {
             assert!(refs.contains(name), "漏了 {name}：{refs:?}");
         }
         assert!(!refs.contains("stray.png"), "没有引用的文件不该进集合");
+    }
+
+    #[test]
+    fn accel_is_canonicalized_for_lookup() {
+        let base = canon_accel("Ctrl+Alt+K").expect("默认写法要能解析");
+        // 用户写法、插件回调写法、大小写/空格不同 → 必须落到同一个 key
+        assert_eq!(base, canon_accel("control+alt+keyk").unwrap());
+        assert_eq!(base, canon_accel(" alt + ctrl + K ").unwrap());
+        assert_eq!(canon_accel("Shift+F2").unwrap(), canon_accel("shift+f2").unwrap());
+        assert!(canon_accel("").is_none());
+        assert!(canon_accel("Ctrl+Alt").is_none(), "只有修饰键不算组合");
+    }
+
+    #[test]
+    fn default_hotkeys_are_unique_and_parse() {
+        let mut seen = HashSet::new();
+        for binding in default_hotkeys() {
+            let key = canon_accel(&binding.accelerator).expect("默认组合必须能解析");
+            assert!(seen.insert(key), "默认组合重复：{}", binding.accelerator);
+        }
+        assert_eq!(seen.len(), 4, "主窗 / 迷你条 / 停止 / 切换 各一个");
+    }
+
+    #[test]
+    fn hotkeys_come_from_saved_settings() {
+        // 用户把迷你条改成 Ctrl+Alt+N：启动时不能再碰 Ctrl+Alt+M
+        let raw = r#"{"hotkeys":{"toggleMain":"Ctrl+Alt+T","toggleMini":"Ctrl+Alt+N","stop":"Ctrl+Alt+S","quickSwitch":"Ctrl+Alt+K"}}"#;
+        let list = hotkeys_from_settings(raw).expect("有 hotkeys 就要用它们");
+        let mini = list.iter().find(|b| b.action == "toggle-mini").unwrap();
+        assert_eq!(mini.accelerator, "Ctrl+Alt+N");
+
+        // 清空 = 明确不要这一项
+        let raw = r#"{"hotkeys":{"toggleMini":""}}"#;
+        let list = hotkeys_from_settings(raw).unwrap();
+        let mini = list.iter().find(|b| b.action == "toggle-mini").unwrap();
+        assert_eq!(mini.accelerator, "");
+        // 其它没写的字段补默认
+        let main = list.iter().find(|b| b.action == "toggle-main").unwrap();
+        assert_eq!(main.accelerator, "ctrl+alt+t");
+
+        // 旧设置没有 hotkeys 字段：交给调用方用默认值
+        assert!(hotkeys_from_settings(r#"{"theme":"graphite"}"#).is_none());
+        assert!(hotkeys_from_settings("not json").is_none());
     }
 
     #[cfg(windows)]

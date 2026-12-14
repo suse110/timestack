@@ -267,6 +267,14 @@ export function MiniBar() {
       items.push(await PredefinedMenuItem.new({ item: "Separator" }));
       items.push(
         await MenuItem.new({
+          text: "快速切换…",
+          action: () => {
+            void invoke("toggle_switch").catch(() => {});
+          },
+        }),
+      );
+      items.push(
+        await MenuItem.new({
           text: "打开主窗口",
           action: () => {
             void openMain();

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { App } from "./ui/App";
 import { MiniBar } from "./ui/MiniBar";
+import { SwitchPalette } from "./ui/SwitchPalette";
 import { AuthGate } from "./ui/AuthGate";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { accountIdForWindow, isTauri, isHostWindow, OWNER_ID } from "./account";
@@ -37,10 +38,14 @@ if (isTauri()) {
   }
 }
 const isMini = label === "mini" || (!isTauri() && new URLSearchParams(window.location.search).get("view") === "mini");
+const isSwitch =
+  label === "switch" || (!isTauri() && new URLSearchParams(window.location.search).get("view") === "switch");
 const host = isHostWindow();
 
 const content = isMini ? (
   <MiniBar />
+) : isSwitch ? (
+  <SwitchPalette />
 ) : host ? (
   <App accountId={accountIdForWindow()} host />
 ) : isTauri() ? (
@@ -59,7 +64,7 @@ async function boot() {
   }
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <ErrorBoundary label={isMini ? "迷你条" : host ? "家庭空间" : "主界面"}>{content}</ErrorBoundary>
+      <ErrorBoundary label={isMini ? "迷你条" : isSwitch ? "快速切换" : host ? "家庭空间" : "主界面"}>{content}</ErrorBoundary>
     </React.StrictMode>,
   );
 }
