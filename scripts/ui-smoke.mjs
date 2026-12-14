@@ -194,6 +194,7 @@ const expect = [
   ["短离开把「保留在原任务」排第一", m.cases.IdleShort().indexOf("保留在原任务") < m.cases.IdleShort().indexOf("算打断"), "IdleShort"],
   ["长离开把「记到别的事」排在保留前面", m.cases.IdleLong().indexOf("记到别的事") < m.cases.IdleLong().indexOf("保留在原任务"), "IdleLong"],
   ["记住上次同类时长的选择", m.cases.IdleRemembered().indexOf("记为离座") < m.cases.IdleRemembered().indexOf("保留在原任务"), "IdleRemembered"],
+  ["离座弹窗必须显式选一项", m.cases.Idle().includes("选一项才会关闭") && !m.cases.Idle().includes("×"), "Idle"],
   ["无任务离座弹窗只问在做什么", m.cases.Away().includes("刚才在做什么") && m.cases.Away().includes("这段时间在做什么？"), "Away"],
 ];
 for (const [name, ok, from] of expect) {

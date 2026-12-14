@@ -1523,7 +1523,8 @@ export function App({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setCtx(null);
-        setModal(null);
+        // 「离开了一会儿？」必须显式选一项：Esc 也不关（这段时间算给谁不能靠猜）
+        if (!(modal && modal.kind === "idle")) setModal(null);
         setSettingsOpen(false);
         setHelpOpen(false);
       }

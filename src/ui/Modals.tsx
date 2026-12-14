@@ -254,13 +254,20 @@ function IdleModal({ awayBeganAt, returnAt, minutes, remembered, onChoose }: {
   };
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && ui.closeModal()}>
-      <div className="modal">
+    // 不响应点遮罩关闭：这段时间算给谁不能靠猜，必须显式选一项（Esc 也被 App 拦住了）
+    <div className="backdrop">
+      <div
+        className="modal"
+        onKeyDown={(e) => {
+          // 在「别的事」表单里按 Esc 只退回选项，不关整个弹窗
+          if (e.key === "Escape" && other) {
+            e.stopPropagation();
+            setOther(false);
+          }
+        }}
+      >
         <div className="modal-head">
           <span>离开了一会儿？</span>
-          <button className="mini" onClick={ui.closeModal}>
-            ×
-          </button>
         </div>
         <div className="modal-desc">
           {fmtClock(awayBeganAt)}–{fmtClock(returnAt)} 键鼠无输入 {fmtDur(awayDur)}。这段时间怎么算？
@@ -286,6 +293,7 @@ function IdleModal({ awayBeganAt, returnAt, minutes, remembered, onChoose }: {
               }}
             />
           )}
+          <div className="muted idle-must-choose">选一项才会关闭：这段时间算给谁不能靠猜。</div>
         </div>
       </div>
     </div>

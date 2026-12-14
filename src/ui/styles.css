@@ -3246,6 +3246,12 @@ select.field:focus {
   border-color: var(--accent-green-line);
   background: var(--accent-green-bg);
 }
+/* 「离开了一会儿？」没有关闭按钮：必须显式选一项 */
+.idle-must-choose {
+  margin-top: 2px;
+  font-size: 11.5px;
+  text-align: center;
+}
 /* 「记到别的事…」展开的填写区 */
 .away-form {
   display: flex;
