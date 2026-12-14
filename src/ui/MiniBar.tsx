@@ -62,11 +62,15 @@ export interface MiniState {
   lastEndMs?: number | null;
 }
 
+/** 后端 mini_snapshot 返回的精简快照：只有迷你条要显示的那点数据 */
 interface MiniSnapshot {
   active: MiniState["active"];
   stack: MiniStackEntry[];
-  slots?: Slot[];
-  segments?: MiniTimelineSegment[];
+  slots: Slot[];
+  todaySegments: MiniTimelineSegment[];
+  activeSlotTodayMs: number;
+  activeSlotWeekMs: number;
+  lastEndMs: number | null;
 }
 
 /** 从快照拼出与主窗广播同构的「方块 → 子项」菜单数据 */
@@ -92,26 +96,6 @@ function slotMenuOf(slots: Slot[], active: MiniState["active"], stack: MiniStack
   });
 }
 
-/** 某方块在 [fromMs, nowMs] 内已落盘的累计，用于初始快照（之后靠广播） */
-function committedMsOf(segments: MiniTimelineSegment[], slotId: string, fromMs: number, nowMs: number): number {
-  return segments.reduce((sum, seg) => {
-    if (seg.slotId !== slotId) return sum;
-    return sum + Math.max(0, Math.min(nowMs, seg.endMs) - Math.max(fromMs, seg.startMs));
-  }, 0);
-}
-
-/** 今天已落盘、且与今天有交集的片段，裁剪到当天 */
-function todaySegmentsOf(segments: MiniTimelineSegment[], dayStartMs: number, nowMs: number): MiniTimelineSegment[] {
-  return segments
-    .filter((seg) => seg.endMs > dayStartMs && seg.startMs < nowMs)
-    .map((seg) => ({
-      startMs: Math.max(seg.startMs, dayStartMs),
-      endMs: Math.min(seg.endMs, nowMs),
-      slotId: seg.slotId,
-    }))
-    .filter((seg) => seg.endMs > seg.startMs);
-}
-
 /**
  * 置顶迷你条：纯粹的「显示器 + 遥控器」。
  * 不持有数据、不落盘——状态来自主窗广播（ts-state），动作也转发回主窗执行，
@@ -122,36 +106,35 @@ export function MiniBar() {
   const now = useNow();
   const menuRef = useRef<{ close: () => Promise<void> } | null>(null);
 
-  // 初始状态：直接从数据库取一次；之后靠主窗的 ts-state 广播保持同步
+  // 初始状态：只问后端要迷你条要显示的那点数据（几 KB），不再整份读库；
+  // 之后靠主窗的 ts-state 广播保持同步。
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
-        const { snapshot: snap } = await invoke<{ rev: number; snapshot: MiniSnapshot | null }>(
-          "db_load",
-          { accountId: "owner" },
-        );
-        if (snap) {
-          const active = snap.active;
-          const activeSlot = active ? snap.slots?.find((s) => s.id === active.slotId) : undefined;
-          const nowMs = Date.now();
-          const dayStartMs = startOfDay(nowMs);
-          const weekStartMs = startOfWeek(nowMs);
-          const segments = snap.segments ?? [];
-          setSt({
-            active,
-            stack: snap.stack ?? [],
-            slotMenu: slotMenuOf(snap.slots ?? [], active, snap.stack ?? []),
-            dayStartMs,
-            weekStartMs,
-            todaySegments: todaySegmentsOf(segments, dayStartMs, nowMs),
-            activeSlotTodayMs: active ? committedMsOf(segments, active.slotId, dayStartMs, nowMs) : 0,
-            activeSlotWeekMs: active ? committedMsOf(segments, active.slotId, weekStartMs, nowMs) : 0,
-            activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,
-            lastEndMs:
-              segments.reduce((max, seg) => (seg.endMs <= nowMs ? Math.max(max, seg.endMs) : max), 0) || null,
-          });
-        }
+        const nowMs = Date.now();
+        const dayStartMs = startOfDay(nowMs);
+        const weekStartMs = startOfWeek(nowMs);
+        const snap = await invoke<MiniSnapshot>("mini_snapshot", {
+          accountId: "owner",
+          dayStartMs,
+          weekStartMs,
+          nowMs,
+        });
+        const active = snap.active ?? null;
+        const activeSlot = active ? snap.slots.find((s) => s.id === active.slotId) : undefined;
+        setSt({
+          active,
+          stack: snap.stack ?? [],
+          slotMenu: slotMenuOf(snap.slots ?? [], active, snap.stack ?? []),
+          dayStartMs,
+          weekStartMs,
+          todaySegments: snap.todaySegments ?? [],
+          activeSlotTodayMs: snap.activeSlotTodayMs ?? 0,
+          activeSlotWeekMs: snap.activeSlotWeekMs ?? 0,
+          activeSlotGoalMin: activeSlot?.weeklyGoalMin ?? null,
+          lastEndMs: snap.lastEndMs ?? null,
+        });
       } catch {
         /* 非 Tauri 环境或读取失败，等广播 */
       }

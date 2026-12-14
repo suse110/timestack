@@ -642,6 +642,9 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             attachments TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_segments_start ON segments(start_ms);
+        -- 迷你条 / 区间查询要按「结束时间」筛：只有 start 索引时 SELECT ... WHERE end_ms > x
+        -- 得把整张表扫一遍，10 万行要几十毫秒
+        CREATE INDEX IF NOT EXISTS idx_segments_end ON segments(end_ms);
         CREATE TABLE IF NOT EXISTS runtime_state(
             id INTEGER PRIMARY KEY CHECK (id = 1),
             data TEXT NOT NULL
@@ -855,7 +858,7 @@ fn attachment_delete(
 }
 
 #[tauri::command]
-fn export_backup_zip(
+async fn export_backup_zip(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
@@ -907,7 +910,7 @@ fn export_backup_zip(
 }
 
 #[tauri::command]
-fn restore_backup_zip(
+async fn restore_backup_zip(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -961,26 +964,73 @@ fn collect_attachment_refs(v: &Value, out: &mut HashSet<String>) {
     }
 }
 
-/// 启动时清理未被当前快照引用的附件文件（取消编辑、删任务、恢复备份后的残留）。
-/// 引用集合直接在 Rust 侧从库里取（read_snapshot 本来就在这里拼快照），
-/// 不再让前端把整份快照（10 万段约 20MB JSON）经 IPC 传一遍。
+/// 库里被引用的附件文件名：片段 / 任务备注 / 当前计时与挂起栈。
+/// 只查这三处，不拼整份快照。
+fn attachment_refs(conn: &Connection) -> Result<HashSet<String>, String> {
+    let mut refs = HashSet::new();
+    // 片段：绝大多数行是 '[]'，直接过滤掉，避免解析 10 万次
+    let mut stmt = conn
+        .prepare("SELECT attachments FROM segments WHERE attachments IS NOT NULL AND attachments <> '[]'")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let raw = row.map_err(|e| e.to_string())?;
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            collect_attachment_refs(&v, &mut refs);
+        }
+    }
+    drop(stmt);
+    // 任务备注的附件
+    let mut stmt = conn
+        .prepare("SELECT data FROM tasks")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let raw = row.map_err(|e| e.to_string())?;
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(list) = v.get("attachments") {
+                collect_attachment_refs(list, &mut refs);
+            }
+        }
+    }
+    drop(stmt);
+    // 当前计时 / 挂起栈上的附件
+    if let Some(raw) = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+    {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            collect_attachment_refs(&v, &mut refs);
+        }
+    }
+    Ok(refs)
+}
+
+/// 启动时清理未被当前数据引用的附件文件（取消编辑、删任务、恢复备份后的残留）。
+/// 引用集合直接在 Rust 侧从库里取，不再在启动路径上拼一遍整份快照。
 #[tauri::command]
-fn attachment_cleanup(
+async fn attachment_cleanup(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
 ) -> Result<u64, String> {
     require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
-    let conn = handle.lock().map_err(|e| e.to_string())?;
-    let snapshot = read_snapshot(&conn)?;
-    drop(conn);
+    let refs = {
+        let conn = handle.lock().map_err(|e| e.to_string())?;
+        attachment_refs(&conn)?
+    };
     let dir = db.attachment_dir(&account_id);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(0);
     };
-    let mut refs = HashSet::new();
-    collect_attachment_refs(&snapshot, &mut refs);
     let mut removed = 0u64;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -1169,8 +1219,10 @@ fn recover_from_backup(db: &DbRegistry, account_id: &str) -> Option<(String, i64
     Some((name, stamp, bad))
 }
 
+/// 注：重命令一律 async —— Tauri 里同步命令跑在主线程，读库 + 拼 20MB JSON 会把
+/// 界面（以及所有窗口的 IPC）卡住几百毫秒；async 命令跑在运行时线程池。
 #[tauri::command]
-fn db_load(
+async fn db_load(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -1199,9 +1251,114 @@ fn db_load(
     Ok(json!({ "rev": db_rev(&conn)?, "snapshot": read_snapshot(&conn)?, "recovered": recovered }))
 }
 
+/// 迷你条专用快照：只算它真正要显示的那点东西。
+/// 以前迷你条跟主窗一样调 db_load 拿整份快照（10 万片段 ≈ 20MB JSON），
+/// 打开迷你条要解析一遍全库，主窗启动时也白等一次 IPC。这里只有几 KB。
+#[tauri::command]
+async fn mini_snapshot(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    day_start_ms: i64,
+    week_start_ms: i64,
+    now_ms: i64,
+) -> Result<Value, String> {
+    require_caller(&window, &account_id)?;
+    let handle = db.get(&account_id)?;
+    let conn = handle.lock().map_err(|e| e.to_string())?;
+    mini_snapshot_data(&conn, day_start_ms, week_start_ms, now_ms)
+}
+
+fn mini_snapshot_data(
+    conn: &Connection,
+    day_start_ms: i64,
+    week_start_ms: i64,
+    now_ms: i64,
+) -> Result<Value, String> {
+    let runtime: Value = conn
+        .query_row("SELECT data FROM runtime_state WHERE id = 1", [], |r| r.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "active": null, "stack": [] }));
+    let active = runtime.get("active").cloned().unwrap_or(Value::Null);
+
+    // 今天的片段（裁剪到现在为止），迷你条底部时间轴用
+    let mut today: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT MAX(start_ms, ?1), MIN(end_ms, ?2), slot_id
+                 FROM segments WHERE end_ms > ?1 AND start_ms < ?2 ORDER BY start_ms",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![day_start_ms, now_ms], |r| {
+                Ok(json!({
+                    "startMs": r.get::<_, i64>(0)?,
+                    "endMs": r.get::<_, i64>(1)?,
+                    "slotId": r.get::<_, String>(2)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            today.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+
+    let slot_ms = |slot_id: &str, from_ms: i64| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(MIN(end_ms, ?2) - MAX(start_ms, ?1)), 0)
+             FROM segments WHERE slot_id = ?3 AND start_ms < ?2 AND end_ms > ?1",
+            params![from_ms, now_ms, slot_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    let active_slot = active.get("slotId").and_then(Value::as_str);
+    let (today_ms, week_ms) = match active_slot {
+        Some(id) => (slot_ms(id, day_start_ms), slot_ms(id, week_start_ms)),
+        None => (0, 0),
+    };
+
+    let last_end: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(end_ms) FROM segments WHERE end_ms <= ?1",
+            params![now_ms],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut slots: Vec<Value> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT data FROM slots ORDER BY sort")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let raw = row.map_err(|e| e.to_string())?;
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                slots.push(v);
+            }
+        }
+    }
+
+    Ok(json!({
+        "active": active,
+        "stack": runtime.get("stack").cloned().unwrap_or_else(|| json!([])),
+        "slots": slots,
+        "todaySegments": today,
+        "activeSlotTodayMs": today_ms,
+        "activeSlotWeekMs": week_ms,
+        "lastEndMs": last_end,
+    }))
+}
+
 /// 只读查询某个时间范围内的片段：报表/历史页不必把全部记录搬进前端。
 #[tauri::command]
-fn db_segments_range(
+async fn db_segments_range(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -1442,7 +1599,7 @@ fn save_snapshot(
 /// 每次状态变化后调用。Tauri 自动把前端传的 camelCase（`deletedSegmentIds` / `baseRev` / `tzOffsetMin`）
 /// 映射到 `deleted_segment_ids` / `base_rev` / `tz_offset_min`。
 #[tauri::command]
-fn db_save(
+async fn db_save(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -1470,7 +1627,7 @@ fn db_save(
 /// 破坏性操作（恢复备份）之前调用：强制给当前数据留一份备份（含附件）。
 /// 失败就报错，前端据此中止恢复 —— 没有退路就不覆盖。
 #[tauri::command]
-fn backup_now(
+async fn backup_now(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -1500,7 +1657,7 @@ struct BackupInfo {
 
 /// 自动备份列表（新的在前），设置页「数据」里展示
 #[tauri::command]
-fn backup_list(
+async fn backup_list(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -1531,7 +1688,7 @@ fn backup_list(
 
 /// 读出一份自动备份的快照（前端确认后再写入）。备份带附件留底时把附件文件补回附件目录（只补不删）。
 #[tauri::command]
-fn backup_restore(
+async fn backup_restore(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -2877,7 +3034,7 @@ fn appfocus_set(
 const SELF_APP_FILTER: &str = "LOWER(app) NOT IN ('time-stack.exe', 'timestack.exe')";
 
 #[tauri::command]
-fn app_usage(
+async fn app_usage(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -2941,7 +3098,7 @@ fn app_usage(
 /// 区间内的前台程序时间线：按事件返回，前端按本地日期画成条形图。
 /// 只取最近 8000 段（单日/周视图远小于这个量级），避免年视图把大 JSON 推给前端。
 #[tauri::command]
-fn app_timeline(
+async fn app_timeline(
     window: tauri::WebviewWindow,
     db: State<'_, DbRegistry>,
     account_id: String,
@@ -3062,7 +3219,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            db_load, db_save, db_path, idle_ms, session_locked, alarm_sound, start_window_drag, request_quit, quit_ack, toggle_mini, show_main, export_text_file,
+            db_load, db_save, db_path, idle_ms, session_locked, alarm_sound, start_window_drag, request_quit, quit_ack, toggle_mini, show_main, export_text_file, mini_snapshot,
             db_segments_range, backup_now, backup_list, backup_restore, backup_status, backup_prune_now,
             data_dir_info, data_dir_move, data_dir_reset, open_data_dir, restart_app, pick_data_dir, disk_recommendations,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
@@ -3463,6 +3620,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn attachment_refs_covers_segment_task_and_runtime() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let snap = json!({
+            "slots": [json!({ "id": "dev", "name": "研发", "items": [] })],
+            "tasks": [json!({
+                "id": "t1", "text": "写代码",
+                "attachments": [{ "file": "task.png", "thumb": "task_thumb.png" }]
+            })],
+            "alarms": [],
+            "segments": [json!({
+                "id": "s1", "startMs": 1, "endMs": 2,
+                "slotId": "dev", "slotName": "研发", "itemName": "写代码", "sessionId": "x",
+                "attachments": [{ "file": "seg.png", "thumb": "seg_thumb.png" }]
+            })],
+            "active": {
+                "slotId": "dev", "slotName": "研发", "itemName": "写代码", "sessionId": "x",
+                "startMs": 3, "accumulatedMs": 0, "note": "",
+                "attachments": [{ "file": "active.png" }]
+            },
+            "stack": [],
+            "sessionSeq": 1,
+        });
+        save_snapshot(&mut conn, &snap, &[], false, None, "main").unwrap();
+
+        let refs = attachment_refs(&conn).unwrap();
+        for name in [
+            "task.png", "task_thumb.png", "seg.png", "seg_thumb.png", "active.png",
+        ] {
+            assert!(refs.contains(name), "漏了 {name}：{refs:?}");
+        }
+        assert!(!refs.contains("stray.png"), "没有引用的文件不该进集合");
+    }
+
     #[cfg(windows)]
     #[test]
     fn fixed_disks_lists_system_drive() {        let disks = fixed_disks();
@@ -3471,5 +3663,50 @@ mod tests {
             assert!(root.ends_with(":\\"), "盘符格式不对：{root}");
             assert!(total >= free, "总量不该小于剩余：{root}");
         }
+    }
+
+    #[test]
+    fn mini_snapshot_only_returns_today_and_active_sums() {        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        let hour = 3_600_000i64;
+        let day_start = 1_700_000_000_000i64;
+        let now = day_start + 14 * hour;
+        let seg = |id: &str, slot: &str, start: i64, end: i64| {
+            json!({
+                "id": id, "startMs": start, "endMs": end,
+                "slotId": slot, "slotName": slot, "itemName": "写代码",
+                "sessionId": "s1",
+            })
+        };
+        let snap = json!({
+            "slots": [json!({ "id": "dev", "name": "研发", "items": [] }),
+                      json!({ "id": "life", "name": "生活", "items": [] })],
+            "tasks": [],
+            "alarms": [],
+            "segments": [
+                // 昨天的一小时：不进 todaySegments，也不算今日累计
+                seg("s0", "dev", day_start - 20 * hour, day_start - 19 * hour),
+                seg("s1", "dev", day_start + 10 * hour, day_start + 11 * hour),
+                seg("s2", "life", day_start + 12 * hour, day_start + 13 * hour),
+                // 还没结束的一段（被 now 裁掉）
+                seg("s3", "dev", day_start + 13 * hour + 30 * 60_000, now + hour),
+            ],
+            "active": { "slotId": "dev", "slotName": "研发", "itemName": "写代码", "startMs": now },
+            "stack": [],
+            "sessionSeq": 2,
+        });
+        save_snapshot(&mut conn, &snap, &[], false, None, "main").unwrap();
+
+        let mini = mini_snapshot_data(&conn, day_start, day_start, now).unwrap();
+        assert_eq!(mini["slots"].as_array().unwrap().len(), 2);
+        let today = mini["todaySegments"].as_array().unwrap();
+        assert_eq!(today.len(), 3, "只返回今天的片段：{today:?}");
+        assert_eq!(today[2]["endMs"].as_i64().unwrap(), now, "未结束的段裁到 now");
+        // dev 今天 1 小时 + 被裁到 now 的半小时
+        assert_eq!(mini["activeSlotTodayMs"].as_i64().unwrap(), hour + 30 * 60_000);
+        assert_eq!(mini["activeSlotWeekMs"].as_i64().unwrap(), hour + 30 * 60_000);
+        assert_eq!(mini["lastEndMs"].as_i64().unwrap(), day_start + 13 * hour, "只算已经结束的段");
+        assert_eq!(mini["active"]["slotId"], "dev");
+        assert_eq!(mini["stack"].as_array().unwrap().len(), 0);
     }
 }
