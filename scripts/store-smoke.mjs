@@ -105,15 +105,21 @@ const saved1 = readSaved();
 check("加载后改动能写库", e1 === null && !!saved1 && saved1.tasks.some((t) => t.text === "回归测试任务A"));
 
 // 7. 保存失败：返回错误 + 订阅回调 + 之后恢复
+// （persistNow 现在会跳过「没有任何改动」的写入，所以每次重试前先制造一个改动）
 const seen = [];
 const off = m.onStorageError((msg) => seen.push(msg));
 failWrites = true;
+m.core.addTask({ text: "失败重试的任务" });
 const e2 = await m.persistNow();
 check("保存失败返回错误并上报", typeof e2 === "string" && e2.length > 0 && m.getStorageError() === e2 && seen.includes(e2));
 failWrites = false;
 const e3 = await m.persistNow();
 check("恢复后错误清空", e3 === null && m.getStorageError() === null);
 off();
+
+// 7.5 没有改动时直接跳过，不再白写一次（退出时不卡）
+const eClean = await m.persistNow();
+check("没有改动时跳过写库", eClean === null);
 
 // 8. 连续保存串行：最终落库的是最新状态
 m.core.addTask({ text: "回归测试任务B" });

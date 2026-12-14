@@ -14,7 +14,7 @@ import { TodayView } from "./TodayView";
 import { TaskPanel } from "./TaskPanel";
 import { Reports } from "./Reports";
 import { AdjustPill, type PillState } from "./AdjustPill";
-import { readSettingsRaw, writeSettingsRaw } from "./settingsStore";
+import { readSettingsRaw, writeSettingsRaw, flushSettings } from "./settingsStore";
 import { getAuthToken, isTauri, OWNER_ID } from "../account";
 import { presence } from "./presence";
 import { Modals, type IdleBucket, type IdleChoice, type ModalState } from "./Modals";
@@ -411,7 +411,8 @@ export function App({
         const listen = current.listen.bind(current) as typeof import("@tauri-apps/api/event").listen;
         return listen("ts-quit-requested", async () => {
           try {
-            await persistNow();
+            // 数据落盘 + 设置里还没写完的防抖一起刷掉，别丢「刚改的快捷键」这种小改动
+            await Promise.all([persistNow(), flushSettings(accountId)]);
           } finally {
             const { invoke } = await import("@tauri-apps/api/core");
             await invoke("quit_ack").catch(() => {});

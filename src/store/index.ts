@@ -325,6 +325,19 @@ async function writeOnce(force: boolean): Promise<string | null> {
   }
 }
 
+/** 自上次成功写库以来有没有真的变化（退出/关窗时用来跳过没必要的写入） */
+function hasUnsavedChanges(): boolean {
+  // 启动自愈改过片段时 dirty 是 null（要求全量重发）：这种情况也必须写
+  const dirty = core.getDirtySegments();
+  if (dirty === null || dirty.length > 0) return true;
+  return (
+    core.segmentsEpoch !== lastSavedSegmentsEpoch ||
+    core.tasksEpoch !== lastSavedTasksEpoch ||
+    core.alarmsEpoch !== lastSavedAlarmsEpoch ||
+    runtimeSig(core) !== lastSavedRuntimeSig
+  );
+}
+
 /**
  * 立刻写库（串行排队，后写的永远是最新的）。
  * 返回错误信息，成功返回 null；演示模式或还没读完库时直接返回 null（不写）。
@@ -336,6 +349,8 @@ export function persistNow(force = false): Promise<string | null> {
     saveTimer = undefined;
   }
   if (demoMode || !loaded) return Promise.resolve(null);
+  // 没有改动就不写：点托盘「退出」时这一步能立刻回执，不用白等一次存盘
+  if (!force && !hasUnsavedChanges()) return Promise.resolve(null);
   const run = chain.then(() => writeOnce(force));
   chain = run.catch(() => {});
   return run;

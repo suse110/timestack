@@ -99,6 +99,19 @@ export function writeSettingsRaw(accountId: string, value: string): void {
   );
 }
 
+/** 立刻把该账号的设置写回库（退出前用：别让 250ms 防抖里的改动丢掉） */
+export function flushSettings(accountId: string): Promise<void> {
+  const prev = timers.get(accountId);
+  if (prev === undefined) return Promise.resolve();
+  window.clearTimeout(prev);
+  timers.delete(accountId);
+  const value = cache.get(accountId);
+  if (!isTauri() || value === undefined || value === null) return Promise.resolve();
+  return invokeCmd("settings_save", { accountId, data: value })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
 /** 补时浮条的自动弹出阈值（分钟；0 = 从不自动弹）。默认读当前窗口所属账号。 */
 export function readBackfillThresholdMin(accountId = accountIdForWindow()): number {
   try {

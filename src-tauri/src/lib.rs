@@ -2552,9 +2552,10 @@ fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
 
-/// 退出流程：托盘「退出」先让每个有数据的窗口把改动写完，再真正退出（最多等 10 秒，给慢磁盘留足时间）
-/// 到点仍没回执才强退：库本身是事务写的，强退不会写坏，只是最后那一笔可能没落盘。
-const QUIT_WAIT_MS: u64 = 10_000;
+/// 退出流程：托盘「退出」先让每个有数据的窗口把改动写完，再真正退出。
+/// 正常情况下回执只要几十毫秒；5 秒还没回执就强退（库是事务写的，强退不会写坏，
+/// 只是最后那一笔可能没落盘）。等太久会让用户以为程序卡死了。
+const QUIT_WAIT_MS: u64 = 5_000;
 #[derive(Default)]
 struct QuitState {
     requested: bool,
