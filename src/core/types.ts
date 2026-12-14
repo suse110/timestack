@@ -231,6 +231,7 @@ export type TapResult =
   | { type: "stop"; finished: Segment | null }
   | { type: "stop_and_resume"; finished: Segment | null; resumed: ActiveTask }
   | { type: "resume"; active: ActiveTask }
+  | { type: "suspend"; suspended: StackEntry; resumed: ActiveTask | null }
   | { type: "amend"; oldName: string; newName: string }
   | { type: "blocked"; task: Task; by: Task[] }
   | { type: "split"; oldName: string; newName: string; finished: Segment | null; active: ActiveTask };

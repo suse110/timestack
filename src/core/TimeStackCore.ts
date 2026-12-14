@@ -1651,12 +1651,12 @@ export class TimeStackCore {
     if (idx >= 0) slot.index = idx;
   }
 
-  private pushCurrent(now: number) {
-    if (!this.active) return;
+  private pushCurrent(now: number): StackEntry | null {
+    if (!this.active) return null;
     const cur = this.active;
     this.commitActive(now, false);
     if (this.stack.length >= MAX_STACK) this.stack.shift();
-    this.stack.push({
+    const entry: StackEntry = {
       slotId: cur.slotId,
       slotName: cur.slotName,
       itemName: cur.itemName,
@@ -1667,7 +1667,9 @@ export class TimeStackCore {
       note: cur.note,
       noteAt: cur.noteAt,
       attachments: cur.attachments,
-    });
+    };
+    this.stack.push(entry);
+    return entry;
   }
 
   private resumeEntry(entry: StackEntry, now: number): ActiveTask {
@@ -2009,6 +2011,32 @@ export class TimeStackCore {
       this.splitActiveAt(input.startMs, input.endMs, true);
     }
     return this.insertSegment({ ...input, itemName }, true);
+  }
+
+  /**
+   * 挂起当前计时项（压栈），并自动恢复栈里「最近挂起」的那一项继续计时。
+   * 快速切换面板用：回车选中正在执行的那一行 = 先挂起它，再把最近压栈的捞出来做。
+   * 与 tap/tapItem 点同一项的区别：那是「停止」（结束该片段、不入栈），这里保留 session 可恢复。
+   * 栈里没有别的项时就只挂起，不自动开始任何东西。
+   */
+  suspendActive(): TapResult {
+    if (!this.active) return { type: "noop" };
+    const now = this.now();
+    // 压栈前先记住栈顶：pushCurrent 之后当前项会占住栈顶，不能再取 last
+    const top = this.stack.length > 0 ? this.stack[this.stack.length - 1] : null;
+    const suspended = this.pushCurrent(now);
+    if (!suspended) return { type: "noop" };
+    if (top) {
+      const idx = this.stack.indexOf(top);
+      if (idx !== -1) {
+        const [entry] = this.stack.splice(idx, 1);
+        const resumed = this.resumeEntry(entry, now);
+        this.emit();
+        return { type: "suspend", suspended, resumed };
+      }
+    }
+    this.emit();
+    return { type: "suspend", suspended, resumed: null };
   }
 
   /** 恢复挂起栈中指定的一项（顶栏面包屑点击，支持同方块多个挂起项） */

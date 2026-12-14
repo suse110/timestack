@@ -77,8 +77,9 @@ function clockOf(min: number): string {
 }
 
 /**
- * 快速切换面板：全局热键唤起，输入过滤，回车开始。
- * 只承担「换一个正在做的子项 / 开始一个今日计划任务」这一件事，
+ * 快速切换面板：全局热键唤起，输入过滤，回车执行。
+ * 语义：选中「挂起 / 计划 / 最近 / 子项」= 开始做这一项；
+ * 选中「运行中」= 挂起当前项，并自动把最近挂起的另一项捞出来继续。
  * 动作全部转发给主窗走同一条状态机（压栈、8 秒改名、恢复挂起、音效都一致）。
  */
 export function SwitchPalette() {
@@ -226,7 +227,7 @@ export function SwitchPalette() {
         slotId: data.active.slotId,
         slotName: data.active.slotName,
         itemName: data.active.itemName,
-        hint: `已计时 ${fmtDurShort(data.active.accumulatedMs + Math.max(0, now - data.active.startMs))} · 回车停止`,
+        hint: `已计时 ${fmtDurShort(data.active.accumulatedMs + Math.max(0, now - data.active.startMs))} · 回车挂起`,
         accent: accentOf.get(data.active.slotId),
       });
     }
@@ -237,7 +238,7 @@ export function SwitchPalette() {
         slotId: e.slotId,
         slotName: e.slotName,
         itemName: e.itemName,
-        hint: `累计 ${fmtDurShort(e.accumulatedMs)} · 回车恢复`,
+        hint: `累计 ${fmtDurShort(e.accumulatedMs)} · 回车开始`,
         accent: accentOf.get(e.slotId),
       });
     }
@@ -321,7 +322,8 @@ export function SwitchPalette() {
       busyRef.current = true;
       try {
         if (row.kind === "active") {
-          await emit("quick-stop");
+          // 正在执行的这一项：挂起它（保留 session），并把最近挂起的另一项捞出来继续
+          await emit("switch-suspend", { slotId: row.slotId, itemName: row.itemName });
         } else if (row.kind === "task" && row.taskId) {
           await emit("switch-start-task", row.taskId);
         } else if (row.slotId) {

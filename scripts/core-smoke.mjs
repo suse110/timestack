@@ -389,6 +389,37 @@ const stackBefore25 = c12.stack.length;
 const t25f = c12.tapItem("study", "看技术书");
 check("tapItem 有挂起项时启动别的子项保留围栈", t25f.type === "interrupt" && c12.active.itemName === "看技术书" && c12.stack.length === stackBefore25 + 1 && c12.stack[0].itemName === "同事答疑");
 
+// 25b. suspendActive：快速切换面板回车「运行中」= 挂起它，并接着做最近挂起的另一项
+const c12b = new m.TimeStackCore(() => clock);
+c12b.load(m.emptySnapshot());
+c12b.tapItem("dev", "主线开发");
+adv(6);
+c12b.tapItem("interrupt", "同事答疑"); // 主线开发挂起，同事答疑在跑
+adv(4);
+const stackBefore25b = c12b.stack.length;
+const t25g = c12b.suspendActive();
+check(
+  "suspendActive 挂起当前项并恢复最近挂起项",
+  t25g.type === "suspend" &&
+    t25g.suspended.itemName === "同事答疑" &&
+    t25g.resumed?.itemName === "主线开发" &&
+    c12b.active.itemName === "主线开发" &&
+    c12b.stack.length === stackBefore25b &&
+    c12b.stack[c12b.stack.length - 1].itemName === "同事答疑",
+);
+check("suspendActive 不丢当前项的 session", c12b.stack[c12b.stack.length - 1].sessionId === t25g.suspended.sessionId);
+// 栈里没有别的项：只挂起，不自动开始任何东西
+const c12c = new m.TimeStackCore(() => clock);
+c12c.load(m.emptySnapshot());
+c12c.tapItem("dev", "主线开发");
+adv(3);
+const t25h = c12c.suspendActive();
+check(
+  "suspendActive 栈空时只挂起",
+  t25h.type === "suspend" && t25h.resumed === null && c12c.active === null && c12c.stack.length === 1 && c12c.stack[0].itemName === "主线开发",
+);
+check("suspendActive 空闲时 noop", c12c.suspendActive().type === "noop");
+
 // 26. 计划：日期、排序、清除
 const c13 = new m.TimeStackCore(() => clock);
 c13.load(m.emptySnapshot());

@@ -29,7 +29,14 @@ import { LiveClock, LiveDuration } from "./LiveClock";
 import { UndoPill } from "./UndoPill";
 import { TimeField, timeToMinutes } from "./DateTimeFields";
 import type { AlarmRepeat, Task, Snapshot } from "../core/types";
-import { longPressSlot, markTaskDoneAction, tapItemSlot, tapSlot, tapTaskAction } from "../store/actions";
+import {
+  longPressSlot,
+  markTaskDoneAction,
+  suspendActiveAction,
+  tapItemSlot,
+  tapSlot,
+  tapTaskAction,
+} from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
 import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
 import { DEFAULT_TILE_SWIPE, TILE_SWIPE_LABELS, type TileSwipeAction, type TileSwipeMap } from "./tileConfig";
@@ -677,6 +684,17 @@ export function App({
           listen<{ slotId?: string; itemName?: string }>("mini-start", (e) => {
             const { slotId, itemName } = e.payload ?? {};
             if (slotId && itemName) tapItemSlot(core, ui, slotId, itemName);
+          }),
+          // 快速切换面板里选「正在执行」的那一项：挂起它，并接着做最近挂起的另一项。
+          // 带上身份核对：面板显示的行可能比主窗状态慢半拍，不是当前项就按「开始这一项」处理，
+          // 避免误挂起别的任务。
+          listen<{ slotId?: string; itemName?: string }>("switch-suspend", (e) => {
+            const { slotId, itemName } = e.payload ?? {};
+            if (core.active && core.active.slotId === slotId && core.active.itemName === itemName) {
+              suspendActiveAction(core, ui);
+            } else if (slotId && itemName) {
+              tapItemSlot(core, ui, slotId, itemName);
+            }
           }),
           // 快速切换面板里选「今日计划」的任务：走和任务行点击完全相同的路径
           listen<string>("switch-start-task", (e) => {

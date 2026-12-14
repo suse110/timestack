@@ -55,6 +55,11 @@ export function tapItemSlot(core: TimeStackCore, ui: UiApi, slotId: string, item
   return applyTap(core, ui, core.tapItem(slotId, itemName));
 }
 
+/** 快速切换面板：回车当前项 = 挂起它，并接着做最近挂起的另一项 */
+export function suspendActiveAction(core: TimeStackCore, ui: UiApi): TapResult {
+  return applyTap(core, ui, core.suspendActive());
+}
+
 function applyTap(core: TimeStackCore, ui: UiApi, res: TapResult): TapResult {
   switch (res.type) {
     case "start":
@@ -86,6 +91,21 @@ function applyTap(core: TimeStackCore, ui: UiApi, res: TapResult): TapResult {
       sfx.resume();
       const held = res.active.suspendedAt ? Math.max(1, Math.round((Date.now() - res.active.suspendedAt) / 60000)) : null;
       ui.resumeBanner(held ? `已恢复「${res.active.itemName}」· 挂起了 ${held} 分钟` : `恢复「${res.active.itemName}」`);
+      break;
+    }
+    case "suspend": {
+      if (res.resumed) {
+        sfx.resume();
+        const held = res.resumed.suspendedAt ? Math.max(1, Math.round((Date.now() - res.resumed.suspendedAt) / 60000)) : null;
+        ui.resumeBanner(
+          held
+            ? `已挂起「${res.suspended.itemName}」→ 恢复「${res.resumed.itemName}」· 挂起了 ${held} 分钟`
+            : `已挂起「${res.suspended.itemName}」→ 恢复「${res.resumed.itemName}」`,
+        );
+      } else {
+        sfx.stop();
+        ui.toast(`已挂起「${res.suspended.itemName}」，栈里没有别的项`);
+      }
       break;
     }
     case "blocked":
