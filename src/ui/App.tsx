@@ -1856,6 +1856,54 @@ interface BackupInfo {
   hasAttachments: boolean;
 }
 
+/** 备份现状（由后端 backup_status 返回） */
+interface BackupStatus {
+  dir: string;
+  count: number;
+  bytes: number;
+  oldestMs: number | null;
+  newestMs: number | null;
+  lastError: string | null;
+  intervalMs: number;
+  keepHours: number;
+  keepDays: number;
+  maxBytes: number;
+  prunableFiles: number;
+  prunableBytes: number;
+}
+
+/** 数据目录信息（由后端 data_dir_info 返回） */
+interface DataDirInfo {
+  dir: string;
+  isDefault: boolean;
+  defaultDir: string;
+  locationFile: string;
+  usedBytes: number;
+  freeBytes: number | null;
+}
+
+/** 一块磁盘的推荐信息（由后端 disk_recommendations 返回） */
+interface DiskRecommendation {
+  root: string;
+  freeBytes: number;
+  totalBytes: number;
+  suggestedDir: string;
+  current: boolean;
+}
+
+/** 字节数 → 人看的大小 */
+function fmtBytes(n: number): string {
+  if (!(n > 0)) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
 function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const [settingsTab, setSettingsTab] = useState<"general" | "appearance" | "devices" | "data" | "advanced">("general");
@@ -1880,16 +1928,124 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   // 自动备份只存在于桌面版真实账号的 SQLite 库里
   const canAutoBackup = isTauri() && accountId !== "demo";
   const [backups, setBackups] = useState<BackupInfo[] | null>(null);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [pruneBusy, setPruneBusy] = useState(false);
   const loadBackups = useCallback(() => {
     if (!canAutoBackup) return;
+    const tzOffsetMin = new Date().getTimezoneOffset();
     void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke<BackupInfo[]>("backup_list", { accountId }))
-      .then((list) => setBackups(Array.isArray(list) ? list : []))
-      .catch(() => setBackups([]));
+      .then(({ invoke }) =>
+        Promise.all([
+          invoke<BackupInfo[]>("backup_list", { accountId }),
+          invoke<BackupStatus>("backup_status", { accountId, tzOffsetMin }),
+        ]),
+      )
+      .then(([list, status]) => {
+        setBackups(Array.isArray(list) ? list : []);
+        setBackupStatus(status ?? null);
+      })
+      .catch(() => {
+        setBackups([]);
+        setBackupStatus(null);
+      });
   }, [accountId, canAutoBackup]);
+  // 数据目录只有主人窗口能改
+  const canMoveData = isTauri() && accountId === OWNER_ID && !host;
+  const [dirInfo, setDirInfo] = useState<DataDirInfo | null>(null);
+  const [disks, setDisks] = useState<DiskRecommendation[] | null>(null);
+  const [dirDraft, setDirDraft] = useState("");
+  const [dirBusy, setDirBusy] = useState(false);
+  const loadDirInfo = useCallback(() => {
+    if (!canMoveData) return;
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        Promise.all([
+          invoke<DataDirInfo>("data_dir_info"),
+          invoke<DiskRecommendation[]>("disk_recommendations").catch(() => [] as DiskRecommendation[]),
+        ]),
+      )
+      .then(([info, list]) => {
+        setDirInfo(info);
+        setDirDraft(info.dir);
+        setDisks(Array.isArray(list) ? list : []);
+      })
+      .catch(() => setDirInfo(null));
+  }, [canMoveData]);
   useEffect(() => {
-    if (settingsTab === "data") loadBackups();
-  }, [settingsTab, loadBackups]);
+    if (settingsTab === "data") {
+      loadBackups();
+      loadDirInfo();
+    }
+  }, [settingsTab, loadBackups, loadDirInfo]);
+  const pickDataDir = async () => {
+    setDirBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const picked = await invoke<string | null>("pick_data_dir");
+      if (picked) setDirDraft(picked);
+    } catch (err) {
+      toast(`打开目录选择器失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDirBusy(false);
+    }
+  };
+  const moveDataDir = async (target: string) => {
+    const oldDir = dirInfo?.dir ?? "";
+    if (!window.confirm(`把数据库、附件和备份整体复制到：\n${target}\n\n旧目录的数据会保留，不会自动删除。复制完成后应用会自动重启。继续？`)) return;
+    setDirBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const info = await invoke<DataDirInfo>("data_dir_move", { target });
+      setDirInfo(info);
+      window.alert(`已复制到：\n${info.dir}\n\n应用将重启并从新位置读取数据。旧目录保留在：\n${oldDir}`);
+      await invoke("restart_app");
+    } catch (err) {
+      toast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+      setDirBusy(false);
+    }
+  };
+  const resetDataDir = async () => {
+    if (!dirInfo) return;
+    if (!window.confirm(`把当前数据复制回默认目录：\n${dirInfo.defaultDir}\n\n默认目录里若有旧库会先改名保留，不会覆盖。复制完成后应用会自动重启。继续？`)) return;
+    setDirBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const info = await invoke<DataDirInfo>("data_dir_reset");
+      setDirInfo(info);
+      window.alert(`已复制回：\n${info.dir}\n\n应用将重启并从默认位置读取数据。`);
+      await invoke("restart_app");
+    } catch (err) {
+      toast(`恢复默认目录失败：${err instanceof Error ? err.message : String(err)}`);
+      setDirBusy(false);
+    }
+  };
+  const openDataDir = (which?: "backups") => {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("open_data_dir", { which }))
+      .catch((err) => toast(`打开失败：${err instanceof Error ? err.message : String(err)}`));
+  };
+  const pruneBackups = async () => {
+    if (!backupStatus) return;
+    const tip = backupStatus.prunableFiles
+      ? `将按新策略删掉 ${backupStatus.prunableFiles} 份旧备份，并把老的明文备份压缩，预计腾出 ${fmtBytes(backupStatus.prunableBytes)}+。\n\n只动备份，不动数据库。继续？`
+      : "将把老的明文备份压缩成 .json.gz，不删任何数据。继续？";
+    if (!window.confirm(tip)) return;
+    setPruneBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const status = await invoke<BackupStatus>("backup_prune_now", {
+        accountId,
+        tzOffsetMin: new Date().getTimezoneOffset(),
+      });
+      setBackupStatus(status);
+      loadBackups();
+      toast(`已清理：剩 ${status.count} 份，占用 ${fmtBytes(status.bytes)}`);
+    } catch (err) {
+      toast(`清理失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPruneBusy(false);
+    }
+  };
   const addAlarmFromDraft = () => {
     const hm = /^(\d{1,2}):(\d{2})$/.exec(alarmDraft.time.trim());
     if (!hm || Number(hm[1]) > 23 || Number(hm[2]) > 59) {
@@ -2695,6 +2851,81 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               允许把备注原文发给模型
             </label>
           </div>
+          {canMoveData && (
+            <div className="field" data-tab="data">
+              数据存储位置
+              {dirInfo === null ? (
+                <span className="muted">正在读取…</span>
+              ) : (
+                <>
+                  <div className="row" style={{ alignItems: "center", gap: 8 }}>
+                    <span className="mono" style={{ wordBreak: "break-all", flex: 1 }}>
+                      {dirInfo.dir}
+                      {dirInfo.isDefault && <span className="muted">（默认）</span>}
+                    </span>
+                    <button className="mini" onClick={() => openDataDir()}>
+                      打开文件夹
+                    </button>
+                  </div>
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    数据库、附件和自动备份都在这个目录下，当前占用 {fmtBytes(dirInfo.usedBytes)}
+                    {dirInfo.freeBytes !== null ? `，磁盘剩余 ${fmtBytes(dirInfo.freeBytes)}` : ""}。
+                  </span>
+                  <div className="row" style={{ alignItems: "center", gap: 8 }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 220 }}
+                      value={dirDraft}
+                      spellCheck={false}
+                      placeholder="例如 D:\TimeStackData"
+                      onChange={(e) => setDirDraft(e.target.value)}
+                    />
+                    <button className="mini" disabled={dirBusy} onClick={() => void pickDataDir()}>
+                      选择目录…
+                    </button>
+                    <button
+                      className="mini"
+                      disabled={dirBusy || !dirDraft.trim() || dirDraft.trim() === dirInfo.dir}
+                      onClick={() => void moveDataDir(dirDraft.trim())}
+                    >
+                      {dirBusy ? "处理中…" : "更改到该目录…"}
+                    </button>
+                  </div>
+                  {disks && disks.filter((d) => !d.current).length > 0 && (
+                    <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        空间大的磁盘：
+                      </span>
+                      {disks
+                        .filter((d) => !d.current)
+                        .map((d) => (
+                          <button
+                            key={d.root}
+                            className="mini"
+                            disabled={dirBusy}
+                            title={`${d.root} 剩余 ${fmtBytes(d.freeBytes)} / 共 ${fmtBytes(d.totalBytes)}`}
+                            onClick={() => setDirDraft(d.suggestedDir)}
+                          >
+                            {d.root} 剩 {fmtBytes(d.freeBytes)} · {d.suggestedDir}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  <div className="row" style={{ alignItems: "center", gap: 8 }}>
+                    {!dirInfo.isDefault && (
+                      <button className="mini" disabled={dirBusy} onClick={() => void resetDataDir()}>
+                        改回默认位置…
+                      </button>
+                    )}
+                    <span className="muted" style={{ fontSize: 11 }}>
+                      更改目录会把数据整体复制过去，旧目录保留不删；复制完成后应用自动重启。可以点「选择目录…」直接挑，
+                      也可以手填完整绝对路径。
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <div className="field" data-tab="data">
             数据
             <button
@@ -2727,7 +2958,20 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
           </div>
           {canAutoBackup && (
             <div className="field" data-tab="data">
-              自动备份（最多每 10 分钟一份）
+              自动备份（有变化时每小时最多一份）
+              {backupStatus && (
+                <span className="muted" style={{ fontSize: 11 }}>
+                  共 {backupStatus.count} 份 · 占用 {fmtBytes(backupStatus.bytes)}
+                  {backupStatus.newestMs
+                    ? ` · 最新 ${new Date(backupStatus.newestMs).toLocaleString("zh-CN", { hour12: false })}`
+                    : ""}
+                </span>
+              )}
+              {backupStatus?.lastError && (
+                <span style={{ fontSize: 11, color: "var(--danger, #c33)" }}>
+                  上次自动备份失败：{backupStatus.lastError}
+                </span>
+              )}
               {backups === null && <span className="muted">正在读取…</span>}
               {backups?.length === 0 && <span className="muted">还没有自动备份</span>}
               {backups?.map((b) => (
@@ -2743,8 +2987,25 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                   </button>
                 </div>
               ))}
+              <div className="row" style={{ alignItems: "center", gap: 8 }}>
+                <button className="mini" disabled={pruneBusy} onClick={() => void pruneBackups()}>
+                  {pruneBusy ? "清理中…" : "清理并压缩旧备份"}
+                </button>
+                {backupStatus && backupStatus.prunableFiles > 0 && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    可删 {backupStatus.prunableFiles} 份，腾出约 {fmtBytes(backupStatus.prunableBytes)}
+                  </span>
+                )}
+                {accountId === OWNER_ID && !host && (
+                  <button className="mini" onClick={() => openDataDir("backups")}>
+                    打开备份文件夹
+                  </button>
+                )}
+              </div>
               <span className="muted" style={{ fontSize: 11 }}>
-                保留最近 20 份和最近 30 天里每天最新的一份；恢复前会先留一份当前数据，错了可以在列表最上面退回去。
+                每份都是压缩的完整快照，任何一份都能单独恢复。保留最近 24 小时每小时最新的一份和最近 30 天里每天最新的一份；
+                总占用超过 {backupStatus ? fmtBytes(backupStatus.maxBytes) : "300 MB"} 时自动删最老的。
+                恢复前会先留一份当前数据，错了可以在列表最上面退回去。
               </span>
             </div>
           )}

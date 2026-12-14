@@ -12,6 +12,9 @@ use companion::CompanionRegistry;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +38,10 @@ pub struct DbRegistry {
     conns: Mutex<HashMap<String, DbHandle>>,
     /// 已删除的账号：先拉黑再删文件，防止删除过程中被挂起的保存重新建库
     removed: Mutex<HashSet<String>>,
+    /// 上次自动备份失败的原因（按账号）：设置页要能看见，不能只往 stderr 打一行
+    last_backup_error: Mutex<HashMap<String, String>>,
+    /// 正在切换数据目录：之后所有 get 都失败，防止挂起的保存往旧目录再写一份
+    switching: Mutex<bool>,
 }
 
 impl DbRegistry {
@@ -43,6 +50,8 @@ impl DbRegistry {
             dir,
             conns: Mutex::new(HashMap::new()),
             removed: Mutex::new(HashSet::new()),
+            last_backup_error: Mutex::new(HashMap::new()),
+            switching: Mutex::new(false),
         }
     }
 
@@ -64,6 +73,9 @@ impl DbRegistry {
     fn get(&self, account_id: &str) -> Result<DbHandle, String> {
         if !valid_account_id(account_id) {
             return Err("账号不存在".into());
+        }
+        if *self.switching.lock().map_err(|e| e.to_string())? {
+            return Err("数据目录正在切换，请重启应用".into());
         }
         if self
             .removed
@@ -125,6 +137,19 @@ impl DbRegistry {
         Ok(())
     }
 
+    /// WAL 全部落盘后断开所有连接：迁移数据目录前必须做，否则新目录里会缺最近的写入。
+    fn checkpoint_and_close_all(&self) -> Result<(), String> {
+        let mut conns = self.conns.lock().map_err(|e| e.to_string())?;
+        for handle in conns.values() {
+            if let Ok(conn) = handle.lock() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+        // Arc 移除后文件句柄随之释放（调用方手里若还留着 clone，也只是只读句柄，不再写）
+        conns.clear();
+        Ok(())
+    }
+
     /// 给当前库留一份备份，返回备份时间戳。
     /// with_attachments：连附件目录一起拷一份（恢复前留底用，错了能连图片一起退回去）。
     fn make_backup(
@@ -139,7 +164,8 @@ impl DbRegistry {
         let snapshot = read_snapshot(conn)?;
         let stamp = now_ms();
         let name = backup_name(stamp, &snapshot);
-        write_atomic(&dir.join(&name), snapshot.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        let gz = gzip_bytes(snapshot.to_string().as_bytes())?;
+        write_atomic(&dir.join(&name), &gz).map_err(|e| e.to_string())?;
         if with_attachments {
             // 附件留底是锦上添花：拷失败不影响这份数据备份
             let tmp = dir.join(format!("{}.tmp", attachment_backup_name(stamp)));
@@ -152,7 +178,8 @@ impl DbRegistry {
         Ok(stamp)
     }
 
-    /// 保存成功后调用：离上一份备份超过 10 分钟就再备一份。失败只打日志，不影响保存。
+    /// 保存成功后调用：距上一份备份超过 1 小时才再备一份（保存本身代表有变化）。
+    /// 失败不影响保存，但记下来给设置页看。
     fn maybe_backup(&self, account_id: &str, conn: &Connection, tz_offset_min: i64) {
         let dir = self.backup_dir(account_id);
         let newest = std::fs::read_dir(&dir)
@@ -165,16 +192,30 @@ impl DbRegistry {
         if newest.is_some_and(|n| now_ms() - n < BACKUP_INTERVAL_MS) {
             return;
         }
-        if let Err(e) = self.make_backup(account_id, conn, false, tz_offset_min) {
-            eprintln!("自动备份失败（{account_id}）：{e}");
+        match self.make_backup(account_id, conn, false, tz_offset_min) {
+            Ok(_) => {
+                if let Ok(mut errors) = self.last_backup_error.lock() {
+                    errors.remove(account_id);
+                }
+            }
+            Err(e) => {
+                eprintln!("自动备份失败（{account_id}）：{e}");
+                if let Ok(mut errors) = self.last_backup_error.lock() {
+                    errors.insert(account_id.to_string(), e);
+                }
+            }
         }
     }
 }
 
-/// 自动备份：最多每 10 分钟一份；保留最近 20 份，再加最近 30 天里每天最新的一份
-const BACKUP_INTERVAL_MS: i64 = 10 * 60 * 1000;
-const BACKUP_KEEP_RECENT: usize = 20;
+/// 自动备份：距上一份 ≥ 1 小时才再备（保存即代表有变化）。
+/// 保留最近 24 个「小时桶」里每桶最新的一份 + 最近 30 天里每天最新的一份。
+const BACKUP_INTERVAL_MS: i64 = 60 * 60 * 1000;
+const BACKUP_KEEP_HOURS: i64 = 24;
 const BACKUP_KEEP_DAYS: i64 = 30;
+/// 备份目录总大小上限：超出后从最老的开始删（最新 3 份永远保留）。
+/// 54 份 × 约 1.7MB ≈ 92MB，300MB 是给历史大文件和附件留的余量。
+const BACKUP_MAX_BYTES: u64 = 300 * 1024 * 1024;
 /// 保存记录只留最近 200 条
 const SAVE_LOG_KEEP: i64 = 200;
 /// 保存被拒：库里版本和这次写入基于的版本对不上（前端据此停止保存并提示重新载入）
@@ -196,10 +237,10 @@ fn db_rev(conn: &Connection) -> Result<i64, String> {
         .unwrap_or(0))
 }
 
-/// 备份文件名：b-<时间戳>-<方块数>-<任务数>-<记录数>-<提醒数>.json
+/// 备份文件名：b-<时间戳>-<方块数>-<任务数>-<记录数>-<提醒数>.json.gz
 fn backup_name(stamp: i64, snapshot: &Value) -> String {
     format!(
-        "b-{stamp}-{}-{}-{}-{}.json",
+        "b-{stamp}-{}-{}-{}-{}.json.gz",
         arr_len(snapshot, "slots"),
         arr_len(snapshot, "tasks"),
         arr_len(snapshot, "segments"),
@@ -209,6 +250,27 @@ fn backup_name(stamp: i64, snapshot: &Value) -> String {
 
 fn attachment_backup_name(stamp: i64) -> String {
     format!("b-{stamp}-att")
+}
+
+/// gzip 压缩一份快照：体积约为明文 1/13，自带 CRC32，文件被截断能当场发现
+fn gzip_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(data).map_err(|e| e.to_string())?;
+    enc.finish().map_err(|e| e.to_string())
+}
+
+/// 读一份备份的明文内容：新的 `.json.gz` 解压，老的 `.json` 直读
+fn read_backup_text(path: &Path) -> Result<String, String> {
+    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    if path.extension().and_then(|e| e.to_str()) == Some("gz") {
+        let mut out = String::new();
+        GzDecoder::new(&raw[..])
+            .read_to_string(&mut out)
+            .map_err(|e| format!("备份解压失败：{e}"))?;
+        Ok(out)
+    } else {
+        String::from_utf8(raw).map_err(|e| e.to_string())
+    }
 }
 
 /// 原子写文件：先写同目录的临时文件，再改名覆盖。
@@ -224,8 +286,12 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// 解析备份文件名 → (时间戳, 方块数, 任务数, 记录数, 提醒数)；不是备份文件返回 None
+/// 兼容新的 `.json.gz` 和旧版 `.json`。
 fn parse_backup_name(name: &str) -> Option<(i64, i64, i64, i64, i64)> {
-    let stem = name.strip_prefix("b-")?.strip_suffix(".json")?;
+    let stem = name.strip_prefix("b-")?;
+    let stem = stem
+        .strip_suffix(".json.gz")
+        .or_else(|| stem.strip_suffix(".json"))?;
     let mut parts = stem.split('-').map(str::parse::<i64>);
     let mut next = || parts.next()?.ok();
     let parsed = (next()?, next()?, next()?, next()?, next()?);
@@ -240,45 +306,164 @@ fn local_day(ms: i64, tz_offset_min: i64) -> i64 {
     (ms - tz_offset_min * 60_000).div_euclid(86_400_000)
 }
 
-/// 保留哪些备份：最近 20 份 + 最近 30 天里每天最新的一份
+/// 备份所属的本地小时编号
+fn local_hour(ms: i64, tz_offset_min: i64) -> i64 {
+    (ms - tz_offset_min * 60_000).div_euclid(3_600_000)
+}
+
+/// 保留哪些备份：最近 24 个小时桶里每桶最新一份 + 最近 30 天里每天最新一份。
+/// 按时间从新到旧扫，遇到没见过的桶就留一份。老版 10 分钟档会在同一小时里塌成一份。
 fn backups_to_keep(stamps: &[i64], now_ms: i64, tz_offset_min: i64) -> HashSet<i64> {
     let mut sorted = stamps.to_vec();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
-    let mut keep: HashSet<i64> = sorted.iter().take(BACKUP_KEEP_RECENT).copied().collect();
+    let now_hour = local_hour(now_ms, tz_offset_min);
     let today = local_day(now_ms, tz_offset_min);
+    let mut keep = HashSet::new();
+    let mut seen_hours = HashSet::new();
     let mut seen_days = HashSet::new();
     for &stamp in &sorted {
+        let hour = local_hour(stamp, tz_offset_min);
         let day = local_day(stamp, tz_offset_min);
-        if today - day > BACKUP_KEEP_DAYS {
-            break;
-        }
-        if seen_days.insert(day) {
+        let keep_hour = now_hour - hour < BACKUP_KEEP_HOURS && seen_hours.insert(hour);
+        let keep_day = today - day <= BACKUP_KEEP_DAYS && seen_days.insert(day);
+        if keep_hour || keep_day {
             keep.insert(stamp);
         }
     }
     keep
 }
 
-/// 按保留规则删掉旧备份（含它们的附件留底）
+/// 文件或目录占的字节数（目录递归累加；不存在算 0）
+fn path_bytes(path: &Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| path_bytes(&e.path()))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// 一份备份（数据文件 + 可能存在的附件留底）占的字节数
+fn backup_bytes(dir: &Path, name: &str, stamp: i64) -> u64 {
+    path_bytes(&dir.join(name)) + path_bytes(&dir.join(attachment_backup_name(stamp)))
+}
+
+/// 按保留规则删旧备份；规则之内仍超过总量上限时，从最老的开始继续删（最新 3 份不动）。
+/// 顺手清掉写一半崩掉留下的 `.tmp`。
 fn prune_backups(dir: &Path, now_ms: i64, tz_offset_min: i64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let files: Vec<(i64, String)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            Some((parse_backup_name(&name)?.0, name))
-        })
+    let mut files: Vec<(i64, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.ends_with(".tmp") {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        if let Some((stamp, ..)) = parse_backup_name(&name) {
+            files.push((stamp, name));
+        }
+    }
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0)); // 新的在前
+
+    // 同一时间戳同时存在明文和压缩版（上次压缩到一半崩溃）：压缩版为准，删掉明文
+    let gz_stamps: HashSet<i64> = files
+        .iter()
+        .filter(|(_, name)| name.ends_with(".json.gz"))
+        .map(|(stamp, _)| *stamp)
         .collect();
-    let keep = backups_to_keep(&files.iter().map(|(stamp, _)| *stamp).collect::<Vec<_>>(), now_ms, tz_offset_min);
-    for (stamp, name) in files {
-        if keep.contains(&stamp) {
+    files.retain(|(stamp, name)| {
+        let duplicate = name.ends_with(".json") && gz_stamps.contains(stamp);
+        if duplicate {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        !duplicate
+    });
+
+    let keep = backups_to_keep(
+        &files.iter().map(|(stamp, _)| *stamp).collect::<Vec<_>>(),
+        now_ms,
+        tz_offset_min,
+    );
+    for (stamp, name) in &files {
+        if keep.contains(stamp) {
             continue;
         }
         let _ = std::fs::remove_file(dir.join(name));
+        let _ = std::fs::remove_dir_all(dir.join(attachment_backup_name(*stamp)));
+    }
+
+    let kept: Vec<(i64, String)> = files
+        .into_iter()
+        .filter(|(stamp, _)| keep.contains(stamp))
+        .collect();
+    let sizes: Vec<(i64, u64)> = kept
+        .iter()
+        .map(|(stamp, name)| (*stamp, backup_bytes(dir, name, *stamp)))
+        .collect();
+    for stamp in evictions_over_limit(&sizes, BACKUP_MAX_BYTES) {
+        let Some((_, name)) = kept.iter().find(|(s, _)| *s == stamp) else {
+            continue;
+        };
+        let _ = std::fs::remove_file(dir.join(name));
         let _ = std::fs::remove_dir_all(dir.join(attachment_backup_name(stamp)));
     }
+}
+
+/// 老的明文 `.json` 备份转成 `.json.gz`：先写压缩文件再删原文件，失败就保持原样。
+/// 只在用户主动点「清理旧备份」时做——自动备份时压缩几十 MB 会卡住保存。
+fn compress_legacy_backups(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut done = 0;
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.starts_with("b-") || !name.ends_with(".json") || parse_backup_name(&name).is_none() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join(&name)) else {
+            continue;
+        };
+        let target = dir.join(format!("{name}.gz"));
+        if gzip_bytes(text.as_bytes()).is_ok_and(|gz| write_atomic(&target, &gz).is_ok()) {
+            let _ = std::fs::remove_file(dir.join(&name));
+            done += 1;
+        }
+    }
+    done
+}
+
+/// 在保留集合内，仍超过总量上限时按「从最老开始」挑出要删的时间戳（最新 3 份永远保留）。
+/// sizes_newest_first：按时间从新到旧排列的 (时间戳, 字节数)。
+fn evictions_over_limit(sizes_newest_first: &[(i64, u64)], max_bytes: u64) -> Vec<i64> {
+    let mut total: u64 = sizes_newest_first.iter().map(|(_, b)| *b).sum();
+    let mut out = Vec::new();
+    for (idx, (stamp, bytes)) in sizes_newest_first.iter().enumerate() {
+        if total <= max_bytes {
+            break;
+        }
+        if idx < 3 {
+            continue; // 最新 3 份永远留着，磁盘再紧也留个退路
+        }
+        total = total.saturating_sub(*bytes);
+        out.push(*stamp);
+    }
+    out
 }
 
 /// 把 src 目录里的文件拷进 dst（只拷一层；src 不存在视为没东西可拷）
@@ -296,6 +481,28 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
             continue;
         }
         std::fs::copy(&path, dst.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 递归复制目录（含子目录）；src 不存在视为空目录
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue; // 不跟符号链接，避免复制出环
+        }
+        if ft.is_dir() {
+            copy_tree(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -905,7 +1112,7 @@ fn recover_from_backup(db: &DbRegistry, account_id: &str) -> Option<(String, i64
     // 挑最新一份「能解析且有方块」的备份；半截文件直接跳过
     let mut picked: Option<(Value, String, i64)> = None;
     for (stamp, name) in &files {
-        let Ok(raw) = std::fs::read_to_string(dir.join(name)) else { continue };
+        let Ok(raw) = read_backup_text(&dir.join(name)) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
         if v.get("slots").and_then(Value::as_array).is_some_and(|s| !s.is_empty()) {
             picked = Some((v, name.clone(), *stamp));
@@ -1272,7 +1479,11 @@ fn backup_now(
     require_caller(&window, &account_id)?;
     let handle = db.get(&account_id)?;
     let conn = handle.lock().map_err(|e| e.to_string())?;
-    db.make_backup(&account_id, &conn, true, tz_offset_min.unwrap_or(0))
+    let stamp = db.make_backup(&account_id, &conn, true, tz_offset_min.unwrap_or(0))?;
+    if let Ok(mut errors) = db.last_backup_error.lock() {
+        errors.remove(&account_id);
+    }
+    Ok(stamp)
 }
 
 #[derive(serde::Serialize)]
@@ -1332,7 +1543,7 @@ fn backup_restore(
     }
     let (stamp, ..) = parse_backup_name(&file).ok_or_else(|| "这不是自动备份文件".to_string())?;
     let dir = db.backup_dir(&account_id);
-    let text = std::fs::read_to_string(dir.join(&file)).map_err(|e| e.to_string())?;
+    let text = read_backup_text(&dir.join(&file))?;
     let snapshot: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if !snapshot.is_object() {
         return Err("备份内容不是有效的快照".into());
@@ -1357,6 +1568,621 @@ fn db_path(
     }
     Ok(db.path_for(&account_id).to_string_lossy().to_string())
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupStatus {
+    dir: String,
+    count: usize,
+    bytes: u64,
+    oldest_ms: Option<i64>,
+    newest_ms: Option<i64>,
+    last_error: Option<String>,
+    interval_ms: i64,
+    keep_hours: i64,
+    keep_days: i64,
+    max_bytes: u64,
+    /// 按新策略跑一次能删掉多少（老的 10 分钟档）
+    prunable_files: usize,
+    prunable_bytes: u64,
+}
+
+/// 目录里的备份文件（新的在前；同一时间戳的明文和压缩版只算一份，压缩版优先）
+fn backup_entries(dir: &Path) -> Vec<(i64, String)> {
+    let mut best: HashMap<i64, String> = HashMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some((stamp, ..)) = parse_backup_name(&name) else {
+            continue;
+        };
+        match best.get(&stamp) {
+            Some(existing) if existing.ends_with(".json.gz") => {}
+            _ if name.ends_with(".json.gz") => {
+                best.insert(stamp, name);
+            }
+            None => {
+                best.insert(stamp, name);
+            }
+            _ => {}
+        }
+    }
+    let mut files: Vec<(i64, String)> = best.into_iter().collect();
+    files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    files
+}
+
+fn backup_status_inner(db: &DbRegistry, account_id: &str, tz_offset_min: i64) -> BackupStatus {
+    let dir = db.backup_dir(account_id);
+    let files = backup_entries(&dir);
+    let bytes: u64 = files
+        .iter()
+        .map(|(stamp, name)| backup_bytes(&dir, name, *stamp))
+        .sum();
+    let keep = backups_to_keep(
+        &files.iter().map(|(stamp, _)| *stamp).collect::<Vec<_>>(),
+        now_ms(),
+        tz_offset_min,
+    );
+    let prunable: Vec<&(i64, String)> = files.iter().filter(|(stamp, _)| !keep.contains(stamp)).collect();
+    BackupStatus {
+        dir: dir.to_string_lossy().to_string(),
+        count: files.len(),
+        bytes,
+        oldest_ms: files.last().map(|(stamp, _)| *stamp),
+        newest_ms: files.first().map(|(stamp, _)| *stamp),
+        last_error: db
+            .last_backup_error
+            .lock()
+            .ok()
+            .and_then(|m| m.get(account_id).cloned()),
+        interval_ms: BACKUP_INTERVAL_MS,
+        keep_hours: BACKUP_KEEP_HOURS,
+        keep_days: BACKUP_KEEP_DAYS,
+        max_bytes: BACKUP_MAX_BYTES,
+        prunable_files: prunable.len(),
+        prunable_bytes: prunable
+            .iter()
+            .map(|(stamp, name)| backup_bytes(&dir, name, *stamp))
+            .sum(),
+    }
+}
+
+/// 备份现状：份数 / 占用 / 最老最新 / 上次失败原因 / 保留策略
+#[tauri::command]
+async fn backup_status(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    tz_offset_min: Option<i64>,
+) -> Result<BackupStatus, String> {
+    require_caller(&window, &account_id)?;
+    Ok(backup_status_inner(&db, &account_id, tz_offset_min.unwrap_or(0)))
+}
+
+/// 立刻按新策略清理旧备份（只删备份，不动数据库）
+#[tauri::command]
+async fn backup_prune_now(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    account_id: String,
+    tz_offset_min: Option<i64>,
+) -> Result<BackupStatus, String> {
+    require_caller(&window, &account_id)?;
+    prune_backups(
+        &db.backup_dir(&account_id),
+        now_ms(),
+        tz_offset_min.unwrap_or(0),
+    );
+    // 顺手把老的明文备份压掉：这一步可能慢几秒，只放在用户主动点击的路径里
+    compress_legacy_backups(&db.backup_dir(&account_id));
+    Ok(backup_status_inner(&db, &account_id, tz_offset_min.unwrap_or(0)))
+}
+
+/* ── 数据目录可配置 ───────────────────────────────────────────── */
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDirInfo {
+    /// 当前实际使用的数据根目录
+    dir: String,
+    /// 是否就是默认位置
+    is_default: bool,
+    default_dir: String,
+    /// 锚点文件位置（给「帮助」文案用）
+    location_file: String,
+    used_bytes: u64,
+    /// 该目录所在磁盘剩余空间（拿不到为 None）
+    free_bytes: Option<u64>,
+}
+
+/// 默认数据目录：没设过锚点时就是它
+fn default_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// 锚点文件：固定放在配置目录，不随数据目录变化，否则软件找不到自己的数据
+fn location_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("location.json"))
+}
+
+/// 启动时用：锚点里写了自定义目录就用它，否则用默认目录
+fn data_root(app: &tauri::AppHandle) -> PathBuf {
+    let fallback = default_data_root(app).unwrap_or_else(|_| PathBuf::from("."));
+    let Ok(file) = location_file(app) else {
+        return fallback;
+    };
+    let Ok(raw) = std::fs::read_to_string(&file) else {
+        return fallback;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return fallback;
+    };
+    match v.get("dataDir").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => PathBuf::from(s.trim()),
+        _ => fallback,
+    }
+}
+
+/// 写锚点：只有数据已经完整复制到新目录之后才调
+fn write_location(app: &tauri::AppHandle, dir: &Path) -> Result<(), String> {
+    let file = location_file(app)?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = json!({ "dataDir": dir.to_string_lossy() }).to_string();
+    write_atomic(&file, body.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Windows 路径大小写不敏感：统一规范成小写反斜杠串再比较。
+/// canonicalize 在 Windows 上会加 `\\?\` 前缀，去掉后两边的写法才可比。
+fn norm_path(p: &Path) -> String {
+    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let s = p.to_string_lossy().replace('/', "\\");
+    let s = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    norm_path(a) == norm_path(b)
+}
+
+/// 目录能建、能写：启动时用它判断自定义位置是否还可用
+fn dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".timestack-write-test");
+    let ok = std::fs::write(&probe, b"ok").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// 目录所在磁盘的剩余字节；拿不到返回 None（非 Windows 或路径不存在）
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut wide: Vec<u16> = OsStr::new(path).encode_wide().collect();
+    wide.push(0);
+    let mut free: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free as *mut u64 as *mut _,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// 字节 → 「1.2 GB」这种给报错文案用的大小
+fn human_size(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else {
+        format!("{:.0} MB", b / MB)
+    }
+}
+
+fn data_dir_info_inner(app: &tauri::AppHandle, root: &Path) -> DataDirInfo {
+    let default_dir = default_data_root(app).unwrap_or_else(|_| root.to_path_buf());
+    DataDirInfo {
+        dir: root.to_string_lossy().to_string(),
+        is_default: same_path(root, &default_dir),
+        default_dir: default_dir.to_string_lossy().to_string(),
+        location_file: location_file(app)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        used_bytes: path_bytes(root),
+        free_bytes: free_bytes(root),
+    }
+}
+
+/// 当前数据目录、默认目录、占用大小
+#[tauri::command]
+fn data_dir_info(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+) -> Result<DataDirInfo, String> {
+    require_owner_window(&window)?;
+    Ok(data_dir_info_inner(&app, &db.dir))
+}
+
+/// 把整个数据目录复制到 target，成功后写锚点并让前端重启。
+/// 任何一步失败都不写锚点，旧目录原封不动（旧文件也不删，按用户选择「复制并保留」）。
+#[tauri::command]
+fn data_dir_move(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    auth: State<'_, Arc<Auth>>,
+    target: String,
+) -> Result<DataDirInfo, String> {
+    require_owner_window(&window)?;
+    let raw = target.trim();
+    if raw.is_empty() {
+        return Err("请填写目标目录".into());
+    }
+    let target = PathBuf::from(raw);
+    if !target.is_absolute() {
+        return Err("请填写完整路径，例如 D:\\TimeStackData".into());
+    }
+    let current = db.dir.clone();
+    let target_n = norm_path(&target);
+    let current_n = norm_path(&current);
+    if target_n == current_n {
+        return Err("目标目录就是当前数据目录".into());
+    }
+    if target_n.starts_with(&format!("{current_n}\\")) || current_n.starts_with(&format!("{target_n}\\")) {
+        return Err("目标目录不能是当前数据目录的上级或下级".into());
+    }
+    if target.join("time-stack.db").exists() {
+        return Err("目标目录里已经有一个 TimeStack 数据库，请换一个空目录".into());
+    }
+    // 可写性：建目录 + 写一个探针文件
+    std::fs::create_dir_all(&target).map_err(|e| format!("目标目录不可用：{e}"))?;
+    let probe = target.join(".timestack-write-test");
+    std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    // 余量检查：放不下就别开始复制，免得拷到一半没空间
+    let needed = path_bytes(&current);
+    if let Some(free) = free_bytes(&target) {
+        if free < needed + 32 * 1024 * 1024 {
+            return Err(format!(
+                "目标磁盘剩余 {}，放不下（数据约 {}，还要留 32MB 余量）",
+                human_size(free),
+                human_size(needed)
+            ));
+        }
+    }
+
+    // 先封锁写入，再把 WAL 落盘、断连接：之后开始的保存一律拒绝
+    *db.switching.lock().map_err(|e| e.to_string())? = true;
+    if let Err(e) = auth
+        .checkpoint()
+        .and_then(|_| db.checkpoint_and_close_all())
+    {
+        *db.switching.lock().map_err(|e| e.to_string())? = false;
+        return Err(format!("{e}（旧数据未受影响）"));
+    }
+
+    let copy = || -> Result<(), String> {
+        for name in [
+            "time-stack.db",
+            "time-stack.db-wal",
+            "time-stack.db-shm",
+            "auth.db",
+            "auth.db-wal",
+            "auth.db-shm",
+        ] {
+            let src = current.join(name);
+            if src.exists() {
+                std::fs::copy(&src, target.join(name))
+                    .map_err(|e| format!("复制 {name} 失败：{e}"))?;
+            }
+        }
+        for sub in ["accounts", "attachments", "backups"] {
+            copy_tree(&current.join(sub), &target.join(sub))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = copy() {
+        // 复制失败：解除封锁，旧目录继续可用，半成品留在新目录里由用户自己清
+        *db.switching.lock().map_err(|e| e.to_string())? = false;
+        return Err(format!("{e}（旧数据未受影响）"));
+    }
+
+    if let Err(e) = write_location(&app, &target) {
+        *db.switching.lock().map_err(|e| e.to_string())? = false;
+        return Err(format!("写位置文件失败：{e}（旧数据未受影响）"));
+    }
+    Ok(data_dir_info_inner(&app, &target))
+}
+
+/// 改回默认目录：把当前数据复制回默认位置（默认目录里的旧库挪成 .old-<时间戳> 保留），再删锚点。
+#[tauri::command]
+fn data_dir_reset(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    auth: State<'_, Arc<Auth>>,
+) -> Result<DataDirInfo, String> {
+    require_owner_window(&window)?;
+    let current = db.dir.clone();
+    let default_dir = default_data_root(&app)?;
+    if same_path(&current, &default_dir) {
+        return Ok(data_dir_info_inner(&app, &current));
+    }
+    std::fs::create_dir_all(&default_dir).map_err(|e| e.to_string())?;
+    let needed = path_bytes(&current);
+    if let Some(free) = free_bytes(&default_dir) {
+        if free < needed + 32 * 1024 * 1024 {
+            return Err(format!(
+                "默认位置所在磁盘剩余 {}，放不下当前数据（约 {}）",
+                human_size(free),
+                human_size(needed)
+            ));
+        }
+    }
+
+    // 先封锁写入，再落盘断连接：之后开始的保存一律拒绝
+    *db.switching.lock().map_err(|e| e.to_string())? = true;
+    if let Err(e) = auth
+        .checkpoint()
+        .and_then(|_| db.checkpoint_and_close_all())
+    {
+        *db.switching.lock().map_err(|e| e.to_string())? = false;
+        return Err(format!("{e}（旧数据未受影响）"));
+    }
+
+    // 默认目录可能还留着搬家前的旧库：挪开保留，绝不直接覆盖
+    let stamp = now_ms();
+    let shelve = || -> Result<(), String> {
+        for name in [
+            "time-stack.db",
+            "time-stack.db-wal",
+            "time-stack.db-shm",
+            "auth.db",
+            "auth.db-wal",
+            "auth.db-shm",
+        ] {
+            let p = default_dir.join(name);
+            if p.exists() {
+                std::fs::rename(&p, default_dir.join(format!("{name}.old-{stamp}")))
+                    .map_err(|e| format!("挪开旧文件 {name} 失败：{e}"))?;
+            }
+        }
+        for sub in ["accounts", "attachments", "backups"] {
+            copy_tree(&current.join(sub), &default_dir.join(sub))?;
+        }
+        for name in ["time-stack.db", "time-stack.db-wal", "time-stack.db-shm", "auth.db"] {
+            let src = current.join(name);
+            if src.exists() {
+                std::fs::copy(&src, default_dir.join(name))
+                    .map_err(|e| format!("复制 {name} 失败：{e}"))?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = shelve() {
+        *db.switching.lock().map_err(|e| e.to_string())? = false;
+        return Err(format!("{e}（旧数据未受影响）"));
+    }
+
+    let file = match location_file(&app) {
+        Ok(f) => f,
+        Err(e) => {
+            *db.switching.lock().map_err(|e| e.to_string())? = false;
+            return Err(format!("{e}（数据已复制，但位置文件没删成）"));
+        }
+    };
+    if file.exists() {
+        if let Err(e) = std::fs::remove_file(&file) {
+            *db.switching.lock().map_err(|e| e.to_string())? = false;
+            return Err(format!("删位置文件失败：{e}（数据已复制，但还没切回默认位置）"));
+        }
+    }
+    Ok(data_dir_info_inner(&app, &default_dir))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskRecommendation {
+    /// 盘符根，例如 `D:\`
+    root: String,
+    free_bytes: u64,
+    total_bytes: u64,
+    /// 建议放数据的目录，例如 `D:\TimeStackData`
+    suggested_dir: String,
+    /// 这个盘就是当前数据所在的盘
+    current: bool,
+}
+
+#[cfg(windows)]
+fn fixed_disks() -> Vec<(String, u64, u64)> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    };
+    // DRIVE_FIXED 在 Win32 里就是 3（GetDriveTypeW 的返回值），这里直接写常量省一个 feature
+    const DRIVE_FIXED: u32 = 3;
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let root = format!("{}:\\", (b'A' + i as u8) as char);
+        let mut wide: Vec<u16> = OsStr::new(&root).encode_wide().collect();
+        wide.push(0);
+        // 只推荐固定磁盘：U 盘/光驱拔了就没了，把数据搬过去等于给自己挖坑
+        if unsafe { GetDriveTypeW(wide.as_ptr()) } != DRIVE_FIXED {
+            continue;
+        }
+        let (mut free, mut total): (u64, u64) = (0, 0);
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free as *mut u64 as *mut _,
+                &mut total as *mut u64 as *mut _,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            continue;
+        }
+        out.push((root, free, total));
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn fixed_disks() -> Vec<(String, u64, u64)> {
+    Vec::new()
+}
+
+/// 换目录时的磁盘推荐：按剩余空间从大到小列出本机固定磁盘，
+/// 并给一个 `<盘符>:\TimeStackData` 的建议目录，省得用户自己猜哪里放得下。
+#[tauri::command]
+async fn disk_recommendations(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+) -> Result<Vec<DiskRecommendation>, String> {
+    require_owner_window(&window)?;
+    let current = db.dir.to_string_lossy().to_uppercase();
+    // 小于 256MB 的盘不参与推荐：连一份数据目录都放不利索
+    let min_free = 256u64 * 1024 * 1024;
+    let mut list: Vec<DiskRecommendation> = fixed_disks()
+        .into_iter()
+        .filter(|(_, free, _)| *free >= min_free)
+        .map(|(root, free, total)| DiskRecommendation {
+            current: current.starts_with(&root.to_uppercase()),
+            suggested_dir: Path::new(&root)
+                .join("TimeStackData")
+                .to_string_lossy()
+                .to_string(),
+            root,
+            free_bytes: free,
+            total_bytes: total,
+        })
+        .collect();
+    list.sort_by(|a, b| b.free_bytes.cmp(&a.free_bytes));
+    list.truncate(6);
+    Ok(list)
+}
+
+/// 原生「选择文件夹」对话框（Windows）。
+/// 走 shell32 的 SHBrowseForFolderW + BIF_NEWDIALOGSTYLE：系统自己的文件夹选择器，
+/// 有新建文件夹、可拖动缩放。放在独立线程里做，避免阻塞运行时线程和主线程。
+#[cfg(windows)]
+fn pick_folder_blocking() -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+    };
+    unsafe {
+        let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let title: Vec<u16> = std::ffi::OsStr::new("选择 TimeStack 数据目录")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut bi: BROWSEINFOW = std::mem::zeroed();
+        // 系统要求这个缓冲区至少 MAX_PATH（文档里没写可以为空，宁可按规矩给）
+        let mut display = [0u16; 260];
+        bi.pszDisplayName = display.as_mut_ptr();
+        bi.lpszTitle = title.as_ptr();
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+        let pidl = SHBrowseForFolderW(&bi);
+        let picked = if pidl.is_null() {
+            None
+        } else {
+            let mut buf = [0u16; 520];
+            let ok = SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) != 0;
+            CoTaskMemFree(pidl as *mut _);
+            if ok {
+                let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+                Some(String::from_utf16_lossy(&buf[..end]))
+            } else {
+                None
+            }
+        };
+        // S_OK / S_FALSE 都是我们初始化的；失败（比如已是别的套间模型）就别乱 Uninitialize
+        if hr >= 0 {
+            CoUninitialize();
+        }
+        picked
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_folder_blocking() -> Option<String> {
+    None
+}
+
+/// 原生目录选择器：用户点「选择目录…」时弹出系统对话框。
+/// 手填输入框仍然保留——想直接粘路径的用户不必点。
+#[tauri::command]
+async fn pick_data_dir(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    require_owner_window(&window)?;
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.blocking_send(pick_folder_blocking());
+    });
+    Ok(rx.recv().await.flatten())
+}
+
+/// 在资源管理器里打开数据目录（which = "backups" 时打开备份目录）
+#[tauri::command]
+fn open_data_dir(
+    window: tauri::WebviewWindow,
+    db: State<'_, DbRegistry>,
+    which: Option<String>,
+) -> Result<(), String> {
+    require_owner_window(&window)?;
+    let dir = match which.as_deref() {
+        Some("backups") => db.dir.join("backups"),
+        Some("attachments") => db.dir.join("attachments"),
+        _ => db.dir.clone(),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(&dir).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 切换数据目录后重启应用，让新锚点生效
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
+}
+
 
 /// 自上次键鼠输入以来的毫秒数；非 Windows 返回 None，前端自动禁用离座检测。
 /// 睡眠/锁屏时间也计入——回来后照样会问，符合「离开」的直觉。
@@ -2163,8 +2989,13 @@ pub fn run() {
             }
         }))
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
+            // 数据根目录可配置：有 location.json 就跟它走，否则用默认目录。
+            // 自定义目录不可用（外接盘没插、权限变了）时退回默认位置，至少能启动。
+            let mut dir = data_root(app.handle());
+            if !dir_writable(&dir) {
+                dir = default_data_root(app.handle())?;
+                std::fs::create_dir_all(&dir)?;
+            }
             let auth = Arc::new(Auth::open(&dir)?);
             app.manage(DbRegistry::new(dir.clone()));
             app.manage(auth);
@@ -2232,7 +3063,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             db_load, db_save, db_path, idle_ms, session_locked, alarm_sound, start_window_drag, request_quit, quit_ack, toggle_mini, show_main, export_text_file,
-            db_segments_range, backup_now, backup_list, backup_restore,
+            db_segments_range, backup_now, backup_list, backup_restore, backup_status, backup_prune_now,
+            data_dir_info, data_dir_move, data_dir_reset, open_data_dir, restart_app, pick_data_dir, disk_recommendations,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
@@ -2504,25 +3336,140 @@ mod tests {
     }
 
     #[test]
-    fn backup_retention_keeps_recent_and_daily() {
+    fn backup_retention_keeps_hourly_and_daily() {
         let day = 86_400_000;
-        let now = 100 * day + 3_600_000;
-        let mut stamps: Vec<i64> = (0..25).map(|i| now - i * 600_000).collect();
+        let hour = 3_600_000;
+        let now = 100 * day + 10 * hour + 30 * 60_000;
+        // 最近 5 小时里每 10 分钟一份：每小时只留最新的一份
+        let mut stamps: Vec<i64> = (0..30).map(|i| now - i * 600_000).collect();
         for d in 1..=40 {
             stamps.push(now - d * day);
-            stamps.push(now - d * day - 3_600_000);
+            stamps.push(now - d * day - hour);
         }
         let keep = backups_to_keep(&stamps, now, 0);
-        for s in stamps.iter().take(20) {
-            assert!(keep.contains(s), "最近 20 份必须保留：{s}");
-        }
-        // 第 21~25 份落在更早的日期里，被那天更新的备份顶掉
-        assert!(!keep.contains(&(now - 24 * 600_000)));
+        // 10:30 / 09:50 / 08:50 / 07:50 / 06:50 / 05:50 各留一份
+        let hourly: Vec<i64> = (0..30).map(|i| now - i * 600_000).filter(|s| keep.contains(s)).collect();
+        assert_eq!(hourly.len(), 6, "小时桶塌缩：{:?}", hourly);
+        assert!(keep.contains(&now), "最新的要留");
+        assert!(!keep.contains(&(now - 600_000)), "同一小时只留最新");
+        assert!(keep.contains(&(now - 28 * 600_000)), "24 小时边界内最老的也留");
+        assert!(!keep.contains(&(now - 29 * 600_000)), "同一小时只留最新");
         for d in 2..=30 {
             assert!(keep.contains(&(now - d * day)), "每天留一份：第 {d} 天");
-            assert!(!keep.contains(&(now - d * day - 3_600_000)), "同一天只留最新");
+            assert!(!keep.contains(&(now - d * day - hour)), "同一天只留最新");
         }
         // 超过 30 天的不留
         assert!(!keep.contains(&(now - 40 * day)));
+    }
+
+    #[test]
+    fn backup_names_parse_both_gz_and_plain() {
+        assert_eq!(parse_backup_name("b-123-8-3001-100057-40.json.gz"), Some((123, 8, 3001, 100057, 40)));
+        assert_eq!(parse_backup_name("b-123-8-3001-100057-40.json"), Some((123, 8, 3001, 100057, 40)));
+        assert_eq!(parse_backup_name("b-123-8-3001-100057-40.json.tmp"), None);
+        assert_eq!(parse_backup_name("b-123-att"), None);
+        assert_eq!(parse_backup_name("not-a-backup.json"), None);
+    }
+
+    #[test]
+    fn gzip_backup_round_trips_and_shrinks() {
+        let dir = std::env::temp_dir().join(format!("ts-gz-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = sample(200).to_string();
+        let gz = gzip_bytes(raw.as_bytes()).unwrap();
+        assert!(gz.len() > 2 && gz[..2] == [0x1f, 0x8b], "必须是 gzip 头");
+        assert!(gz.len() < raw.len(), "应比明文小");
+        let path = dir.join(backup_name(1, &sample(200)));
+        std::fs::write(&path, &gz).unwrap();
+        assert_eq!(read_backup_text(&path).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_drops_over_limit_but_keeps_newest_three() {
+        // 5 份各 100MB，上限 300MB：从最老的删起，最新 3 份不动
+        let sizes: Vec<(i64, u64)> = [500i64, 400, 300, 200, 100]
+            .iter()
+            .map(|s| (*s, 100 * 1024 * 1024))
+            .collect();
+        let evicted = evictions_over_limit(&sizes, 300 * 1024 * 1024);
+        // 删掉第 4、5 新共 200MB 后剩 300MB，不用再删
+        assert_eq!(evicted, vec![200, 100]);
+        // 上限为 0 也必须留最新 3 份
+        let evicted = evictions_over_limit(&sizes, 0);
+        assert_eq!(evicted, vec![200, 100]);
+    }
+
+    #[test]
+    fn prune_removes_tmp_leftovers() {
+        let dir = std::env::temp_dir().join(format!("ts-prune-tmp-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b-1-1-0-0-0.json.tmp"), b"half").unwrap();
+        prune_backups(&dir, now_ms(), 0);
+        assert!(!dir.join("b-1-1-0-0-0.json.tmp").exists(), "写一半的临时文件要清掉");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_backups_are_compressed_in_place() {
+        let dir = std::env::temp_dir().join(format!("ts-legacy-gz-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = sample(3).to_string();
+        std::fs::write(dir.join("b-123-1-3-0-0.json"), &raw).unwrap();
+        assert_eq!(compress_legacy_backups(&dir), 1);
+        assert!(!dir.join("b-123-1-3-0-0.json").exists(), "明文要删掉");
+        let gz = dir.join("b-123-1-3-0-0.json.gz");
+        assert!(gz.exists(), "应生成 .json.gz");
+        assert_eq!(read_backup_text(&gz).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entries_prefer_gz_when_both_exist() {
+        let dir = std::env::temp_dir().join(format!("ts-dedupe-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b-1-1-0-0-0.json"), b"{}").unwrap();
+        std::fs::write(dir.join("b-1-1-0-0-0.json.gz"), b"gz").unwrap();
+        let entries = backup_entries(&dir);
+        assert_eq!(entries.len(), 1, "同一时间戳只算一份");
+        assert!(entries[0].1.ends_with(".json.gz"), "压缩版优先");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_tree_copies_nested_files() {
+        let dir = std::env::temp_dir().join(format!("ts-copytree-{}", now_ms()));
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir_all(src.join("accounts")).unwrap();
+        std::fs::write(src.join("time-stack.db"), b"db").unwrap();
+        std::fs::write(src.join("accounts").join("u-1.db"), b"user").unwrap();
+        copy_tree(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("time-stack.db")).unwrap(), b"db");
+        assert_eq!(std::fs::read(dst.join("accounts").join("u-1.db")).unwrap(), b"user");
+        // src 不存在时视作空目录，不报错
+        copy_tree(&dir.join("missing"), &dst).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn norm_path_ignores_case_and_slashes() {
+        let dir = std::env::temp_dir().join(format!("ts-norm-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let upper = PathBuf::from(dir.to_string_lossy().to_uppercase());
+        assert_eq!(norm_path(&dir), norm_path(&upper));
+        let forward = PathBuf::from(dir.to_string_lossy().replace('\\', "/"));
+        assert_eq!(norm_path(&dir), norm_path(&forward));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fixed_disks_lists_system_drive() {        let disks = fixed_disks();
+        assert!(!disks.is_empty(), "至少应该能列出系统盘");
+        for (root, free, total) in disks {
+            assert!(root.ends_with(":\\"), "盘符格式不对：{root}");
+            assert!(total >= free, "总量不该小于剩余：{root}");
+        }
     }
 }

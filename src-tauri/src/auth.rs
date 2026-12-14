@@ -170,6 +170,14 @@ impl Auth {
         Ok(n > 0)
     }
 
+    /// WAL 落盘：迁移数据目录前调用，保证复制出去的 auth.db 是最新的
+    pub fn checkpoint(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn setup_owner(
         &self,
         username: &str,

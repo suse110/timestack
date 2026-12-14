@@ -27,6 +27,8 @@ getrandom = "0.3"
 hex = "0.4"
 base64 = "0.22"
 zip = "0.6"
+# 备份压缩：gzip 后一份 22.8MB 的快照约 1.7MB（flate2 本来就在依赖树里）
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 # 离座检测：GetLastInputInfo / GetTickCount / OpenInputDesktop（锁屏）；前台程序：GetForegroundWindow / QueryFullProcessImageName
@@ -38,6 +40,10 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Threading",
   "Win32_Foundation",
   "Win32_System_Diagnostics_Debug",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_System_Com",
 ] }
 
 [profile.release]
