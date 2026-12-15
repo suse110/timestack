@@ -150,12 +150,46 @@ impl Auth {
                  account_id TEXT NOT NULL,
                  expires_at INTEGER NOT NULL,
                  used INTEGER NOT NULL DEFAULT 0
+             );
+             -- 桌面端自己的少量持久状态（自动登录 token、引导标记等）。
+             -- 放进数据根里的库，随数据目录一起迁移，不依赖 WebView2 的 localStorage。
+             CREATE TABLE IF NOT EXISTS desktop_state(
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
              );",
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn desktop_state_get(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT value FROM desktop_state WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn desktop_state_set(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        match value {
+            Some(v) => conn
+                .execute(
+                    "INSERT INTO desktop_state (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, v],
+                )
+                .map_err(|e| e.to_string())?,
+            None => conn
+                .execute("DELETE FROM desktop_state WHERE key = ?1", params![key])
+                .map_err(|e| e.to_string())?,
+        };
+        Ok(())
     }
 
     pub fn owner_exists(&self) -> Result<bool, String> {
@@ -616,6 +650,29 @@ mod tests {
         );
         // 用过之后预览也会失败
         assert!(auth.pair_code_account(&code, &family.id).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_state_roundtrip_survives_reopen() {
+        let dir = std::env::temp_dir().join(format!("timestack-auth-state-{}", random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let auth = Auth::open(&dir).unwrap();
+            assert_eq!(auth.desktop_state_get("authToken").unwrap(), None);
+            auth.desktop_state_set("authToken", Some("tok-1")).unwrap();
+            assert_eq!(auth.desktop_state_get("authToken").unwrap().as_deref(), Some("tok-1"));
+            auth.desktop_state_set("authToken", Some("tok-2")).unwrap();
+            auth.desktop_state_set("onboarded", Some("1")).unwrap();
+        }
+        {
+            let auth = Auth::open(&dir).unwrap();
+            assert_eq!(auth.desktop_state_get("authToken").unwrap().as_deref(), Some("tok-2"));
+            assert_eq!(auth.desktop_state_get("onboarded").unwrap().as_deref(), Some("1"));
+            auth.desktop_state_set("authToken", None).unwrap();
+            assert_eq!(auth.desktop_state_get("authToken").unwrap(), None);
+            assert_eq!(auth.desktop_state_get("onboarded").unwrap().as_deref(), Some("1"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

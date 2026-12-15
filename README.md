@@ -80,6 +80,14 @@ Rust 工具链在 `C:\Users\zem\.rustup\toolchains\stable-x86_64-pc-windows-msvc
 - 家人账号端口从 8790 起自动分配；主人外屏端口在设置里配置（默认 8789）。
 - 手机和电脑要在同一 Wi-Fi；Windows 防火墙第一次可能弹窗，请允许「专用网络」。
 
+## 数据存储
+
+- 桌面端所有应用数据都在同一个数据根里，默认 `%APPDATA%\timestack`：主库 `time-stack.db`、账号库 `auth.db` 与 `accounts/`、`attachments/`、`backups/`、模板目录 `templates/`，以及 WebView2 用户数据 `webview2/`（内部自动生成 `EBWebView`）。整个目录可以直接复制或搬走。
+- 自动登录 token 与首次引导标记保存在 `auth.db` 的 `desktop_state` 表，不依赖 WebView2 的 localStorage。
+- 自定义数据目录的位置记在默认数据根里的 `location.json`。在 **设置 → 数据与账号** 换目录时，会把数据库、账号、附件、备份和模板整体复制到新目录，旧目录保留不自动删除；WebView2 缓存不复制，重启后在新位置重建。建议把数据目录放在本地固定磁盘，不要放在移动盘、网络盘或 OneDrive 等同步目录。若 `<数据根>\webview2` 无法启动，会回退到系统默认 WebView2 目录。
+- 新版首次启动会自动兼容旧布局：旧默认位置 `%APPDATA%\dev.zem.timestack` 的数据复制到新默认根（旧目录保留）；旧锚点指向的自定义目录继续使用并把新锚点指过去；旧固定模板目录并入当前数据目录。迁移先复制到临时目录并校验数据库再提交，任何失败都保留旧目录和旧锚点，继续用旧位置运行，不会用空库顶替。
+- 用自定义 `<数据根>\webview2` 成功创建主窗后，会自动清理旧版留在 `%LOCALAPPDATA%\dev.zem.timestack\EBWebView` 的缓存；回退系统默认 WebView2 目录时不清。
+
 ## 时间校准
 
 - 开始计时后：把开始时间往前补。与上一条紧邻时从上一条尾段划过来；中间有空档时只填空档，

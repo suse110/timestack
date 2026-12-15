@@ -34,7 +34,8 @@ export function AuthGate() {
           setStage("setup");
           return;
         }
-        const token = getAuthToken();
+        const token = await getAuthToken();
+        if (dead) return;
         if (token) {
           const me = await invoke<AccountInfo | null>("auth_me", { token });
           if (dead) return;
@@ -42,7 +43,8 @@ export function AuthGate() {
             setAccount(me);
             return;
           }
-          setAuthToken(null);
+          await setAuthToken(null);
+          if (dead) return;
         }
         setStage("login");
       } catch (e) {
@@ -94,7 +96,7 @@ export function AuthGate() {
         setBusy(false);
         return;
       }
-      setAuthToken(result.token);
+      await setAuthToken(result.token);
       setAccount(result.account);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

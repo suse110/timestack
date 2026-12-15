@@ -5,7 +5,7 @@ export interface Template {
   name: string;
   /** 代码里的内置兜底模板（非桌面 / 模板目录读不到时使用）；桌面版默认模板已放进模板目录里的文件，可删可恢复 */
   builtin: boolean;
-  /** 来自模板目录（%APPDATA%\timestack\templates）的文件名，例如 `工作日.json`；应用内保存的模板没有这个字段 */
+  /** 来自模板目录（当前数据目录下的 templates，默认 %APPDATA%\timestack\templates）的文件名，例如 `工作日.json`；应用内保存的模板没有这个字段 */
   file?: string;
   slots: Slot[];
 }
@@ -17,7 +17,7 @@ export interface TemplateFile {
 }
 
 /**
- * 外部模板格式（放 `%APPDATA%\timestack\templates\*.json`，或点「导入模板文件…」）：
+ * 外部模板格式（放当前数据目录下的 `templates\*.json`，默认 `%APPDATA%\timestack\templates\*.json`，或点「导入模板文件…」）：
  *
  * ```json
  * {

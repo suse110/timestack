@@ -31,7 +31,21 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
   const [creating, setCreating] = useState(false);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const token = getAuthToken();
+  const [token, setToken] = useState<string | null>(null);
+  const [tokenLoaded, setTokenLoaded] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    void getAuthToken().then((t) => {
+      if (!dead) {
+        setToken(t);
+        setTokenLoaded(true);
+      }
+    });
+    return () => {
+      dead = true;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -163,9 +177,18 @@ export function FamilyAccounts({ toast, ownerCompanionUrl }: { toast: (m: string
     } catch {
       /* 即使后端失败也清掉本地 token */
     }
-    setAuthToken(null);
+    await setAuthToken(null);
     location.reload();
   };
+
+  if (!tokenLoaded) {
+    return (
+      <div className="field">
+        家庭账号
+        <span className="muted">正在读取…</span>
+      </div>
+    );
+  }
 
   if (!token) {
     return (

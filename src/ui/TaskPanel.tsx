@@ -7,6 +7,7 @@ import { useCoreData, useNow } from "./hooks";
 import { DoneTaskRow, TaskRow } from "./TaskRow";
 import { PlanView } from "./PlanView";
 import { AlarmEditor } from "./AlarmCard";
+import { getOnboarded, setOnboarded } from "../account";
 
 type Tab = "inbox" | "today" | "plan" | "reminders" | "all";
 
@@ -38,13 +39,18 @@ export const TaskPanel = memo(function TaskPanel({
   const [doneLimit, setDoneLimit] = useState(50);
   const [allLimit, setAllLimit] = useState(ALL_CHUNK);
   const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
-  const [onboarding, setOnboarding] = useState(() => {
-    try {
-      return localStorage.getItem("timestack.onboarded.v1") !== "1";
-    } catch {
-      return false;
-    }
-  });
+  const [onboarding, setOnboarding] = useState(false);
+  useEffect(() => {
+    let dead = false;
+    void getOnboarded()
+      .then((done) => {
+        if (!dead) setOnboarding(!done);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, []);
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
   const [open, setOpen] = useState(variant === "today" || initialTab !== "today");
   // 工作台里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
@@ -317,11 +323,7 @@ export const TaskPanel = memo(function TaskPanel({
             className="mini"
             onClick={() => {
               setOnboarding(false);
-              try {
-                localStorage.setItem("timestack.onboarded.v1", "1");
-              } catch {
-                /* ignore */
-              }
+              void setOnboarded().catch(() => {});
             }}
           >
             知道了

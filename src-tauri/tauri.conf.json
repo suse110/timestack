@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "TimeStack",
         "theme": "Dark",
         "width": 1180,

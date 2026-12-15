@@ -335,7 +335,7 @@ export function App({
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings(accountId));
-  /** 模板目录（%APPDATA%\timestack\templates）里的外部模板文件（解析失败的单列出来给设置页提示） */
+  /** 模板目录（当前数据目录下的 templates，默认 %APPDATA%\timestack\templates，随数据目录迁移）里的外部模板文件（解析失败的单列出来给设置页提示） */
   const [dirTemplates, setDirTemplates] = useState<Template[]>([]);
   const [dirTemplateErrors, setDirTemplateErrors] = useState<{ file: string; error: string }[]>([]);
   const dirTemplatesRef = useRef<Template[]>([]);
@@ -506,14 +506,19 @@ export function App({
   // 主人登录后：打开所有家人账号的隐藏宿主窗口（每个窗口跑自己的状态机与手机服务）
   useEffect(() => {
     if (!ready || host || !isTauri()) return;
-    const token = getAuthToken();
-    if (!token) return;
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke("accounts_bootstrap", { token }))
-      .catch(() => {});
+    void (async () => {
+      try {
+        const token = await getAuthToken();
+        if (!token) return;
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("accounts_bootstrap", { token });
+      } catch {
+        /* 登录失效或后端暂不可用：不影响主界面 */
+      }
+    })();
   }, [ready, host]);
 
-  /** 读取模板目录（%APPDATA%\timestack\templates\*.json）：新放进来的模板自动启用一次，之后以用户勾选为准 */
+  /** 读取模板目录（当前数据目录下的 templates\*.json，默认 %APPDATA%\timestack\templates）：新放进来的模板自动启用一次，之后以用户勾选为准 */
   const loadDirTemplates = useCallback(async () => {
     if (!isTauri()) return;
     try {
@@ -2223,7 +2228,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const canMoveData = isTauri() && accountId === OWNER_ID && !host;
   // 全局快捷键也只用主人窗口管（本机一份，跟账号数据无关）
   const canEditHotkeys = canMoveData;
-  // 模板目录（%APPDATA%\timestack\templates，独立于数据目录）：只有主人窗口能往里导入/删除文件，其它窗口只读
+  // 模板目录（当前数据目录下的 templates，随数据目录迁移）：只有主人窗口能往里导入/删除文件，其它窗口只读
   const canManageTemplates = canMoveData;
   const importTemplateRef = useRef<HTMLInputElement>(null);
   const openTemplatesDir = () => {
@@ -2326,7 +2331,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   };
   const moveDataDir = async (target: string) => {
     const oldDir = dirInfo?.dir ?? "";
-    if (!window.confirm(`把数据库、附件和备份整体复制到：\n${target}\n\n旧目录的数据会保留，不会自动删除。复制完成后应用会自动重启。继续？`)) return;
+    if (!window.confirm(`把数据库、账号、附件、备份和模板整体复制到：\n${target}\n\nWebView2 缓存会在新位置重建（不复制），旧目录的数据会保留，不会自动删除。复制完成后应用会自动重启。继续？`)) return;
     setDirBusy(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -2341,7 +2346,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   };
   const resetDataDir = async () => {
     if (!dirInfo) return;
-    if (!window.confirm(`把当前数据复制回默认目录：\n${dirInfo.defaultDir}\n\n默认目录里若有旧库会先改名保留，不会覆盖。复制完成后应用会自动重启。继续？`)) return;
+    if (!window.confirm(`把当前数据（数据库、账号、附件、备份和模板）复制回默认目录：\n${dirInfo.defaultDir}\n\nWebView2 缓存不复制，重启后会在新位置重建；默认目录里若有旧库会先改名保留，不会覆盖。复制完成后应用会自动重启。继续？`)) return;
     setDirBusy(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -2660,7 +2665,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                   <button className="mini" onClick={() => importTemplateRef.current?.click()} title="从电脑里选一个 .json 模板文件导入（复制到模板目录）">
                     导入模板文件…
                   </button>
-                  <button className="mini" onClick={openTemplatesDir} title="打开模板目录 %APPDATA%\timestack\templates（把 .json 复制进去即可）">
+                  <button className="mini" onClick={openTemplatesDir} title="打开模板目录（当前数据目录下的 templates，默认 %APPDATA%\timestack\templates，随数据目录迁移；把 .json 复制进去即可）">
                     打开模板目录
                   </button>
                   <button
@@ -2696,7 +2701,7 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
               </button>
             </div>
             <span className="muted" style={{ fontSize: 11, lineHeight: 1.6 }}>
-              {'模板目录：%APPDATA%\\timestack\\templates（默认模板 工作日 / 休息日 / 学习模式 就在里面，可以改也可以删；删掉后点「恢复默认模板」重新生成）。把 .json 复制进去，回这里点「刷新」或重启就会出现在列表并自动启用。格式见目录里的 README.md，name 必填；例如 {"name":"备考周","slots":[{"name":"课程学习","items":["看课","跟练"],"color":"钢青","major":true}]}'}
+              {'模板目录：当前数据目录下的 templates（默认 %APPDATA%\\timestack\\templates，随数据目录迁移；默认模板 工作日 / 休息日 / 学习模式 就在里面，可以改也可以删；删掉后点「恢复默认模板」重新生成）。把 .json 复制进去，回这里点「刷新」或重启就会出现在列表并自动启用。格式见目录里的 README.md，name 必填；例如 {"name":"备考周","slots":[{"name":"课程学习","items":["看课","跟练"],"color":"钢青","major":true}]}'}
             </span>
             {dirTemplateErrors.length > 0 && (
               <span style={{ fontSize: 11, color: "var(--danger, #c33)" }}>
@@ -3316,8 +3321,8 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                     </button>
                   </div>
                   <span className="muted" style={{ fontSize: 11 }}>
-                    数据库、附件和自动备份都在这个目录下，当前占用 {fmtBytes(dirInfo.usedBytes)}
-                    {dirInfo.freeBytes !== null ? `，磁盘剩余 ${fmtBytes(dirInfo.freeBytes)}` : ""}。
+                    数据库、账号、附件、自动备份、模板和 WebView2 用户数据都在这个目录下；应用数据当前占用 {fmtBytes(dirInfo.usedBytes)}
+                    （不含 WebView2 缓存）{dirInfo.freeBytes !== null ? `，磁盘剩余 ${fmtBytes(dirInfo.freeBytes)}` : ""}。
                   </span>
                   <div className="row" style={{ alignItems: "center", gap: 8 }}>
                     <input
@@ -3366,8 +3371,8 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                       </button>
                     )}
                     <span className="muted" style={{ fontSize: 11 }}>
-                      更改目录会把数据整体复制过去，旧目录保留不删；复制完成后应用自动重启。可以点「选择目录…」直接挑，
-                      也可以手填完整绝对路径。
+                      更改目录会把数据整体复制过去（WebView2 缓存不复制，重启后在新位置重建），旧目录保留不删；复制完成后应用自动重启。
+                      建议选择本地固定磁盘，不要放到移动盘、网络盘或 OneDrive 等同步目录。可以点「选择目录…」直接挑，也可以手填完整绝对路径。
                     </span>
                   </div>
                 </>

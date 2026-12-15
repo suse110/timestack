@@ -31,6 +31,10 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub type DbHandle = Arc<Mutex<Connection>>;
 
+/// 当前 WebView2 用户数据目录：所有窗口共用同一份（main / mini / switch / acct-*）。
+/// 正常放在数据根下的 `webview2`；如果该路径 WebView2 启动失败，会回退到系统默认目录。
+struct WebviewDataDir(Mutex<PathBuf>);
+
 /// 按账号懒加载 SQLite：主人沿用 time-stack.db，家人用 accounts/<id>.db。
 /// 每个账号一个独立文件，避免任何一条 SQL 漏掉 account 条件就把数据串给别人。
 pub struct DbRegistry {
@@ -505,6 +509,107 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 递归复制目录：只补目标里不存在的文件，同名以目标为准（模板合并、旧布局迁移用）
+fn copy_missing_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            copy_missing_tree(&path, &target)?;
+        } else if !target.exists() {
+            std::fs::copy(&path, &target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// 数据根下属于应用数据的内容：主库/账号库 + 附件/备份/模板等子目录。
+/// 不含 WebView2 目录（可重建缓存）和锚点 location.json。
+const DB_FILES: [&str; 6] = [
+    "time-stack.db",
+    "time-stack.db-wal",
+    "time-stack.db-shm",
+    "auth.db",
+    "auth.db-wal",
+    "auth.db-shm",
+];
+const DATA_DIRS: [&str; 4] = ["accounts", "attachments", "backups", "templates"];
+const WEBVIEW_DIR_NAME: &str = "webview2";
+const MIGRATION_MARKER: &str = ".migrating-legacy";
+const MIGRATION_STAGING: &str = ".migrating-legacy.tmp";
+
+/// 复制整个数据根里的应用数据（供换目录 / 恢复默认 / 旧布局迁移共用）
+fn copy_app_data(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for name in DB_FILES {
+        let from = src.join(name);
+        if from.exists() {
+            std::fs::copy(&from, dst.join(name)).map_err(|e| format!("复制 {name} 失败：{e}"))?;
+        }
+    }
+    for sub in DATA_DIRS {
+        copy_tree(&src.join(sub), &dst.join(sub))?;
+    }
+    Ok(())
+}
+
+/// 数据根里应用数据占用的字节数：排除 WebView2 缓存、锚点文件和迁移临时文件
+fn app_data_bytes(root: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let raw = entry.file_name();
+            let Some(name) = raw.to_str() else {
+                return false;
+            };
+            !matches!(
+                name,
+                WEBVIEW_DIR_NAME | "location.json" | MIGRATION_MARKER | MIGRATION_STAGING
+            )
+        })
+        .map(|entry| path_bytes(&entry.path()))
+        .sum()
+}
+
+fn dir_nonempty(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false)
+}
+
+/// 目录里是否已经有应用数据（模板不算：旧版模板固定目录可能已存在）
+fn has_app_data(root: &Path) -> bool {
+    root.join("time-stack.db").exists()
+        || root.join("auth.db").exists()
+        || ["accounts", "attachments", "backups"]
+            .iter()
+            .any(|name| dir_nonempty(&root.join(name)))
+}
+
+/// 复制出来的主库做一次完整性检查（没有主库则视为通过）
+fn staged_db_ok(staging: &Path) -> bool {
+    let db = staging.join("time-stack.db");
+    if !db.exists() {
+        return true;
+    }
+    let Ok(conn) = Connection::open(&db) else {
+        return false;
+    };
+    conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        .is_ok_and(|s| s == "ok")
 }
 
 /// 账号 id 只允许主人固定值或 u-<12 位十六进制>，避免前端传任意路径
@@ -1986,46 +2091,221 @@ struct DataDirInfo {
     free_bytes: Option<u64>,
 }
 
-/// 默认数据目录：没设过锚点时就是它
+/// 新的默认数据根：`%APPDATA%\timestack`（可整体迁移到自定义目录）
 fn default_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .data_dir()
+        .map(|d| d.join("timestack"))
+        .map_err(|e| e.to_string())
+}
+
+/// 旧版默认数据根：`%APPDATA%\dev.zem.timestack`（随应用 identifier）
+fn legacy_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 
-/// 锚点文件：固定放在配置目录，不随数据目录变化，否则软件找不到自己的数据
+/// 锚点文件：固定放在新的默认数据根里，不随数据目录迁移。
+/// 搬家后默认根里只剩它，软件靠它找到当前数据目录。
 fn location_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_config_dir()
-        .map_err(|e| e.to_string())?
-        .join("location.json"))
+    Ok(default_data_root(app)?.join("location.json"))
 }
 
-/// 启动时用：锚点里写了自定义目录就用它，否则用默认目录
-fn data_root(app: &tauri::AppHandle) -> PathBuf {
-    let fallback = default_data_root(app).unwrap_or_else(|_| PathBuf::from("."));
-    let Ok(file) = location_file(app) else {
-        return fallback;
-    };
-    let Ok(raw) = std::fs::read_to_string(&file) else {
-        return fallback;
-    };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return fallback;
-    };
+fn read_anchor(dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(dir.join("location.json")).ok()?;
+    let v = serde_json::from_str::<Value>(&raw).ok()?;
     match v.get("dataDir").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() => PathBuf::from(s.trim()),
-        _ => fallback,
+        Some(s) if !s.trim().is_empty() => Some(PathBuf::from(s.trim())),
+        _ => None,
     }
+}
+
+fn write_anchor(dir: &Path, target: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let body = json!({ "dataDir": target.to_string_lossy() }).to_string();
+    write_atomic(&dir.join("location.json"), body.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// 写锚点：只有数据已经完整复制到新目录之后才调
 fn write_location(app: &tauri::AppHandle, dir: &Path) -> Result<(), String> {
-    let file = location_file(app)?;
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    write_anchor(&default_data_root(app)?, dir)
+}
+
+/// 只认已经存在的可写目录（避免外接盘没插时在别的盘上顺手建一个空目录误当数据目录）
+fn dir_usable(dir: &Path) -> bool {
+    dir.is_dir() && dir_writable(dir)
+}
+
+/// 旧版模板固定在默认根下的 `templates`；现在模板跟着当前数据目录走。
+/// 把旧固定目录并进自定义数据目录（同名以自定义目录已有文件为准），成功后移除旧固定目录。
+fn move_legacy_fixed_templates(default_root: &Path, custom_root: &Path) -> Result<(), String> {
+    let src = default_root.join("templates");
+    if !src.exists() || same_path(&src, &custom_root.join("templates")) {
+        return Ok(());
     }
-    let body = json!({ "dataDir": dir.to_string_lossy() }).to_string();
-    write_atomic(&file, body.as_bytes()).map_err(|e| e.to_string())
+    copy_missing_tree(&src, &custom_root.join("templates"))?;
+    std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 旧版默认位置 `%APPDATA%\dev.zem.timestack` 的数据一次性复制到新默认根：
+/// 先拷到同盘临时目录并校验，再逐个改名提交；任何失败都不动旧目录，下次启动可重试。
+fn migrate_legacy_default(legacy_root: &Path, default_root: &Path) -> Result<(), String> {
+    let legacy_has_data = legacy_root.join("time-stack.db").exists()
+        || legacy_root.join("auth.db").exists()
+        || dir_nonempty(&legacy_root.join("accounts"));
+    if !legacy_has_data {
+        return Ok(());
+    }
+    let marker = default_root.join(MIGRATION_MARKER);
+    let staging = default_root.join(MIGRATION_STAGING);
+    let interrupted = marker.exists();
+    if !interrupted && has_app_data(default_root) {
+        // 新位置已经有数据（已迁移过 / 新装应用直接建库）：绝不覆盖
+        return Ok(());
+    }
+    std::fs::create_dir_all(default_root).map_err(|e| e.to_string())?;
+    if interrupted {
+        // 上次提交到一半中断：新根里的数据都是从旧目录复制来的半成品，清掉重来；
+        // 旧目录一直原样保留，是唯一可信来源。
+        for name in DB_FILES {
+            let p = default_root.join(name);
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        for sub in ["accounts", "attachments", "backups"] {
+            let p = default_root.join(sub);
+            if p.exists() {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+        let _ = std::fs::remove_file(&marker);
+    }
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+    }
+    let prep = (|| -> Result<(), String> {
+        copy_app_data(legacy_root, &staging)?;
+        if !staged_db_ok(&staging) {
+            return Err("旧数据库完整性检查未通过".into());
+        }
+        Ok(())
+    })();
+    if let Err(e) = prep {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    // 提交：先写重试标记，再逐个 rename 到新根（临时目录和新根在同一目录下）
+    std::fs::write(&marker, b"1").map_err(|e| e.to_string())?;
+    let commit = (|| -> Result<(), String> {
+        for entry in std::fs::read_dir(&staging).map_err(|e| e.to_string())?.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            let target = default_root.join(&name);
+            if name_str == "templates" {
+                // 新固定模板目录里已有的文件优先，旧目录只补缺失的
+                copy_missing_tree(&path, &target)?;
+                continue;
+            }
+            if target.exists() {
+                if target.is_dir() {
+                    std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::rename(&path, &target).map_err(|e| e.to_string())?;
+        }
+        std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
+        std::fs::remove_file(&marker).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    commit
+}
+
+/// 启动时决定数据根并完成旧布局兼容：
+/// 1. 新锚点（默认根/location.json）→ 自定义目录；
+/// 2. 旧锚点（旧默认根/location.json）→ 继续用旧自定义目录，写新锚点并合并旧固定模板；
+/// 3. 旧默认数据 → 复制到新默认根（保留旧目录）；失败则继续用旧目录，绝不空库顶替。
+fn resolve_and_migrate_data_root(default_root: &Path, legacy_root: &Path) -> Result<PathBuf, String> {
+    if same_path(default_root, legacy_root) {
+        return Ok(default_root.to_path_buf());
+    }
+    if let Some(custom) = read_anchor(default_root) {
+        if same_path(&custom, default_root) {
+            return Ok(default_root.to_path_buf());
+        }
+        if dir_usable(&custom) {
+            return Ok(custom);
+        }
+        // 新锚点指向的目录暂不可用（外接盘没插等）：不写任何锚点，尽量退回旧位置运行
+        if dir_usable(legacy_root) && has_app_data(legacy_root) {
+            return Ok(legacy_root.to_path_buf());
+        }
+        return Ok(default_root.to_path_buf());
+    }
+    if let Some(custom) = read_anchor(legacy_root) {
+        if !same_path(&custom, legacy_root) && !same_path(&custom, default_root) {
+            if dir_usable(&custom) {
+                if let Err(e) = write_anchor(default_root, &custom) {
+                    eprintln!("写新位置文件失败（下次启动会重试，不影响本次使用）：{e}");
+                }
+                if let Err(e) = move_legacy_fixed_templates(default_root, &custom) {
+                    eprintln!("合并旧模板目录失败（不影响使用）：{e}");
+                }
+                return Ok(custom);
+            }
+            // 旧自定义目录不可写/未插盘：不改锚点不迁移，按旧版逻辑退回旧默认位置
+            if dir_usable(legacy_root) {
+                return Ok(legacy_root.to_path_buf());
+            }
+            return Ok(default_root.to_path_buf());
+        }
+    }
+    match migrate_legacy_default(legacy_root, default_root) {
+        Ok(()) => Ok(default_root.to_path_buf()),
+        Err(e) => {
+            eprintln!("旧数据迁移失败，继续使用旧目录（数据未动）：{e}");
+            if dir_usable(legacy_root) {
+                Ok(legacy_root.to_path_buf())
+            } else {
+                Err(format!("旧数据迁移失败：{e}"))
+            }
+        }
+    }
+}
+
+/// 当前窗口统一使用的 WebView2 用户数据目录
+fn webview_data_dir(app: &tauri::AppHandle) -> PathBuf {
+    if let Some(state) = app.try_state::<WebviewDataDir>() {
+        if let Ok(p) = state.0.lock() {
+            return p.clone();
+        }
+    }
+    app.path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("webview2"))
+}
+
+/// 新版改用数据根下的 WebView2 目录后，清掉旧版留在 `%LOCALAPPDATA%\dev.zem.timestack\EBWebView`
+/// 的缓存。只在新目录成功建出主窗后调用；旧目录只是浏览器缓存（登录 token / 引导标记已存 auth.db）。
+fn cleanup_legacy_webview_profile(legacy_ebwebview: PathBuf, active_data_dir: PathBuf) {
+    let active_eb = active_data_dir.join("EBWebView");
+    if same_path(&legacy_ebwebview, &active_eb) || !legacy_ebwebview.exists() {
+        return;
+    }
+    let legacy_parent = legacy_ebwebview.parent().map(|p| p.to_path_buf());
+    std::thread::spawn(move || {
+        if let Err(e) = std::fs::remove_dir_all(&legacy_ebwebview) {
+            eprintln!("清理旧 WebView2 缓存失败（不影响使用）：{e}");
+            return;
+        }
+        if let Some(parent) = legacy_parent {
+            // 父目录空了就顺手删掉；里面还有别的东西则不动
+            let _ = std::fs::remove_dir(&parent);
+        }
+    });
 }
 
 /// Windows 路径大小写不敏感：统一规范成小写反斜杠串再比较。
@@ -2098,7 +2378,7 @@ fn data_dir_info_inner(app: &tauri::AppHandle, root: &Path) -> DataDirInfo {
         location_file: location_file(app)
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default(),
-        used_bytes: path_bytes(root),
+        used_bytes: app_data_bytes(root),
         free_bytes: free_bytes(root),
     }
 }
@@ -2142,7 +2422,10 @@ fn data_dir_move(
     if target_n.starts_with(&format!("{current_n}\\")) || current_n.starts_with(&format!("{target_n}\\")) {
         return Err("目标目录不能是当前数据目录的上级或下级".into());
     }
-    if target.join("time-stack.db").exists() {
+    if target.join("time-stack.db").exists()
+        || target.join("auth.db").exists()
+        || dir_nonempty(&target.join("accounts"))
+    {
         return Err("目标目录里已经有一个 TimeStack 数据库，请换一个空目录".into());
     }
     // 可写性：建目录 + 写一个探针文件
@@ -2150,8 +2433,8 @@ fn data_dir_move(
     let probe = target.join(".timestack-write-test");
     std::fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写：{e}"))?;
     let _ = std::fs::remove_file(&probe);
-    // 余量检查：放不下就别开始复制，免得拷到一半没空间
-    let needed = path_bytes(&current);
+    // 余量检查：放不下就别开始复制，免得拷到一半没空间（WebView2 缓存不复制）
+    let needed = app_data_bytes(&current);
     if let Some(free) = free_bytes(&target) {
         if free < needed + 32 * 1024 * 1024 {
             return Err(format!(
@@ -2172,27 +2455,8 @@ fn data_dir_move(
         return Err(format!("{e}（旧数据未受影响）"));
     }
 
-    let copy = || -> Result<(), String> {
-        for name in [
-            "time-stack.db",
-            "time-stack.db-wal",
-            "time-stack.db-shm",
-            "auth.db",
-            "auth.db-wal",
-            "auth.db-shm",
-        ] {
-            let src = current.join(name);
-            if src.exists() {
-                std::fs::copy(&src, target.join(name))
-                    .map_err(|e| format!("复制 {name} 失败：{e}"))?;
-            }
-        }
-        for sub in ["accounts", "attachments", "backups"] {
-            copy_tree(&current.join(sub), &target.join(sub))?;
-        }
-        Ok(())
-    };
-    if let Err(e) = copy() {
+    // 复制应用数据（含 templates）；WebView2 缓存不复制，重启后在新位置重建
+    if let Err(e) = copy_app_data(&current, &target) {
         // 复制失败：解除封锁，旧目录继续可用，半成品留在新目录里由用户自己清
         *db.switching.lock().map_err(|e| e.to_string())? = false;
         return Err(format!("{e}（旧数据未受影响）"));
@@ -2220,7 +2484,7 @@ fn data_dir_reset(
         return Ok(data_dir_info_inner(&app, &current));
     }
     std::fs::create_dir_all(&default_dir).map_err(|e| e.to_string())?;
-    let needed = path_bytes(&current);
+    let needed = app_data_bytes(&current);
     if let Some(free) = free_bytes(&default_dir) {
         if free < needed + 32 * 1024 * 1024 {
             return Err(format!(
@@ -2244,30 +2508,15 @@ fn data_dir_reset(
     // 默认目录可能还留着搬家前的旧库：挪开保留，绝不直接覆盖
     let stamp = now_ms();
     let shelve = || -> Result<(), String> {
-        for name in [
-            "time-stack.db",
-            "time-stack.db-wal",
-            "time-stack.db-shm",
-            "auth.db",
-            "auth.db-wal",
-            "auth.db-shm",
-        ] {
+        for name in DB_FILES {
             let p = default_dir.join(name);
             if p.exists() {
                 std::fs::rename(&p, default_dir.join(format!("{name}.old-{stamp}")))
                     .map_err(|e| format!("挪开旧文件 {name} 失败：{e}"))?;
             }
         }
-        for sub in ["accounts", "attachments", "backups"] {
-            copy_tree(&current.join(sub), &default_dir.join(sub))?;
-        }
-        for name in ["time-stack.db", "time-stack.db-wal", "time-stack.db-shm", "auth.db"] {
-            let src = current.join(name);
-            if src.exists() {
-                std::fs::copy(&src, default_dir.join(name))
-                    .map_err(|e| format!("复制 {name} 失败：{e}"))?;
-            }
-        }
+        // 复制应用数据（含 templates）；WebView2 缓存不复制，重启后重建
+        copy_app_data(&current, &default_dir)?;
         Ok(())
     };
     if let Err(e) = shelve() {
@@ -2446,7 +2695,6 @@ async fn pick_data_dir(window: tauri::WebviewWindow) -> Result<Option<String>, S
 #[tauri::command]
 fn open_data_dir(
     window: tauri::WebviewWindow,
-    app: tauri::AppHandle,
     db: State<'_, DbRegistry>,
     which: Option<String>,
 ) -> Result<(), String> {
@@ -2454,7 +2702,7 @@ fn open_data_dir(
     let dir = match which.as_deref() {
         Some("backups") => db.dir.join("backups"),
         Some("attachments") => db.dir.join("attachments"),
-        Some("templates") => templates_dir(&app),
+        Some("templates") => templates_dir(&db),
         _ => db.dir.clone(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -2474,19 +2722,18 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-/// 模板目录：固定的用户目录 `%APPDATA%\timestack\templates`（不随数据目录迁移而移动；所有账号共用）。
+/// 模板目录：当前数据目录下的 `templates`（默认 `%APPDATA%\timestack\templates`），
+/// 随数据目录一起迁移；所有账号共用。
 /// 默认模板（工作日 / 休息日 / 学习模式）会在首次运行时由前端写进来，用户可以直接改、删，
 /// 删掉后在设置里点「恢复默认模板」重新生成。
-fn templates_dir(app: &tauri::AppHandle) -> PathBuf {
-    match app.path().data_dir() {
-        Ok(base) => base.join("timestack").join("templates"),
-        Err(_) => PathBuf::from("timestack-templates"),
-    }
+fn templates_dir(db: &DbRegistry) -> PathBuf {
+    db.dir.join("templates")
 }
 
 /// 模板目录里的格式说明：第一次访问模板目录时自动写一份，免得用户猜字段
 const TEMPLATE_README: &str = r#"# TimeStack 模板目录
 
+这个文件夹位于当前数据目录下（默认 `%APPDATA%\timestack\templates`），会随数据目录整体迁移。
 默认模板（工作日.json / 休息日.json / 学习模式.json）就在这个文件夹里，可以直接改、删。
 把模板 `.json` 文件复制进来，回到 TimeStack 的「设置 → 通用 → 模板」点「刷新」
 （或重启应用）就会出现在模板列表里，并自动启用（顶栏「模板…」可直接切换）。
@@ -2553,8 +2800,8 @@ struct TemplateFile {
 
 /// 列出模板目录里的 .json 模板文件（附带一个 README.md 说明格式；目录不存在会自动建）
 #[tauri::command]
-fn templates_list(app: tauri::AppHandle) -> Result<Vec<TemplateFile>, String> {
-    let dir = templates_dir(&app);
+fn templates_list(db: State<'_, DbRegistry>) -> Result<Vec<TemplateFile>, String> {
+    let dir = templates_dir(&db);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let readme = dir.join("README.md");
     if !readme.exists() {
@@ -2587,13 +2834,13 @@ fn templates_list(app: tauri::AppHandle) -> Result<Vec<TemplateFile>, String> {
 #[tauri::command]
 fn template_save_file(
     window: tauri::WebviewWindow,
-    app: tauri::AppHandle,
+    db: State<'_, DbRegistry>,
     file_name: String,
     content: String,
 ) -> Result<String, String> {
     require_owner_window(&window)?;
     let name = safe_template_file_name(&file_name).ok_or_else(|| "模板文件名无效".to_string())?;
-    let dir = templates_dir(&app);
+    let dir = templates_dir(&db);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     write_atomic(&dir.join(&name), content.as_bytes()).map_err(|e| e.to_string())?;
     Ok(name)
@@ -2603,7 +2850,7 @@ fn template_save_file(
 #[tauri::command]
 fn template_delete_file(
     window: tauri::WebviewWindow,
-    app: tauri::AppHandle,
+    db: State<'_, DbRegistry>,
     file_name: String,
 ) -> Result<(), String> {
     require_owner_window(&window)?;
@@ -2611,7 +2858,7 @@ fn template_delete_file(
     if base.is_empty() || !base.to_ascii_lowercase().ends_with(".json") {
         return Err("模板文件名无效".into());
     }
-    let path = templates_dir(&app).join(base);
+    let path = templates_dir(&db).join(base);
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
     }
@@ -2624,14 +2871,14 @@ fn template_delete_file(
 #[tauri::command]
 fn templates_seed_defaults(
     window: tauri::WebviewWindow,
-    app: tauri::AppHandle,
+    db: State<'_, DbRegistry>,
     files: Vec<TemplateFile>,
     overwrite: bool,
 ) -> Result<Vec<String>, String> {
     if overwrite {
         require_owner_window(&window)?;
     }
-    let dir = templates_dir(&app);
+    let dir = templates_dir(&db);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let marker = dir.join(".defaults-seeded");
     let first = !marker.exists();
@@ -2837,6 +3084,7 @@ fn ensure_switch(app: &tauri::AppHandle, show_now: bool) -> tauri::Result<tauri:
         .visible(show_now)
         .focused(show_now)
         .disable_drag_drop_handler()
+        .data_directory(webview_data_dir(app))
         .build()
 }
 
@@ -2898,6 +3146,7 @@ fn ensure_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .skip_taskbar(true)
         .resizable(false)
         .disable_drag_drop_handler()
+        .data_directory(webview_data_dir(app))
         .build()
 }
 
@@ -3218,6 +3467,38 @@ fn auth_logout(
     auth.logout(&token)
 }
 
+/// 桌面端自动登录 token 存进 auth.db（随数据目录迁移，不依赖 WebView2 localStorage）
+#[tauri::command]
+fn desktop_token_get(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+) -> Result<Option<String>, String> {
+    require_owner_window(&window)?;
+    auth.desktop_state_get("authToken")
+}
+
+#[tauri::command]
+fn desktop_token_set(
+    window: tauri::WebviewWindow,
+    auth: State<'_, Arc<Auth>>,
+    token: Option<String>,
+) -> Result<(), String> {
+    require_owner_window(&window)?;
+    let value = token.filter(|t| !t.trim().is_empty());
+    auth.desktop_state_set("authToken", value.as_deref())
+}
+
+/// 任务面板首次引导是否已经看过：全局状态，存在 auth.db
+#[tauri::command]
+fn desktop_onboarded_get(auth: State<'_, Arc<Auth>>) -> Result<bool, String> {
+    Ok(auth.desktop_state_get("onboarded")?.as_deref() == Some("1"))
+}
+
+#[tauri::command]
+fn desktop_onboarded_set(auth: State<'_, Arc<Auth>>) -> Result<(), String> {
+    auth.desktop_state_set("onboarded", Some("1"))
+}
+
 #[tauri::command]
 fn auth_list_accounts(
     window: tauri::WebviewWindow,
@@ -3382,6 +3663,7 @@ fn ensure_account_window(app: &tauri::AppHandle, account_id: &str) -> Result<(),
         .skip_taskbar(true)
         .inner_size(480.0, 320.0)
         .disable_drag_drop_handler()
+        .data_directory(webview_data_dir(app))
         .build();
     match built {
         Ok(_) => Ok(()),
@@ -3721,11 +4003,17 @@ pub fn run() {
             }
         }))
         .setup(|app| {
-            // 数据根目录可配置：有 location.json 就跟它走，否则用默认目录。
-            // 自定义目录不可用（外接盘没插、权限变了）时退回默认位置，至少能启动。
-            let mut dir = data_root(app.handle());
+            // 数据根：默认 %APPDATA%\timestack；旧版布局（旧默认 / 旧锚点）在这里一次性兼容迁移。
+            // 旧目录复制后保留不删；自定义目录不可用（外接盘没插等）时退回可用位置，至少能启动。
+            let default_root = default_data_root(app.handle())?;
+            let legacy_root = legacy_data_root(app.handle())?;
+            let mut dir = resolve_and_migrate_data_root(&default_root, &legacy_root)?;
             if !dir_writable(&dir) {
-                dir = default_data_root(app.handle())?;
+                dir = if dir_usable(&legacy_root) && has_app_data(&legacy_root) {
+                    legacy_root.clone()
+                } else {
+                    default_root.clone()
+                };
                 std::fs::create_dir_all(&dir)?;
             }
             let auth = Arc::new(Auth::open(&dir)?);
@@ -3735,6 +4023,49 @@ pub fn run() {
             app.manage(Arc::new(AppFocus::new()));
             app.manage(Mutex::new(QuitState::default()));
             app.manage(Hotkeys::new());
+
+            // 主窗在配置里设为不自动创建：等数据根迁移完成后再手动建，
+            // 这样 WebView2 用户数据目录可以指定到 <数据根>\webview2，随数据目录一起走。
+            let webview_dir = dir.join(WEBVIEW_DIR_NAME);
+            app.manage(WebviewDataDir(Mutex::new(webview_dir.clone())));
+            let main_config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("缺少主窗口配置 main")?;
+            let mut custom_webview = true;
+            if let Err(e) = WebviewWindowBuilder::from_config(app.handle(), &main_config)?
+                .data_directory(webview_dir.clone())
+                .build()
+            {
+                eprintln!(
+                    "WebView2 自定义目录不可用（{}）：{e}，回退到系统默认目录",
+                    webview_dir.display()
+                );
+                custom_webview = false;
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+                let fallback = app.path().app_local_data_dir()?;
+                if let Some(state) = app.try_state::<WebviewDataDir>() {
+                    if let Ok(mut p) = state.0.lock() {
+                        *p = fallback.clone();
+                    }
+                }
+                WebviewWindowBuilder::from_config(app.handle(), &main_config)?
+                    .data_directory(fallback)
+                    .build()?;
+            }
+            if custom_webview {
+                // 新 WebView2 目录已经成功启动：清掉旧版留在 %LOCALAPPDATA% 的 EBWebView 缓存。
+                // 里面只是浏览器缓存，登录 token / 引导标记已经保存进数据根里的 auth.db。
+                if let Ok(local) = app.path().app_local_data_dir() {
+                    cleanup_legacy_webview_profile(local.join("EBWebView"), webview_dir.clone());
+                }
+            }
 
             // 托盘：左键显示/隐藏主窗，右键菜单（迷你条 / 退出）
             let toggle_main = MenuItem::with_id(app, "toggle-main", "显示 / 隐藏主窗口", true, None::<&str>)?;
@@ -3806,7 +4137,8 @@ pub fn run() {
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
-            auth_logout, auth_list_accounts, account_create, account_pair_code,
+            auth_logout, desktop_token_get, desktop_token_set, desktop_onboarded_get, desktop_onboarded_set,
+            auth_list_accounts, account_create, account_pair_code,
             account_delete, accounts_bootstrap,
             settings_load, settings_save,
             appfocus_set, app_usage, app_timeline
@@ -4353,5 +4685,184 @@ mod tests {
         );
         assert_eq!(safe_template_file_name("   "), None);
         assert_eq!(safe_template_file_name(".json"), None);
+    }
+
+    fn make_test_db(path: &Path, marker: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('k', ?1)",
+            params![marker],
+        )
+        .unwrap();
+    }
+
+    fn read_test_db(path: &Path) -> String {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = 'k'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn legacy_default_migrates_to_new_root_and_keeps_old() {
+        let root = std::env::temp_dir().join(format!("ts-legacy-default-{}", now_ms()));
+        let default_root = root.join("roaming").join("timestack");
+        let legacy_root = root.join("roaming").join("dev.zem.timestack");
+        std::fs::create_dir_all(legacy_root.join("templates")).unwrap();
+        std::fs::create_dir_all(legacy_root.join("accounts")).unwrap();
+        std::fs::create_dir_all(legacy_root.join("attachments")).unwrap();
+        std::fs::create_dir_all(legacy_root.join("backups")).unwrap();
+        std::fs::create_dir_all(legacy_root.join("webview2").join("EBWebView")).unwrap();
+        make_test_db(&legacy_root.join("time-stack.db"), "old");
+        std::fs::write(legacy_root.join("accounts").join("u-abc.db"), b"user").unwrap();
+        std::fs::write(legacy_root.join("attachments").join("a.bin"), b"att").unwrap();
+        std::fs::write(legacy_root.join("backups").join("b.json.gz"), b"bak").unwrap();
+        std::fs::write(legacy_root.join("templates").join("custom.json"), b"legacy custom").unwrap();
+        std::fs::write(legacy_root.join("templates").join("工作日.json"), b"old builtin").unwrap();
+        std::fs::write(legacy_root.join("webview2").join("EBWebView").join("cache"), b"cache").unwrap();
+
+        // 旧版本 3878700 已经在新固定模板目录里播过种：同名文件以新目录为准，旧目录只补缺失
+        std::fs::create_dir_all(default_root.join("templates")).unwrap();
+        std::fs::write(default_root.join("templates").join("工作日.json"), b"new builtin").unwrap();
+        std::fs::write(default_root.join("templates").join("休息日.json"), b"new rest").unwrap();
+
+        let chosen = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&chosen), norm_path(&default_root));
+        assert_eq!(read_test_db(&default_root.join("time-stack.db")), "old");
+        assert_eq!(std::fs::read(default_root.join("accounts").join("u-abc.db")).unwrap(), b"user");
+        assert_eq!(std::fs::read(default_root.join("attachments").join("a.bin")).unwrap(), b"att");
+        assert_eq!(std::fs::read(default_root.join("backups").join("b.json.gz")).unwrap(), b"bak");
+        assert_eq!(std::fs::read(default_root.join("templates").join("工作日.json")).unwrap(), b"new builtin");
+        assert_eq!(std::fs::read(default_root.join("templates").join("休息日.json")).unwrap(), b"new rest");
+        assert_eq!(std::fs::read(default_root.join("templates").join("custom.json")).unwrap(), b"legacy custom");
+        assert!(!default_root.join("webview2").exists(), "WebView2 缓存不随数据迁移复制");
+        // 旧目录原样保留
+        assert_eq!(read_test_db(&legacy_root.join("time-stack.db")), "old");
+        assert!(legacy_root.join("accounts").join("u-abc.db").exists());
+        assert!(!default_root.join(MIGRATION_MARKER).exists());
+        assert!(!default_root.join(MIGRATION_STAGING).exists());
+
+        // 再启动一次：幂等，不用旧库覆盖新位置里已经产生的新数据
+        make_test_db(&default_root.join("time-stack.db"), "new");
+        let chosen2 = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&chosen2), norm_path(&default_root));
+        assert_eq!(read_test_db(&default_root.join("time-stack.db")), "new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_custom_anchor_keeps_using_custom_and_moves_fixed_templates() {
+        let root = std::env::temp_dir().join(format!("ts-legacy-custom-{}", now_ms()));
+        let default_root = root.join("roaming").join("timestack");
+        let legacy_root = root.join("roaming").join("dev.zem.timestack");
+        let custom = root.join("D").join("TimeStackData");
+        std::fs::create_dir_all(&legacy_root).unwrap();
+        std::fs::create_dir_all(&custom.join("templates")).unwrap();
+        make_test_db(&custom.join("time-stack.db"), "custom");
+        std::fs::write(
+            legacy_root.join("location.json"),
+            json!({ "dataDir": custom.to_string_lossy() }).to_string(),
+        )
+        .unwrap();
+        // 旧版固定模板目录（3878700 的布局）
+        std::fs::create_dir_all(default_root.join("templates")).unwrap();
+        std::fs::write(default_root.join("templates").join("工作日.json"), b"fixed").unwrap();
+        std::fs::write(default_root.join("templates").join("only-old.json"), b"old only").unwrap();
+        // 自定义目录里已有的同名模板优先
+        std::fs::write(custom.join("templates").join("工作日.json"), b"mine").unwrap();
+
+        let chosen = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&chosen), norm_path(&custom));
+        assert_eq!(
+            read_anchor(&default_root).map(|p| norm_path(&p)),
+            Some(norm_path(&custom)),
+            "新锚点要指向旧自定义目录"
+        );
+        assert_eq!(std::fs::read(custom.join("templates").join("工作日.json")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(custom.join("templates").join("only-old.json")).unwrap(), b"old only");
+        assert!(!default_root.join("templates").exists(), "旧固定模板目录合并成功后移除");
+        assert!(legacy_root.join("location.json").exists(), "旧锚点保留不删");
+        assert!(!default_root.join("time-stack.db").exists(), "自定义目录模式下不复制数据到默认根");
+        assert_eq!(read_test_db(&custom.join("time-stack.db")), "custom");
+
+        // 再次启动直接走新锚点
+        let again = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&again), norm_path(&custom));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_custom_anchor_unavailable_does_not_migrate_or_rewrite_anchor() {
+        let root = std::env::temp_dir().join(format!("ts-legacy-unplugged-{}", now_ms()));
+        let default_root = root.join("roaming").join("timestack");
+        let legacy_root = root.join("roaming").join("dev.zem.timestack");
+        let missing_custom = root.join("unplugged").join("TimeStackData");
+        std::fs::create_dir_all(&legacy_root).unwrap();
+        make_test_db(&legacy_root.join("time-stack.db"), "fallback-old");
+        let old_anchor = json!({ "dataDir": missing_custom.to_string_lossy() }).to_string();
+        std::fs::write(legacy_root.join("location.json"), &old_anchor).unwrap();
+
+        let chosen = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&chosen), norm_path(&legacy_root), "自定义目录不可用时退回旧默认位置运行");
+        assert!(!default_root.join("location.json").exists(), "不改锚点");
+        assert!(!default_root.join("time-stack.db").exists(), "不迁移数据");
+        assert!(!missing_custom.exists(), "不能顺手创建空的自定义目录");
+        assert_eq!(std::fs::read_to_string(legacy_root.join("location.json")).unwrap(), old_anchor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interrupted_legacy_migration_cleans_partial_and_retries_from_old() {
+        let root = std::env::temp_dir().join(format!("ts-legacy-interrupted-{}", now_ms()));
+        let default_root = root.join("roaming").join("timestack");
+        let legacy_root = root.join("roaming").join("dev.zem.timestack");
+        std::fs::create_dir_all(default_root.join(MIGRATION_STAGING)).unwrap();
+        std::fs::create_dir_all(default_root.join("templates")).unwrap();
+        std::fs::write(default_root.join("templates").join("工作日.json"), b"keep").unwrap();
+        std::fs::write(default_root.join(MIGRATION_MARKER), b"1").unwrap();
+        std::fs::write(default_root.join("time-stack.db"), b"partial").unwrap();
+        std::fs::write(default_root.join(MIGRATION_STAGING).join("junk"), b"half").unwrap();
+        std::fs::create_dir_all(legacy_root.join("accounts")).unwrap();
+        make_test_db(&legacy_root.join("time-stack.db"), "old-good");
+        std::fs::write(legacy_root.join("accounts").join("u-1.db"), b"user").unwrap();
+
+        let chosen = resolve_and_migrate_data_root(&default_root, &legacy_root).unwrap();
+        assert_eq!(norm_path(&chosen), norm_path(&default_root));
+        assert_eq!(read_test_db(&default_root.join("time-stack.db")), "old-good");
+        assert!(!default_root.join(MIGRATION_MARKER).exists());
+        assert!(!default_root.join(MIGRATION_STAGING).exists());
+        assert_eq!(std::fs::read(default_root.join("templates").join("工作日.json")).unwrap(), b"keep");
+        assert_eq!(read_test_db(&legacy_root.join("time-stack.db")), "old-good");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_app_data_and_size_skip_webview2_and_anchor() {
+        let root = std::env::temp_dir().join(format!("ts-copy-data-{}", now_ms()));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(src.join("templates")).unwrap();
+        std::fs::create_dir_all(src.join("attachments")).unwrap();
+        std::fs::create_dir_all(src.join("webview2").join("EBWebView")).unwrap();
+        std::fs::write(src.join("time-stack.db"), b"1234567890").unwrap(); // 10
+        std::fs::write(src.join("templates").join("t.json"), b"12345").unwrap(); // 5
+        std::fs::write(src.join("attachments").join("a.bin"), b"att").unwrap(); // 3
+        std::fs::write(src.join("webview2").join("EBWebView").join("cache"), vec![0u8; 4096]).unwrap();
+        std::fs::write(src.join("location.json"), b"{\"dataDir\":\"x\"}").unwrap();
+        assert_eq!(app_data_bytes(&src), 18, "占用统计排除 WebView2 缓存和锚点文件");
+
+        copy_app_data(&src, &dst).unwrap();
+        assert!(dst.join("time-stack.db").exists());
+        assert!(dst.join("templates").join("t.json").exists());
+        assert!(dst.join("attachments").join("a.bin").exists());
+        assert!(!dst.join("webview2").exists(), "WebView2 缓存不随数据目录复制");
+        assert!(!dst.join("location.json").exists(), "锚点由 write_location 单独管理");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
