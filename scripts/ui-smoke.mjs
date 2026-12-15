@@ -92,6 +92,7 @@ writeFileSync(
      LiveClock: () => renderToString(createElement(LiveClock, { className: "clock mono" })),
      LiveDuration: () => renderToString(createElement(LiveDuration, { startMs: Date.now() - 60000, baseMs: 30000 })),
      Reports: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports))),
+     ReportsYear: () => renderToString(createElement(UiContext.Provider, { value: ui }, createElement(Reports, { initialMode: "year" }))),
      MiniBar: () => renderToString(createElement(MiniBar)),
      Palette: () => renderToString(createElement(SwitchPalette)),
      DayRibbon: () => renderToString(createElement(DayRibbon, { segments: [{ id: "demo", startMs: Date.now() - 3600000, endMs: Date.now(), slotId: "dev", slotName: "核心研发", itemName: "主线开发", sessionId: "S0", note: "" }], now: Date.now(), dayStart: Date.now() - 3600000, dayMs: 86400000, accentOf: () => "#7aa7d9" })),
@@ -161,9 +162,9 @@ const run = (phase, names) => {
   }
 };
 // 方块面板依赖 initStore 载入的方块配置，所以只在有数据阶段测
-run("空数据", ["App", "Today", "Reports", "MiniBar", "DayRibbon", "HelpPanel", "DateTime", "AlarmCard", "AlarmEditor"]);
+run("空数据", ["App", "Today", "Reports", "ReportsYear", "MiniBar", "DayRibbon", "HelpPanel", "DateTime", "AlarmCard", "AlarmEditor"]);
 await m.seed();
-run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "TaskRowTags", "TaskDetail", "FocusModal", "FocusBar", "ActiveEdit", "TaskRowTileLong", "Reports", "MiniBar", "Idle", "IdleShort", "IdleLong", "IdleRemembered", "Away", "Palette"]);
+run("有数据", ["App", "Grid", "Today", "Plan", "PlanGantt", "PlanDay", "PlanMonth", "TodayPlan", "TaskRow", "TaskRowDone", "TaskRowRepeat", "TaskRowInbox", "TaskRowDue", "TaskRowDueOnly", "TaskRowTags", "TaskDetail", "FocusModal", "FocusBar", "ActiveEdit", "TaskRowTileLong", "Reports", "ReportsYear", "MiniBar", "Idle", "IdleShort", "IdleLong", "IdleRemembered", "Away", "Palette"]);
 const expect = [
   ["任务卡显示预计耗时", m.cases.Plan().includes("预计"), "Plan"],
   ["计划视图渲染周列", m.cases.PlanGantt().includes("plan-week") && m.cases.PlanGantt().includes("plan-daycol"), "PlanGantt"],
@@ -177,6 +178,7 @@ const expect = [
   ["提醒卡强提示与大出口", m.cases.AlarmCard().includes("提醒时间到了") && m.cases.AlarmCard().includes("改事项/时间") && m.cases.AlarmCard().includes("知道了"), "AlarmCard"],
   ["提醒可随时改事项、时间与频次", m.cases.AlarmEditor().includes("提醒事项") && m.cases.AlarmEditor().includes("提醒频次") && m.cases.AlarmEditor().includes("每 N 天") && m.cases.AlarmEditor().includes("保存") && m.cases.AlarmEditor().includes("取消"), "AlarmEditor"],
   ["报表显示计划 vs 实际", m.cases.Reports().includes("计划 vs 实际"), "Reports"],
+  ["年报表渲染热力图、强度图例、月度汇总与未来日期占位", m.cases.ReportsYear().includes("年度热力图") && m.cases.ReportsYear().includes("heat-legend") && m.cases.ReportsYear().includes("月度汇总") && m.cases.ReportsYear().includes("heat-cell future"), "ReportsYear"],
   ["任务行显示实际耗时", m.cases.TaskRowDone().includes("实际"), "TaskRowDone"],
   ["任务行显示每周重复", m.cases.TaskRowRepeat().includes("每周五"), "TaskRowRepeat"],
   ["任务行显示日期与时间", m.cases.TaskRow().includes("今天 14:00"), "TaskRow"],

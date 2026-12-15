@@ -2889,6 +2889,20 @@ select.field:focus {
   font-weight: 400;
   font-size: 11px;
 }
+.box-title-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chart-view {
+  margin: 0;
+}
+.chart-view button {
+  font-size: 10px;
+  padding: 3px 7px;
+}
 .search {
   width: 180px;
   background: var(--well);
@@ -2961,22 +2975,165 @@ select.field:focus {
   border-radius: 50%;
   margin-right: 4px;
 }
-.heat {
-  display: flex;
-  gap: 3px;
+.overview-chart-legend {
+  margin-top: -2px;
+}
+.heat-wrap {
   overflow-x: auto;
   padding-bottom: 4px;
 }
+.heat-inner {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 100%;
+  width: max-content;
+}
+.heat-months {
+  display: flex;
+  gap: 3px;
+  height: 12px;
+  font-size: 9px;
+  line-height: 12px;
+  color: var(--text-dim);
+}
+.heat-weekday-spacer {
+  width: 16px;
+  flex: none;
+}
+.heat-month {
+  width: 11px;
+  flex: none;
+  overflow: visible;
+  white-space: nowrap;
+}
+.heat {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+}
+.heat-weekdays {
+  width: 16px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-right: 2px;
+  box-sizing: border-box;
+  font-size: 8px;
+  line-height: 11px;
+  text-align: right;
+  color: var(--text-dim);
+}
+.heat-weekdays span {
+  height: 11px;
+}
 .heat-col {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
-.heat i {
+.heat-cell {
+  display: block;
   width: 11px;
   height: 11px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid transparent;
   border-radius: 2px;
+  background: transparent;
+}
+.heat-cell.blank {
+  background: transparent;
+}
+button.heat-cell {
+  cursor: pointer;
+}
+button.heat-cell:hover {
+  outline: 1px solid var(--text);
+  outline-offset: 1px;
+}
+.heat-cell.lv0 {
+  background: var(--well);
+  border-color: var(--line);
+}
+.heat-cell.lv1 {
+  background: color-mix(in srgb, var(--led-run) 28%, transparent);
+}
+.heat-cell.lv2 {
+  background: color-mix(in srgb, var(--led-run) 50%, transparent);
+}
+.heat-cell.lv3 {
+  background: color-mix(in srgb, var(--led-run) 74%, transparent);
+}
+.heat-cell.lv4 {
   background: var(--led-run);
+}
+.heat-cell.future {
+  background: transparent;
+  border: 1px dashed var(--line);
+  opacity: 0.5;
+}
+.heat-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  font-size: 10.5px;
+  color: var(--text2);
+}
+.heat-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.heat-legend .heat-cell {
+  flex: none;
+}
+.heat-legend .muted {
+  color: var(--text-dim);
+}
+.month-trend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+.month-trend .box-sub {
+  margin-bottom: 0;
+}
+.month-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 74px;
+}
+.month-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  gap: 3px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+.month-col:hover:not(:disabled) {
+  color: var(--veil-strong);
+}
+.month-col:disabled {
+  cursor: default;
+}
+.month-col.future {
+  opacity: 0.45;
 }
 .bar-row {
   display: flex;

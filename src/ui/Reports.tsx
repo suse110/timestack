@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "r
 import { buildRangeReport, toCsv, toMarkdown, type RangeMode } from "../core/report";
 import { buildInterruptInsight } from "../core/insight";
 import { clipRestToWorkWindows } from "../core/workTime";
-import { DAY, dateKey, eachDay, fmtClock, fmtDateTime, fmtDur, startOfDay } from "../core/format";
+import { DAY, dateKey, eachDay, fmtClock, fmtDateTime, fmtDur, pad2, startOfDay } from "../core/format";
 import { fmtActualMs, fmtEstimate } from "../core/plan";
 import { buildAppClassifier, categoryTotals, type AppClassifier, type AppMs, type AppRule, type AppTimelineSegment, type AppTitle } from "../core/appUsage";
 import { copyText } from "./copy";
@@ -24,12 +24,38 @@ const MODES: { id: RangeMode; label: string }[] = [
 
 const MODE_LABEL: Record<RangeMode, string> = { day: "今日", week: "本周", month: "本月", year: "今年", custom: "所选区间" };
 
-export function Reports({ accountId, appRules = [] }: { accountId: string; appRules?: AppRule[] }) {
+/** 超过两个月默认用热力图看节奏，否则用每日堆叠柱状图看构成；月/年/长区间仍可手动切换 */
+const HEAT_DEFAULT_DAYS = 62;
+const HEAT_TOGGLE_MIN_DAYS = 14;
+const HOUR_MS = 60 * 60 * 1000;
+
+interface DayLike {
+  dayStart: number;
+  key: string;
+  totalMs: number;
+  bySlot: Map<string, number>;
+  interruptCount: number;
+}
+
+interface ChartDay extends DayLike {
+  future: boolean;
+}
+
+/** 热力图分档：0 无记录，1 <1h，2 1–3h，3 3–6h，4 6h+；固定档位避免一个峰值日把其它天压成浅色 */
+function heatLevel(totalMs: number): 0 | 1 | 2 | 3 | 4 {
+  if (totalMs <= 0) return 0;
+  if (totalMs < HOUR_MS) return 1;
+  if (totalMs < 3 * HOUR_MS) return 2;
+  if (totalMs < 6 * HOUR_MS) return 3;
+  return 4;
+}
+
+export function Reports({ accountId, appRules = [], initialMode = "day" }: { accountId: string; appRules?: AppRule[]; initialMode?: RangeMode }) {
   const ui = useUi();
   const core = useCore();
   const now = useNow(5000);
   const classify = useMemo(() => buildAppClassifier(appRules), [appRules]);
-  const [mode, setMode] = useState<RangeMode>("day");
+  const [mode, setMode] = useState<RangeMode>(initialMode);
   const [tab, setTab] = useState<InsightTab>("overview");
   const [noteGroup, setNoteGroup] = useState<"date" | "item">("date");
   const [noteFocus, setNoteFocus] = useState<{ slotId: string; itemName: string } | null>(null);
@@ -37,6 +63,7 @@ export function Reports({ accountId, appRules = [] }: { accountId: string; appRu
   const [noteLimit, setNoteLimit] = useState(80);
   const [dbSegments, setDbSegments] = useState<Segment[] | null>(null);
   const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
+  const [chartView, setChartView] = useState<"heat" | "bars" | null>(null);
   const [customStart, setCustomStart] = useState(() => dateKey(Date.now() - 6 * DAY));
   const [customEnd, setCustomEnd] = useState(() => dateKey(Date.now()));
   const [search, setSearch] = useState("");
@@ -114,6 +141,52 @@ export function Reports({ accountId, appRules = [] }: { accountId: string; appRu
   );
   const maxDay = Math.max(1, ...report.days.map((d) => d.totalMs));
   const isYear = mode === "year";
+  // 切换范围时回到该范围的默认图形；手动切换（柱状 / 热力图）只影响当前范围模式
+  useEffect(() => {
+    setChartView(null);
+  }, [mode]);
+  const rangeDays = useMemo(() => eachDay(range.startMs, range.endMs), [range.startMs, range.endMs]);
+  const dayByKey = new Map(report.days.map((d) => [d.key, d]));
+  const chartDays: ChartDay[] = rangeDays.map((dayStart) => {
+    const key = dateKey(dayStart);
+    const stat = dayByKey.get(key);
+    return {
+      dayStart,
+      key,
+      totalMs: stat?.totalMs ?? 0,
+      bySlot: stat?.bySlot ?? new Map<string, number>(),
+      interruptCount: stat?.interruptCount ?? 0,
+      future: dayStart > now,
+    };
+  });
+  const dayCount = rangeDays.length;
+  const canToggleChart = dayCount >= HEAT_TOGGLE_MIN_DAYS;
+  const isHeat = canToggleChart && (chartView ? chartView === "heat" : dayCount > HEAT_DEFAULT_DAYS);
+  const overviewWide = isYear || isHeat;
+  const chartTitle = isHeat
+    ? mode === "year"
+      ? "年度热力图"
+      : mode === "month"
+        ? "月历热力图"
+        : "每日热力图"
+    : "每日投入";
+  const chartHint = isHeat ? "点击格子跳到当天 · 颜色越深投入越多" : "点击某天跳到当天记录";
+  const dayTooltip = (d: DayLike) => `${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`;
+  const jumpToDay = (d: DayLike) => ui.go("today", startOfDay(d.dayStart));
+  const openDayMenu = (e: MouseEvent<HTMLButtonElement>, d: DayLike) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const lines = [
+      `${d.key}\t${fmtDur(d.totalMs)}\t被打断 ${d.interruptCount} 次`,
+      ...[...d.bySlot.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([id, ms]) => `${core.getSlot(id)?.name ?? id}\t${fmtDur(ms)}`),
+    ];
+    ui.openCtx(e.clientX, e.clientY, d.key, [
+      { label: "↗ 跳到这一天", fn: () => ui.go("today", startOfDay(d.dayStart)) },
+      { label: "📋 复制当天汇总", fn: () => copy(lines.join("\n")) },
+    ]);
+  };
   const kw = search.trim();
   const noun = MODE_LABEL[mode];
   const planStart = dateKey(range.startMs);
@@ -633,35 +706,34 @@ export function Reports({ accountId, appRules = [] }: { accountId: string; appRu
         )}
 
         {effectiveTab === "overview" && (
-        <div className={`box${isYear ? " wide" : ""}`}>
+        <div className={`box${overviewWide ? " wide" : ""}`}>
           <div className="box-title">
-            <span>▤ {isYear ? "年度热力图" : "每日投入"}</span>
-            <span className="muted">{isYear ? "颜色越深投入越多" : "点击某天跳到当天记录"}</span>
+            <span>▤ {chartTitle}</span>
+            <span className="box-title-tools">
+              <span className="muted">{chartHint}</span>
+              {canToggleChart && (
+                <div className="seg chart-view" role="group" aria-label="每日投入视图">
+                  <button className={!isHeat ? "on" : ""} onClick={() => setChartView("bars")}>
+                    柱状
+                  </button>
+                  <button className={isHeat ? "on" : ""} onClick={() => setChartView("heat")}>
+                    热力图
+                  </button>
+                </div>
+              )}
+            </span>
           </div>
-          {isYear ? (
-            <YearHeatmap days={report.days} max={maxDay} />
+          {isHeat ? (
+            <Heatmap days={chartDays} onJump={jumpToDay} onMenu={openDayMenu} />
           ) : (
             <div className="bars">
               {report.days.map((d) => (
                 <button
                   key={d.key}
                   className="bar-col"
-                  title={`${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`}
-                  onClick={() => ui.go("today", startOfDay(d.dayStart))}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const lines = [
-                      `${d.key}\t${fmtDur(d.totalMs)}\t被打断 ${d.interruptCount} 次`,
-                      ...[...d.bySlot.entries()]
-                        .sort((a, b) => b[1] - a[1])
-                        .map(([id, ms]) => `${core.getSlot(id)?.name ?? id}\t${fmtDur(ms)}`),
-                    ];
-                    ui.openCtx(e.clientX, e.clientY, d.key, [
-                      { label: "↗ 跳到这一天", fn: () => ui.go("today", startOfDay(d.dayStart)) },
-                      { label: "📋 复制当天汇总", fn: () => copy(lines.join("\n")) },
-                    ]);
-                  }}
+                  title={dayTooltip(d)}
+                  onClick={() => jumpToDay(d)}
+                  onContextMenu={(e) => openDayMenu(e, d)}
                 >
                   <div className="bar-stack" style={{ height: `${Math.max(3, (d.totalMs / maxDay) * 100)}%` }}>
                     {[...d.bySlot.entries()]
@@ -675,12 +747,26 @@ export function Reports({ accountId, appRules = [] }: { accountId: string; appRu
               ))}
             </div>
           )}
-          <Legend />
+          <div className="overview-chart-legend">{isHeat ? <HeatLegend /> : <Legend />}</div>
+          {isYear && (
+            <>
+              <MonthTrend
+                days={chartDays}
+                now={now}
+                slotColor={(id) => core.getSlot(id)?.accent ?? "#666"}
+                onOpenMonth={(monthStart) => {
+                  setMode("month");
+                  setAnchor(startOfDay(monthStart));
+                }}
+              />
+              {isHeat && <Legend />}
+            </>
+          )}
         </div>
         )}
 
         {effectiveTab === "overview" && (
-        <div className={`box${isYear ? " wide" : ""}`}>
+        <div className={`box${overviewWide ? " wide" : ""}`}>
           <div className="box-title">
             <span>▥ 分类投入分布</span>
             <span className="muted">{report.slotTotals.length ? `按${noun}累计 · 休息只算上班到下班之间` : ""}</span>
@@ -999,22 +1085,163 @@ function Legend() {
   );
 }
 
-function YearHeatmap({ days, max }: { days: { dayStart: number; key: string; totalMs: number }[]; max: number }) {
-  // 按周列排：每周 7 格，周一起
+const WEEKDAY_HINTS = ["一", "", "三", "", "五", "", "日"];
+
+/** 热力图：按周列排（周一起），带月份 / 星期标尺；过去有记录的点可点击跳转、右键复制汇总，未来日期不可点 */
+function Heatmap({
+  days,
+  onJump,
+  onMenu,
+}: {
+  days: ChartDay[];
+  onJump: (d: DayLike) => void;
+  onMenu: (e: MouseEvent<HTMLButtonElement>, d: DayLike) => void;
+}) {
   const first = new Date(days[0]?.dayStart ?? Date.now());
   const lead = (first.getDay() + 6) % 7;
-  const cells: (typeof days[number] | null)[] = [...Array(lead).fill(null), ...days];
-  const weeks: (typeof cells)[] = [];
+  const cells: (ChartDay | null)[] = [...Array(lead).fill(null), ...days];
+  const weeks: (ChartDay | null)[][] = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+  const monthLabels = weeks.map((w, i) => {
+    const firstOfMonth = w.find((d) => d && new Date(d.dayStart).getDate() === 1);
+    if (firstOfMonth) return `${new Date(firstOfMonth.dayStart).getMonth() + 1}月`;
+    if (i === 0) {
+      const firstDay = w.find((d): d is ChartDay => !!d);
+      if (firstDay) return `${new Date(firstDay.dayStart).getMonth() + 1}月`;
+    }
+    return "";
+  });
   return (
-    <div className="heat">
-      {weeks.map((w, i) => (
-        <div key={i} className="heat-col">
-          {w.map((d, j) => (
-            <i key={j} title={d ? `${d.key} ${fmtDur(d.totalMs)}` : ""} style={{ opacity: d && d.totalMs ? 0.25 + 0.75 * (d.totalMs / max) : 0.08 }} />
+    <div className="heat-wrap">
+      <div className="heat-inner">
+        <div className="heat-months" aria-hidden="true">
+          <span className="heat-weekday-spacer" />
+          {monthLabels.map((label, i) => (
+            <span key={i} className="heat-month">
+              {label}
+            </span>
           ))}
         </div>
-      ))}
+        <div className="heat">
+          <div className="heat-weekdays" aria-hidden="true">
+            {WEEKDAY_HINTS.map((label, i) => (
+              <span key={i}>{label}</span>
+            ))}
+          </div>
+          {weeks.map((w, i) => (
+            <div key={i} className="heat-col">
+              {w.map((d, j) => {
+                if (!d) return <span key={j} className="heat-cell blank" aria-hidden="true" />;
+                if (d.future) {
+                  return (
+                    <span
+                      key={j}
+                      className="heat-cell future"
+                      title="尚未到来"
+                      aria-label={`${d.key} 尚未到来`}
+                    />
+                  );
+                }
+                const level = heatLevel(d.totalMs);
+                const tip = `${d.key} ${fmtDur(d.totalMs)} · 被打断 ${d.interruptCount} 次`;
+                return (
+                  <button
+                    key={j}
+                    type="button"
+                    className={`heat-cell lv${level}`}
+                    title={tip}
+                    aria-label={tip}
+                    onClick={() => onJump(d)}
+                    onContextMenu={(e) => onMenu(e, d)}
+                  />
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HeatLegend() {
+  return (
+    <div className="heat-legend">
+      <span className="heat-legend-item">
+        <i className="heat-cell lv0" />
+        无记录
+      </span>
+      <span className="heat-legend-item">
+        少
+        {[1, 2, 3, 4].map((lv) => (
+          <i key={lv} className={`heat-cell lv${lv}`} />
+        ))}
+        多
+      </span>
+      <span className="muted">分档：&lt;1h / 1–3h / 3–6h / 6h+</span>
+    </div>
+  );
+}
+
+/** 年视图的 12 个月汇总：按分类堆叠，点击某个月切到月报表 */
+function MonthTrend({
+  days,
+  now,
+  slotColor,
+  onOpenMonth,
+}: {
+  days: ChartDay[];
+  now: number;
+  slotColor: (slotId: string) => string;
+  onOpenMonth: (monthStart: number) => void;
+}) {
+  const year = new Date(days[0]?.dayStart ?? now).getFullYear();
+  const months = Array.from({ length: 12 }, (_, month) => {
+    const start = new Date(year, month, 1).getTime();
+    const end = new Date(year, month + 1, 1).getTime();
+    let totalMs = 0;
+    let interruptCount = 0;
+    const bySlot = new Map<string, number>();
+    for (const d of days) {
+      if (d.dayStart < start || d.dayStart >= end) continue;
+      totalMs += d.totalMs;
+      interruptCount += d.interruptCount;
+      for (const [id, ms] of d.bySlot) bySlot.set(id, (bySlot.get(id) ?? 0) + ms);
+    }
+    return { month, start, totalMs, bySlot, interruptCount, future: start > now };
+  });
+  const max = Math.max(1, ...months.map((m) => m.totalMs));
+  return (
+    <div className="month-trend">
+      <div className="box-sub">月度汇总 · 点击月份查看当月</div>
+      <div className="month-bars">
+        {months.map((m) => (
+          <button
+            key={m.month}
+            type="button"
+            className={`month-col${m.future ? " future" : ""}`}
+            disabled={m.future}
+            title={
+              m.future
+                ? `${year}-${pad2(m.month + 1)} · 尚未到来`
+                : `${year}-${pad2(m.month + 1)} · ${fmtDur(m.totalMs)} · 被打断 ${m.interruptCount} 次 · 点击查看本月`
+            }
+            onClick={() => onOpenMonth(m.start)}
+          >
+            <div
+              className="bar-stack"
+              style={{ height: `${m.totalMs > 0 ? Math.max(4, (m.totalMs / max) * 100) : 0}%` }}
+            >
+              {[...m.bySlot.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .map(([id, ms]) => (
+                  <i key={id} style={{ flexGrow: ms, background: slotColor(id) }} />
+                ))}
+            </div>
+            <span>{m.month + 1}月</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
