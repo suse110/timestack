@@ -22,6 +22,7 @@ writeFileSync(
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/capture";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/workTime";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/calendar";
+   export * from "${process.cwd().replace(/\\/g, "/")}/src/core/templates";
    export * from "${process.cwd().replace(/\\/g, "/")}/src/core/demo";`,
 );
 await build({ logLevel: "error", build: { outDir: dir, lib: { entry, formats: ["es"] }, minify: false, emptyOutDir: false } });
@@ -1458,6 +1459,96 @@ check("ICS 截止日期导出为全天事件", m.tasksToIcs([{ ...s1, dueDate: "
   const bfDirty = c32.getDirtySegments() ?? [];
   check("补时划走上一条的时间会标脏", !!bf && bf.borrowMin === 3 && bfDirty.some((s) => s.id === "P"));
 }
+
+// 33. 外部模板文件解析（模板目录 %APPDATA%\timestack\templates\*.json 或导入文件）
+const tplOk = m.parseTemplateFile(
+  "随便起的文件名.json",
+  JSON.stringify({
+    name: "备考周",
+    slots: [
+      { name: "课程学习", items: ["看课", "跟练"], color: "钢青", major: true },
+      { name: "作业练习", items: "做题\n实验报告", size: "wide" },
+      "运动健康",
+    ],
+  }),
+);
+check(
+  "模板文件解析：name 必填、方块与子项归一化",
+  !!tplOk.template &&
+    tplOk.template.name === "备考周" &&
+    tplOk.template.file === "随便起的文件名.json" &&
+    tplOk.template.slots.length === 3 &&
+    tplOk.template.slots[0].items.length === 2 &&
+    tplOk.template.slots[0].isMajor === true &&
+    tplOk.template.slots[0].size === "large" &&
+    tplOk.template.slots[0].accent === "#3e84ab" &&
+    tplOk.template.slots[1].size === "wide" &&
+    tplOk.template.slots[1].items.map((i) => i.text).join(",") === "做题,实验报告" &&
+    tplOk.template.slots[2].items[0].text === "运动健康",
+);
+check(
+  "模板文件解析：缺 name / 非法 JSON / 缺 slots / 坏颜色给出错误",
+  !!m.parseTemplateFile("备考周.json", JSON.stringify({ slots: [{ name: "a" }] })).error &&
+    !!m.parseTemplateFile("x.json", "{bad").error &&
+    !!m.parseTemplateFile("x.json", JSON.stringify({ name: "x" })).error &&
+    !!m.parseTemplateFile("x.json", JSON.stringify({ name: "x", slots: [{ name: "a", color: "no-such" }] })).error,
+);
+const tplHex = m.parseTemplateFile("x.json", JSON.stringify({ name: "测试", slots: [{ name: "a", color: "#112233" }] }));
+check(
+  "模板文件解析：支持 #rrggbb 颜色且 name 优先",
+  !!tplHex.template && tplHex.template.name === "测试" && tplHex.template.slots[0].accent === "#112233",
+);
+// 默认模板（工作日 / 休息日 / 学习模式）序列化成文件后要能原样解析回来
+const builtinFiles = m.builtinTemplateFiles();
+const roundTrip = builtinFiles.map((f) => m.parseTemplateFile(f.file, f.content));
+check(
+  "默认模板文件可 round-trip 解析",
+  builtinFiles.length === 3 &&
+    roundTrip.every((r, i) => !!r.template && r.template.name === m.BUILTIN_TEMPLATES[i].name) &&
+    roundTrip[0].template.slots.length === m.defaultSlots().length &&
+    m.isBuiltinTemplateFile("工作日.json") &&
+    !m.isBuiltinTemplateFile("备考周.json"),
+);
+check(
+  "默认工作台方块 id 固定（旧数据靠 id 认方块）",
+  m.defaultSlots().map((s) => s.id).join(",") === "dev,design,interrupt,meeting,lab,study,chore,rest",
+);
+
+// 34. 记录改到另一个任务上 / 改名后解除任务关联
+const cT = new m.TimeStackCore(() => clock);
+cT.load(m.emptySnapshot());
+const ta = cT.addTask({ text: "任务甲", categoryId: "dev" });
+const tb = cT.addTask({ text: "任务乙", categoryId: "study" });
+cT.tapTask(ta.id);
+adv(10);
+cT.tapTask(ta.id);
+cT.tapTask(tb.id);
+adv(5);
+cT.tapTask(tb.id);
+const segA = cT.segments.find((s) => s.taskId === ta.id);
+const tbBefore = cT.taskActualMs(tb.id);
+const moved = segA ? cT.updateSegment(segA.id, { slotId: "study", itemName: "任务乙", taskId: tb.id }) : null;
+check(
+  "记录改到另一个任务上：任务归属与耗时跟着转",
+  !!moved &&
+    moved.taskId === tb.id &&
+    moved.slotName === "学习充电" &&
+    moved.itemName === "任务乙" &&
+    cT.taskActualMs(ta.id) === 0 &&
+    cT.taskActualMs(tb.id) === tbBefore + 10 * MIN,
+);
+const detached = segA ? cT.updateSegment(segA.id, { itemName: "手动改名", taskId: null }) : null;
+check(
+  "改名解除任务关联：原任务不再计这段",
+  !!detached && !detached.taskId && detached.itemName === "手动改名" && cT.taskActualMs(tb.id) === tbBefore,
+);
+const tc = cT.addTask({ text: "任务丙", categoryId: "dev" });
+cT.tapTask(tb.id);
+adv(2);
+check(
+  "updateActive 可改关联任务",
+  cT.updateActive({ slotId: "dev", itemName: "任务丙", taskId: tc.id }) && cT.active?.taskId === tc.id,
+);
 
 console.log(failed ? `\n${failed} 项失败` : "\n全部通过");
 process.exit(failed ? 1 : 0);

@@ -13,7 +13,7 @@ type Tab = "inbox" | "today" | "plan" | "reminders" | "all";
 /** 「全部」tab 每次最多挂载多少行：未完成任务上千时，一次性造出上千行 + 分类下拉会直接卡住 */
 const ALL_CHUNK = 150;
 
-/** 任务卡：方块面板三筛选；今天页只显示今日计划。 */
+/** 任务卡：工作台三筛选；今天页只显示今日计划。 */
 export const TaskPanel = memo(function TaskPanel({
   date,
   variant,
@@ -47,7 +47,7 @@ export const TaskPanel = memo(function TaskPanel({
   });
   // 网格上方的任务卡默认收成单行摘要条，把空间还给方块；今天页常开
   const [open, setOpen] = useState(variant === "today" || initialTab !== "today");
-  // 方块面板里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
+  // 工作台里的任务列表是浮层：展开只盖住方块，不参与布局，任务再多也不会把方块挤下去
   const panelRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!open || variant !== "grid") return;

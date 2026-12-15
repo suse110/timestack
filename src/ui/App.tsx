@@ -38,9 +38,29 @@ import {
   tapTaskAction,
 } from "../store/actions";
 import { buildRangeReport, resolveRange } from "../core/report";
-import { BUILTIN_TEMPLATES, isWeekend, type Template } from "../core/templates";
+import {
+  BUILTIN_TEMPLATES,
+  builtinTemplateFiles,
+  isBuiltinTemplateFile,
+  isWeekend,
+  parseTemplateFile,
+  type Template,
+  type TemplateFile,
+} from "../core/templates";
 import { DEFAULT_TILE_SWIPE, TILE_SWIPE_LABELS, type TileSwipeAction, type TileSwipeMap } from "./tileConfig";
 import { PALETTE, item } from "../core/defaults";
+
+/** 调 Tauri 命令（只在 isTauri() 为真后调用） */
+async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+/** 把默认模板写进模板目录（overwrite=false 只在首次运行时播种；true = 恢复默认模板） */
+async function seedDefaultTemplates(overwrite: boolean): Promise<string[]> {
+  if (!isTauri()) return [];
+  return invokeTauri<string[]>("templates_seed_defaults", { files: builtinTemplateFiles(), overwrite });
+}
 
 type View = "grid" | "today" | "reports";
 type Layout = "normal" | "asym";
@@ -114,6 +134,8 @@ interface Settings {
   userTemplates: Template[];
   /** 勾选启用的模板：出现在顶栏快速切换和自动切换的可选项里 */
   enabledTemplates: string[];
+  /** 模板目录里已经见过（自动启用过）的文件名：新放进目录的模板自动启用一次，用户取消勾选后不再反复启用 */
+  seenTemplateFiles: string[];
   /** 按星期自动切换：工作日与周末分别用哪个模板名 */
   autoTemplate: { enabled: boolean; weekday: string; weekend: string };
   /** 上次自动应用模板的日期，避免一天内反复重置 */
@@ -161,6 +183,7 @@ const DEFAULT_SETTINGS: Settings = {
   ai: DEFAULT_AI_CONFIG,
   userTemplates: [],
   enabledTemplates: ["工作日"],
+  seenTemplateFiles: [],
   autoTemplate: { enabled: false, weekday: "工作日", weekend: "休息日" },
   lastAutoDate: "",
   idle: { enabled: true, thresholdMin: 3 },
@@ -227,6 +250,9 @@ const loadSettings = (accountId: string): Settings => {
     };
     const rawSwitch = (out.switchPanel ?? {}) as Record<string, unknown>;
     out.switchPanel = { autoClose: rawSwitch.autoClose === true };
+    out.seenTemplateFiles = Array.isArray(out.seenTemplateFiles)
+      ? out.seenTemplateFiles.filter((x): x is string => typeof x === "string")
+      : [];
     return out;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -309,6 +335,11 @@ export function App({
   const [pill, setPill] = useState<PillState>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings(accountId));
+  /** 模板目录（%APPDATA%\timestack\templates）里的外部模板文件（解析失败的单列出来给设置页提示） */
+  const [dirTemplates, setDirTemplates] = useState<Template[]>([]);
+  const [dirTemplateErrors, setDirTemplateErrors] = useState<{ file: string; error: string }[]>([]);
+  const dirTemplatesRef = useRef<Template[]>([]);
+  dirTemplatesRef.current = dirTemplates;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [companionUrl, setCompanionUrl] = useState<string | null>(null);
@@ -482,16 +513,66 @@ export function App({
       .catch(() => {});
   }, [ready, host]);
 
+  /** 读取模板目录（%APPDATA%\timestack\templates\*.json）：新放进来的模板自动启用一次，之后以用户勾选为准 */
+  const loadDirTemplates = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const files = await invokeTauri<TemplateFile[]>("templates_list");
+      const list: Template[] = [];
+      const errors: { file: string; error: string }[] = [];
+      for (const f of Array.isArray(files) ? files : []) {
+        const r = parseTemplateFile(f.file, f.content);
+        if (r.template) list.push(r.template);
+        else errors.push({ file: f.file, error: r.error ?? "格式不对" });
+      }
+      setDirTemplates(list);
+      setDirTemplateErrors(errors);
+      const fileNames = list.map((t) => t.file).filter((x): x is string => !!x);
+      setSettings((prev) => {
+        const known = new Set(prev.seenTemplateFiles ?? []);
+        const fresh = list.filter((t) => t.file && !known.has(t.file));
+        const sameFiles =
+          fileNames.length === (prev.seenTemplateFiles?.length ?? 0) &&
+          fileNames.every((f) => (prev.seenTemplateFiles ?? []).includes(f));
+        if (!fresh.length && sameFiles) return prev;
+        let enabled = prev.enabledTemplates;
+        for (const t of fresh) if (!enabled.includes(t.name)) enabled = [...enabled, t.name];
+        return { ...prev, enabledTemplates: enabled, seenTemplateFiles: fileNames };
+      });
+    } catch {
+      /* 非 Tauri 或读取失败：保留现有列表 */
+    }
+  }, []);
+  // 启动读完库时：首次运行先把默认模板写进模板目录（只播一次种，用户删掉的不会被补回），再读目录；
+  // 打开设置时也刷一次：复制文件进去不用重启也能看到
+  useEffect(() => {
+    if (!ready) return;
+    void (async () => {
+      try {
+        await seedDefaultTemplates(false);
+      } catch {
+        /* 首次写入失败不阻塞启动，打开设置时会再读目录 */
+      }
+      await loadDirTemplates();
+    })();
+  }, [ready, loadDirTemplates]);
+  useEffect(() => {
+    if (settingsOpen) void loadDirTemplates();
+  }, [settingsOpen, loadDirTemplates]);
+
   const allTemplates = useMemo(() => {
     const seen = new Set<string>();
     const out: Template[] = [];
-    for (const t of [...settings.userTemplates, ...BUILTIN_TEMPLATES]) {
+    // 桌面版：应用内保存的（我的）> 模板目录里的文件（默认模板也是文件，删掉就不显示）；
+    // 浏览器预览 / 冒烟测试没有后端模板目录，才用代码里的内置模板兜底
+    const fallback = isTauri() ? [] : BUILTIN_TEMPLATES;
+    for (const t of [...settings.userTemplates, ...dirTemplates, ...fallback]) {
       if (seen.has(t.name)) continue;
       seen.add(t.name);
       out.push(t);
     }
     return out;
-  }, [settings.userTemplates]);
+  }, [settings.userTemplates, dirTemplates]);
   const enabledTemplates = useMemo(
     () => allTemplates.filter((t) => settings.enabledTemplates.includes(t.name)).map((t) => t.name),
     [allTemplates, settings.enabledTemplates],
@@ -1401,8 +1482,8 @@ export function App({
               .map((sl) => ({ id: sl.id, name: sl.name, goal: sl.weeklyGoalMin })),
           },
           templates: s.enabledTemplates,
-          // 手机模板管理：完整模板定义（含内置），手机可编辑/另存/启用/应用
-          templateDefs: [...s.userTemplates, ...BUILTIN_TEMPLATES]
+          // 手机模板管理：完整模板定义（含内置与模板目录），手机可编辑/另存/启用/应用
+          templateDefs: [...s.userTemplates, ...dirTemplatesRef.current, ...BUILTIN_TEMPLATES]
             .filter((t, i, arr) => arr.findIndex((x) => x.name === t.name) === i)
             .map((t) => ({
               name: t.name,
@@ -1801,15 +1882,23 @@ export function App({
                 </span>
               ))}
               {active && (
-                <button
-                  className="chip live"
-                  style={{ borderColor: core.getSlot(active.slotId)?.accent }}
-                  onClick={() => setPill({ kind: "backfill" })}
-                  title="点击调整开始时间或补备注"
-                >
-                  ● {active.itemName}{" "}
-                  <LiveDuration startMs={active.startMs} baseMs={active.accumulatedMs} />
-                </button>
+                <span className="chip live" style={{ borderColor: core.getSlot(active.slotId)?.accent }}>
+                  <button onClick={() => setPill({ kind: "backfill" })} title="点击调整开始时间或补备注">
+                    ● {active.itemName}{" "}
+                    <LiveDuration startMs={active.startMs} baseMs={active.accumulatedMs} />
+                  </button>
+                  <button
+                    className="x"
+                    onClick={() => tapSlot(core, ui, active.slotId)}
+                    title={
+                      core.stack.length
+                        ? "结束当前工作（已记录时长保留；挂起的上一项会自动恢复）"
+                        : "结束当前工作（已记录时长保留）"
+                    }
+                  >
+                    ×
+                  </button>
+                </span>
               )}
             </div>
           </div>
@@ -1880,7 +1969,7 @@ export function App({
 
         <nav className="tabs" aria-label="主导航">
           {([
-            ["grid", "方块面板"],
+            ["grid", "工作台"],
             ["today", view === "today" && dayStart !== startOfDay(now) ? dateKey(dayStart) : "今天"],
             ["reports", "洞察"],
           ] as [View, string][]).map(([id, label]) => (
@@ -1893,7 +1982,7 @@ export function App({
         {pill && <AdjustPill key={pill.kind + (pill.kind === "rollback" ? pill.segId : active?.sessionId ?? "")} state={pill} onClose={() => setPill(null)} />}
         {toastMsg && <div className="toast">{toastMsg}</div>}
 
-        {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} onStartDemo={demo ? undefined : onStartDemo} />}
+        {settingsOpen && <SettingsDialog accountId={accountId} host={host} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} allTemplates={allTemplates} dirTemplates={dirTemplates} dirTemplateErrors={dirTemplateErrors} reloadTemplates={() => void loadDirTemplates()} enabledTemplates={enabledTemplates} applyTemplate={applyTemplate} toast={toast} companionUrl={companionUrl} companionClients={companionClients} onStartDemo={demo ? undefined : onStartDemo} />}
         {helpOpen && <HelpPanel onClose={() => setHelpOpen(false)} onStartDemo={demo ? undefined : onStartDemo} />}
         {modal && (
           <Modals
@@ -2085,7 +2174,7 @@ function HotkeyField({
   );
 }
 
-function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
+function SettingsDialog({ accountId, host, settings, onChange, onClose, allTemplates, dirTemplates, dirTemplateErrors, reloadTemplates, enabledTemplates, applyTemplate, toast, companionUrl, companionClients, onStartDemo }: { accountId: string; host: boolean; settings: Settings; onChange: (s: Settings) => void; onClose: () => void; allTemplates: Template[]; dirTemplates: Template[]; dirTemplateErrors: { file: string; error: string }[]; reloadTemplates: () => void; enabledTemplates: string[]; applyTemplate: (name: string) => void; toast: (m: string) => void; companionUrl: string | null; companionClients: { count: number; peers: string[] }; onStartDemo?: () => void }) {
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const [settingsTab, setSettingsTab] = useState<"general" | "appearance" | "devices" | "data" | "advanced">("general");
   const setAi = (patch: Partial<Settings["ai"]>) => onChange({ ...settings, ai: { ...settings.ai, ...patch } });
@@ -2134,6 +2223,45 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
   const canMoveData = isTauri() && accountId === OWNER_ID && !host;
   // 全局快捷键也只用主人窗口管（本机一份，跟账号数据无关）
   const canEditHotkeys = canMoveData;
+  // 模板目录（%APPDATA%\timestack\templates，独立于数据目录）：只有主人窗口能往里导入/删除文件，其它窗口只读
+  const canManageTemplates = canMoveData;
+  const importTemplateRef = useRef<HTMLInputElement>(null);
+  const openTemplatesDir = () => {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("open_data_dir", { which: "templates" }))
+      .catch((err) => toast(`打开模板目录失败：${err instanceof Error ? err.message : String(err)}`));
+  };
+  const importTemplateFromFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const r = parseTemplateFile(file.name, text);
+      const tpl = r.template;
+      if (!tpl) {
+        toast(`导入失败：${r.error ?? "模板格式不对"}`);
+        return;
+      }
+      const existingDir = dirTemplates.find((t) => t.name === tpl.name);
+      const exists = existingDir || settings.userTemplates.some((t) => t.name === tpl.name) || BUILTIN_TEMPLATES.some((t) => t.name === tpl.name);
+      if (exists && !window.confirm(`已有同名模板「${tpl.name}」，导入后会以导入文件为准，继续？`)) return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      const savedName = await invoke<string>("template_save_file", {
+        fileName: existingDir?.file ?? `${tpl.name}.json`,
+        content: text.replace(/^\uFEFF/, ""),
+      });
+      // 清掉应用内同名模板（否则它会盖住刚导入的目录版本），并默认启用
+      onChange({
+        ...settings,
+        userTemplates: settings.userTemplates.filter((t) => t.name !== tpl.name),
+        enabledTemplates: settings.enabledTemplates.includes(tpl.name)
+          ? settings.enabledTemplates
+          : [...settings.enabledTemplates, tpl.name],
+      });
+      reloadTemplates();
+      toast(`已导入模板「${tpl.name}」→ 模板目录/${savedName}`);
+    } catch (err) {
+      toast(`导入失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   const [hotkeyErrors, setHotkeyErrors] = useState<Record<string, string | null>>({});
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const applyHotkeys = useCallback(
@@ -2455,6 +2583,13 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
             <div className="tpl-list">
               {allTemplates.map((t) => {
                 const enabled = settings.enabledTemplates.includes(t.name);
+                const source = t.file
+                  ? isBuiltinTemplateFile(t.file)
+                    ? " · 默认模板"
+                    : " · 模板目录"
+                  : t.builtin
+                    ? " · 内置"
+                    : " · 我的";
                 return (
                   <div key={t.name} className="tpl-row">
                     <label className="chk">
@@ -2471,19 +2606,34 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                       />
                       <span className="tpl-name">
                         {t.name}
-                        <span className="muted"> {t.slots.length} 方块{t.builtin ? " · 内置" : ""}</span>
+                        <span className="muted"> {t.slots.length} 方块{source}</span>
                       </span>
                     </label>
-                    <button className="mini" onClick={() => ui.openTemplateEdit(t.name)} title="编辑这个模板（内置模板编辑后会存为你的同名版本并优先使用）">
+                    <button className="mini" onClick={() => ui.openTemplateEdit(t.name)} title="编辑这个模板（内置/模板目录的模板编辑后会存为你的同名版本并优先使用）">
                       编辑
                     </button>
                     <button className="mini" onClick={() => applyTemplate(t.name)} title="立即应用">
                       应用
                     </button>
-                    {!t.builtin && (
+                    {!t.builtin && (!t.file || canManageTemplates) && (
                       <button
                         className="mini danger"
                         onClick={() => {
+                          if (t.file) {
+                            if (!window.confirm(`删除模板目录里的文件「${t.file}」？（只删这个模板文件，不动数据）`)) return;
+                            void import("@tauri-apps/api/core")
+                              .then(({ invoke }) => invoke("template_delete_file", { fileName: t.file }))
+                              .then(() => {
+                                set({
+                                  enabledTemplates: settings.enabledTemplates.filter((n) => n !== t.name),
+                                  seenTemplateFiles: (settings.seenTemplateFiles ?? []).filter((f) => f !== t.file),
+                                });
+                                reloadTemplates();
+                                toast(`已删除模板「${t.name}」`);
+                              })
+                              .catch((err) => toast(`删除失败：${err instanceof Error ? err.message : String(err)}`));
+                            return;
+                          }
                           set({
                             userTemplates: settings.userTemplates.filter((x) => x.name !== t.name),
                             enabledTemplates: settings.enabledTemplates.filter((n) => n !== t.name),
@@ -2498,14 +2648,61 @@ function SettingsDialog({ accountId, host, settings, onChange, onClose, allTempl
                 );
               })}
             </div>
-            <div className="row">
+            <div className="row" style={{ flexWrap: "wrap" }}>
               <button className="mini" onClick={() => ui.openTemplateEdit(null)} title="从空白新建一个模板">
                 ＋ 新建模板
               </button>
               <button className="mini" onClick={() => ui.openTemplateEdit(null, true)} title="以当前方块为底稿新建模板">
                 从当前方块新建
               </button>
+              {canManageTemplates && (
+                <>
+                  <button className="mini" onClick={() => importTemplateRef.current?.click()} title="从电脑里选一个 .json 模板文件导入（复制到模板目录）">
+                    导入模板文件…
+                  </button>
+                  <button className="mini" onClick={openTemplatesDir} title="打开模板目录 %APPDATA%\timestack\templates（把 .json 复制进去即可）">
+                    打开模板目录
+                  </button>
+                  <button
+                    className="mini"
+                    title="重新生成被删掉的默认模板文件（工作日 / 休息日 / 学习模式；同名的会覆盖，其它自建模板不动）"
+                    onClick={() => {
+                      if (!window.confirm("重新生成并覆盖默认模板文件（工作日 / 休息日 / 学习模式）？\n你自己加的其它模板文件不受影响。")) return;
+                      void seedDefaultTemplates(true)
+                        .then((written) => {
+                          reloadTemplates();
+                          toast(written.length ? `已恢复 ${written.length} 个默认模板文件` : "默认模板文件都在，没有变化");
+                        })
+                        .catch((err) => toast(`恢复默认模板失败：${err instanceof Error ? err.message : String(err)}`));
+                    }}
+                  >
+                    恢复默认模板
+                  </button>
+                  <input
+                    ref={importTemplateRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void importTemplateFromFile(f);
+                    }}
+                  />
+                </>
+              )}
+              <button className="mini" onClick={reloadTemplates} title="重新扫描模板目录">
+                刷新
+              </button>
             </div>
+            <span className="muted" style={{ fontSize: 11, lineHeight: 1.6 }}>
+              {'模板目录：%APPDATA%\\timestack\\templates（默认模板 工作日 / 休息日 / 学习模式 就在里面，可以改也可以删；删掉后点「恢复默认模板」重新生成）。把 .json 复制进去，回这里点「刷新」或重启就会出现在列表并自动启用。格式见目录里的 README.md，name 必填；例如 {"name":"备考周","slots":[{"name":"课程学习","items":["看课","跟练"],"color":"钢青","major":true}]}'}
+            </span>
+            {dirTemplateErrors.length > 0 && (
+              <span style={{ fontSize: 11, color: "var(--danger, #c33)" }}>
+                模板目录里有 {dirTemplateErrors.length} 个文件读不出来：{dirTemplateErrors.map((e) => `${e.file}（${e.error}）`).join("；")}
+              </span>
+            )}
           </div>
           <label className="chk" data-tab="general">
             <input

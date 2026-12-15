@@ -2751,16 +2751,21 @@ export class TimeStackCore {
   }
 
   /**
-   * 编辑既有记录：归属方块、事项名、起止时间。时间改动沿用补录的让位规则
+   * 编辑既有记录：归属方块、事项名、起止时间、关联任务。时间改动沿用补录的让位规则
    * （新范围优先），8 秒内可撤销。时长不足一分钟时拒绝并返回 null。
+   * taskId 传 null 表示解除任务关联（改名为别的事项时避免时长还算在原任务上）。
    */
-  updateSegment(segId: string, patch: { slotId?: string; itemName?: string; startMs?: number; endMs?: number }): Segment | null {
+  updateSegment(
+    segId: string,
+    patch: { slotId?: string; itemName?: string; startMs?: number; endMs?: number; taskId?: string | null },
+  ): Segment | null {
     const rec = this.findSegment(segId);
     if (!rec) return null;
     const startMs = Math.max(0, patch.startMs ?? rec.startMs);
     // 结束时间不能晚于现在，避免凭空造出未来时长
     const endMs = Math.min(patch.endMs ?? rec.endMs, this.now());
     if (endMs - startMs < MIN) return null;
+    if (patch.taskId !== undefined && patch.taskId !== null && !this.getTask(patch.taskId)) return null;
     this.snapshotUndoable("修改记录");
     const segPatch: Partial<Segment> = { startMs, endMs };
     if (patch.slotId !== undefined) {
@@ -2768,6 +2773,7 @@ export class TimeStackCore {
       segPatch.slotName = patch.slotId === UNCATEGORIZED_ID ? UNCATEGORIZED_NAME : this.getSlot(patch.slotId)?.name ?? "";
     }
     if (patch.itemName !== undefined) segPatch.itemName = patch.itemName.trim() || rec.itemName;
+    if (patch.taskId !== undefined) segPatch.taskId = patch.taskId ?? undefined;
     const next = this.patchSegment(rec.id, segPatch);
     if (!next) return null;
     this.resolveOverlaps(next);
@@ -2816,9 +2822,10 @@ export class TimeStackCore {
     return true;
   }
 
-  /** 修改正在计时那段的归属方块 / 事项名 */
-  updateActive(patch: { slotId?: string; itemName?: string }): boolean {
+  /** 修改正在计时那段的归属方块 / 事项名 / 关联任务（taskId 传 null 解除关联） */
+  updateActive(patch: { slotId?: string; itemName?: string; taskId?: string | null }): boolean {
     if (!this.active) return false;
+    if (patch.taskId !== undefined && patch.taskId !== null && !this.getTask(patch.taskId)) return false;
     if (patch.slotId !== undefined) {
       if (patch.slotId === UNCATEGORIZED_ID) {
         this.active.slotId = UNCATEGORIZED_ID;
@@ -2833,6 +2840,10 @@ export class TimeStackCore {
     if (patch.itemName !== undefined) {
       const name = patch.itemName.trim();
       if (name) this.active.itemName = name;
+    }
+    if (patch.taskId !== undefined) {
+      if (patch.taskId === null) delete this.active.taskId;
+      else this.active.taskId = patch.taskId;
     }
     this.emit();
     return true;

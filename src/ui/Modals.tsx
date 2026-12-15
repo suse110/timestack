@@ -1165,6 +1165,8 @@ function EditSegModal({ segId }: { segId: string }) {
   if (!seg) return null;
   const [slotId, setSlotId] = useState(seg.slotId);
   const [itemName, setItemName] = useState(seg.itemName);
+  /** 关联任务（taskId）；空字符串 = 不关联。改到别的任务上会同时带出它的方块与名称 */
+  const [taskId, setTaskId] = useState(seg.taskId ?? "");
   const nowMs = Date.now();
   const todayK = dateKey(nowMs);
   const initStart = splitDateTime(seg.startMs);
@@ -1219,10 +1221,11 @@ function EditSegModal({ segId }: { segId: string }) {
       ))}
     </div>
   );
+  const taskChoices = core.tasks.filter((t) => !t.done || t.id === taskId);
   return (
     <Modal
       title={`编辑：${seg.itemName}`}
-      desc={`${fmtClock(seg.startMs)}–${live ? "进行中" : fmtClock(seg.endMs)}。可以改日期与起止时间；与其他记录重叠时按「这次改动优先」裁切，8 秒内可撤销。`}
+      desc={`${fmtClock(seg.startMs)}–${live ? "进行中" : fmtClock(seg.endMs)}。可以改日期与起止时间、归属方块与事项名，也可以把这段改记到另一个任务上；与其他记录重叠时按「这次改动优先」裁切，8 秒内可撤销。`}
       saveText="保存修改"
       onSave={() => {
         if (!itemName.trim()) {
@@ -1246,8 +1249,8 @@ function EditSegModal({ segId }: { segId: string }) {
           return false;
         }
         if (live) {
-          if (!core.updateActive({ slotId, itemName })) {
-            ui.toast("方块不存在，改不了");
+          if (!core.updateActive({ slotId, itemName, taskId: taskId || null })) {
+            ui.toast("方块或关联任务不存在，改不了");
             return false;
           }
           if (!core.updateActiveStart(startMs)) {
@@ -1255,7 +1258,7 @@ function EditSegModal({ segId }: { segId: string }) {
             return false;
           }
         } else {
-          const r = core.updateSegment(segId, { slotId, itemName, startMs, endMs });
+          const r = core.updateSegment(segId, { slotId, itemName, startMs, endMs, taskId: taskId || null });
           if (!r) {
             ui.toast("改不了：时长至少要有一分钟，且结束不能晚于现在");
             return false;
@@ -1323,6 +1326,35 @@ function EditSegModal({ segId }: { segId: string }) {
         </div>
       )}
       <div className="field">
+        关联任务（把这段时间记到某个任务上）
+        <select
+          className="input"
+          value={taskId}
+          onChange={(e) => {
+            const v = e.target.value;
+            setTaskId(v);
+            if (!v) return;
+            const t = core.getTask(v);
+            if (!t) return;
+            setItemName(t.text);
+            setSlotId(t.categoryId && core.getSlot(t.categoryId) ? t.categoryId : UNCATEGORIZED_ID);
+          }}
+        >
+          <option value="">不关联任务（手动事项）</option>
+          {taskChoices.map((t) => {
+            const slotName = t.categoryId ? core.getSlot(t.categoryId)?.name ?? UNCATEGORIZED_NAME : UNCATEGORIZED_NAME;
+            return (
+              <option key={t.id} value={t.id}>
+                {t.text}（{slotName}{t.done ? " · 已完成" : ""}）
+              </option>
+            );
+          })}
+        </select>
+        <span className="muted" style={{ fontSize: 11 }}>
+          选任务会带出它的方块与名称；改下面的「事项名称」会自动解除任务关联，避免时长还算在原任务上。
+        </span>
+      </div>
+      <div className="field">
         所属方块
         <select className="input" value={slotId} onChange={(e) => setSlotId(e.target.value)}>
           <option value={UNCATEGORIZED_ID}>{UNCATEGORIZED_NAME}</option>
@@ -1335,7 +1367,18 @@ function EditSegModal({ segId }: { segId: string }) {
       </div>
       <div className="field">
         事项名称
-        <input className="input" value={itemName} onChange={(e) => setItemName(e.target.value)} />
+        <input
+          className="input"
+          value={itemName}
+          onChange={(e) => {
+            const next = e.target.value;
+            setItemName(next);
+            if (taskId) {
+              const t = core.getTask(taskId);
+              if (!t || t.text !== next.trim()) setTaskId("");
+            }
+          }}
+        />
       </div>
       <div className="field">
         备注（可写多行，每行一条）

@@ -299,7 +299,7 @@ export function TodayView({ dayStart, onPrevDay, onNextDay, onToday }: { dayStar
             </div>
           );
         })}
-        {!list.length && <div className="muted pad">回到方块面板点一个方块开始计时。</div>}
+        {!list.length && <div className="muted pad">回到工作台点一个方块开始计时。</div>}
 
         {detailOpen && (
           <div className="detail">

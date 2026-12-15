@@ -2442,10 +2442,11 @@ async fn pick_data_dir(window: tauri::WebviewWindow) -> Result<Option<String>, S
     Ok(rx.recv().await.flatten())
 }
 
-/// 在资源管理器里打开数据目录（which = "backups" 时打开备份目录）
+/// 在资源管理器里打开数据目录（which = "backups" / "attachments" / "templates" 时打开对应子目录）
 #[tauri::command]
 fn open_data_dir(
     window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
     db: State<'_, DbRegistry>,
     which: Option<String>,
 ) -> Result<(), String> {
@@ -2453,6 +2454,7 @@ fn open_data_dir(
     let dir = match which.as_deref() {
         Some("backups") => db.dir.join("backups"),
         Some("attachments") => db.dir.join("attachments"),
+        Some("templates") => templates_dir(&app),
         _ => db.dir.clone(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -2470,6 +2472,190 @@ fn open_data_dir(
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
     app.restart();
+}
+
+/// 模板目录：固定的用户目录 `%APPDATA%\timestack\templates`（不随数据目录迁移而移动；所有账号共用）。
+/// 默认模板（工作日 / 休息日 / 学习模式）会在首次运行时由前端写进来，用户可以直接改、删，
+/// 删掉后在设置里点「恢复默认模板」重新生成。
+fn templates_dir(app: &tauri::AppHandle) -> PathBuf {
+    match app.path().data_dir() {
+        Ok(base) => base.join("timestack").join("templates"),
+        Err(_) => PathBuf::from("timestack-templates"),
+    }
+}
+
+/// 模板目录里的格式说明：第一次访问模板目录时自动写一份，免得用户猜字段
+const TEMPLATE_README: &str = r#"# TimeStack 模板目录
+
+默认模板（工作日.json / 休息日.json / 学习模式.json）就在这个文件夹里，可以直接改、删。
+把模板 `.json` 文件复制进来，回到 TimeStack 的「设置 → 通用 → 模板」点「刷新」
+（或重启应用）就会出现在模板列表里，并自动启用（顶栏「模板…」可直接切换）。
+删掉默认模板后，可在「设置 → 通用 → 模板」点「恢复默认模板」重新生成。
+
+一个文件放一个模板，`name` 必填（不会用文件名代替）。格式：
+
+```json
+{
+  "name": "备考周",
+  "slots": [
+    { "name": "课程学习", "items": ["看课", "跟练"], "color": "钢青", "major": true },
+    { "name": "作业练习", "items": "做题\n实验报告" },
+    "运动健康"
+  ]
+}
+```
+
+字段说明：
+- `name`：模板名（必填，不能省略）
+- `slots`：方块列表，每项可以是方块名字符串，或对象：
+  - `name`：方块名（必填）
+  - `items`：子项，字符串数组或按换行分隔的字符串；省略时用方块名作为唯一子项
+  - `color`：调色板名字（钢青 / 冷杉绿 / 琥珀黄 / 陶土红 / 靛紫灰 / 铜橙 / 暖石灰 / 海盐青 / 苔藓绿）或 `#rrggbb`；省略按顺序取色
+  - `major`：`true` 表示大格方块（等同 `size: "large"`）
+  - `size`：`normal` / `wide`（2×1）/ `tall`（1×2）/ `large`（2×2），可选
+  - `spread`：`none` / `h` / `v`（子项拆成横排 / 竖排小方块），可选
+- 未知字段会被忽略，可以加自己的备注字段
+"#;
+
+/// 模板文件名清洗：只留文件名本身，去掉路径分隔符与 Windows 非法字符，统一以 .json 结尾
+fn safe_template_file_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    let lower = base.to_ascii_lowercase();
+    let stem = if lower.ends_with(".json") {
+        &base[..base.len() - 5]
+    } else {
+        base
+    };
+    let mut out = String::new();
+    for ch in stem.trim().chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let out = out.trim().trim_matches('.').trim();
+    if out.is_empty() {
+        return None;
+    }
+    Some(format!("{out}.json"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TemplateFile {
+    file: String,
+    content: String,
+}
+
+/// 列出模板目录里的 .json 模板文件（附带一个 README.md 说明格式；目录不存在会自动建）
+#[tauri::command]
+fn templates_list(app: tauri::AppHandle) -> Result<Vec<TemplateFile>, String> {
+    let dir = templates_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let readme = dir.join("README.md");
+    if !readme.exists() {
+        let _ = std::fs::write(&readme, TEMPLATE_README);
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".json") {
+            continue;
+        }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            out.push(TemplateFile { file: name, content });
+        }
+    }
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    Ok(out)
+}
+
+/// 把一个外部模板写进模板目录（导入模板文件 / 覆盖同名文件用）
+#[tauri::command]
+fn template_save_file(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<String, String> {
+    require_owner_window(&window)?;
+    let name = safe_template_file_name(&file_name).ok_or_else(|| "模板文件名无效".to_string())?;
+    let dir = templates_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(&name), content.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// 删除模板目录里的一个模板文件
+#[tauri::command]
+fn template_delete_file(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    file_name: String,
+) -> Result<(), String> {
+    require_owner_window(&window)?;
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if base.is_empty() || !base.to_ascii_lowercase().ends_with(".json") {
+        return Err("模板文件名无效".into());
+    }
+    let path = templates_dir(&app).join(base);
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 首次运行把默认模板（工作日 / 休息日 / 学习模式）写进模板目录；之后不再自动补回，
+/// 用户删掉的默认模板保持删除状态。`overwrite = true` 是设置页的「恢复默认模板」：
+/// 重新生成并覆盖同名默认模板文件（其它自建模板不动）。返回实际写入的文件名。
+#[tauri::command]
+fn templates_seed_defaults(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    files: Vec<TemplateFile>,
+    overwrite: bool,
+) -> Result<Vec<String>, String> {
+    if overwrite {
+        require_owner_window(&window)?;
+    }
+    let dir = templates_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let marker = dir.join(".defaults-seeded");
+    let first = !marker.exists();
+    // 已经播种过且不是「恢复默认」：什么都不做，尊重用户的删除
+    if !first && !overwrite {
+        return Ok(Vec::new());
+    }
+    let mut written = Vec::new();
+    for f in files {
+        let Some(name) = safe_template_file_name(&f.file) else {
+            continue;
+        };
+        let path = dir.join(&name);
+        // 首次播种不覆盖用户已经放好的同名文件；「恢复默认」才覆盖
+        if !overwrite && path.exists() {
+            continue;
+        }
+        write_atomic(&path, f.content.as_bytes()).map_err(|e| e.to_string())?;
+        written.push(name);
+    }
+    if first {
+        let _ = std::fs::write(&marker, b"1");
+    }
+    Ok(written)
 }
 
 
@@ -3616,6 +3802,7 @@ pub fn run() {
             toggle_switch, hide_switch, warm_switch, switch_data, hotkeys_apply,
             db_segments_range, backup_now, backup_list, backup_restore, backup_status, backup_prune_now,
             data_dir_info, data_dir_move, data_dir_reset, open_data_dir, restart_app, pick_data_dir, disk_recommendations,
+            templates_list, template_save_file, template_delete_file, templates_seed_defaults,
             attachment_save, attachment_read, attachment_delete, export_backup_zip, restore_backup_zip, attachment_cleanup,
             companion_start, companion_stop, companion_state, companion_appusage, companion_remind, companion_clients, companion_peers, jira_sync,
             window_account, auth_needs_setup, auth_setup_owner, auth_login, auth_me,
@@ -4153,5 +4340,18 @@ mod tests {
         assert_eq!(mini["lastEndMs"].as_i64().unwrap(), day_start + 13 * hour, "只算已经结束的段");
         assert_eq!(mini["active"]["slotId"], "dev");
         assert_eq!(mini["stack"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn template_file_names_are_sanitized() {
+        assert_eq!(safe_template_file_name("备考周").as_deref(), Some("备考周.json"));
+        assert_eq!(safe_template_file_name("备考周.json").as_deref(), Some("备考周.json"));
+        assert_eq!(safe_template_file_name("..\\..\\evil.json").as_deref(), Some("evil.json"));
+        assert_eq!(
+            safe_template_file_name("a/b:c*d?.json").as_deref(),
+            Some("b_c_d_.json")
+        );
+        assert_eq!(safe_template_file_name("   "), None);
+        assert_eq!(safe_template_file_name(".json"), None);
     }
 }
